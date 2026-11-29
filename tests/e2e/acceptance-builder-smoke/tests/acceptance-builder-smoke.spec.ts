@@ -55,8 +55,8 @@ const ANY_START = /\/scenarios\/[^/]+\/start$/;
 const SESSION_ROUTE = /\/v1\/scenario-sessions\/([^/?]+)$/;
 const QUOTA_ROUTE = /\/v1\/products\/acceptance_builder\/quota/;
 
-const BRIEF = "Build a certificate that students receive by email after finishing any course, in our brand colors.";
-const DELIVERABLE = "We built the certificate template and the PDF generation for 12 courses.";
+const BRIEF = "We run an online course platform and need a certificate generator. Goal: students receive a PDF certificate automatically after finishing a course. Deliverables: a certificate template in our brand colors, an automated PDF generation service, and an email that delivers the certificate. It must work for all existing courses. We assume the completion data already exists in our database. Delivery is expected in six weeks.";
+const DELIVERABLE = "The certificate generator is live. Students receive a PDF certificate by email right after they finish a course. The template uses our brand colors. Certificates work for the 12 courses in the new catalog.";
 const BRIEF_DECODER_BRIEF = "Need a website for my bakery by the holidays, modern but traditional.";
 
 const DRAFT_ACTIONS = ["acceptance_builder.extract_v1", "acceptance_builder.detect_issues_v1"];
@@ -66,7 +66,7 @@ type Suffix = "" | ".weak_input";
 type Output = { extracted: Extracted; comparison?: Comparison; issues?: { category: string; description: string; evidence?: string }[]; questions?: { question: string }[] };
 type Extracted = { values: Partial<Record<ListField, string[]>>; missing_fields: ListField[] };
 type ListField = "acceptance_criteria" | "assumptions" | "deliverables";
-type Comparison = { verdict: string; deltas: { criterion_id: string; status: string; evidence: string }[]; rationale: string };
+type Comparison = { verdict: string; deltas: { criterion_id: string; status: string; evidence: string; explanation?: string }[]; rationale: string };
 
 function fixture(action: string, suffix: Suffix): Record<string, unknown> {
   const path = join(FIXTURE_ROOT, `acceptance_builder.${action}_v1${suffix}.json`);
@@ -106,7 +106,7 @@ const LISTS: [ListField, string][] = [
 function composeCopyText({ extracted, comparison, issues, questions }: Output): string {
   const blocks: string[] = [];
   if (comparison) {
-    const lines = comparison.deltas.map((d) => `${DELTA_LABELS[d.criterion_id]}: ${STATUS_LABELS[d.status]}. ${d.evidence}`);
+    const lines = comparison.deltas.map((d) => `${DELTA_LABELS[d.criterion_id]}: ${STATUS_LABELS[d.status]}. ${d.explanation === undefined ? d.evidence : `“${d.evidence}” ${d.explanation}`}`);
     const verdict = `Verdict: ${VERDICT_WORDS[comparison.verdict]}.`;
     if (comparison.verdict === "meets_expectations") {
       blocks.push(verdict, [...lines, ...(authoredText.test(comparison.rationale) ? [comparison.rationale] : [])].join("\n"));
@@ -194,6 +194,11 @@ test.describe("Acceptance Builder web product", () => {
 
     const expected = composedOutput("check", "");
     await expectCorrelatedRun(run.sessionId(), run.resultArtifactId(), CHECK_ACTIONS);
+    await page.locator("details summary").click();
+    for (const delta of expected.comparison!.deltas) {
+      expect(BRIEF.includes(delta.evidence) || DELIVERABLE.includes(delta.evidence)).toBe(true);
+      await expect(page.locator("details")).toContainText(`“${delta.evidence}” ${delta.explanation}`);
+    }
     await expect.poll(() => countEvents("web.result_viewed", run.sessionId()), { timeout: 10_000 }).toBe(1);
     await expectCopyActivation(page, run.sessionId(), composeCopyText(expected));
   });
@@ -262,6 +267,8 @@ test.describe("Acceptance Builder web product", () => {
     await page.setViewportSize({ width: 390, height: 800 });
     const run = trackRun(page);
     const findings = ["The required reviews section is missing.", "The Figma source files were not handed over."];
+    const yogaBrief = "Redesign our yoga studio website with a reviews section and hand over the Figma source files.";
+    const yogaDelivery = "Delivered the redesigned website. The reviews section is missing and the Figma source files were not handed over.";
     const output = composedOutput("check", "");
     output.extracted.values = {
       ...output.extracted.values,
@@ -274,18 +281,20 @@ test.describe("Acceptance Builder web product", () => {
       verdict: "does_not_meet",
       rationale: `  ${findings[0]}  \r\n\r\n\u200b\n${findings[1]}\n ${findings[0]} `,
       deltas: [
-        { criterion_id: "scope_coverage", status: "mismatch", evidence: "The website lacks the requested reviews section." },
-        { criterion_id: "requirement_fit", status: "mismatch", evidence: "The requested reviews are absent." },
-        { criterion_id: "completeness", status: "mismatch", evidence: "The required design source files were explicitly withheld." },
-        { criterion_id: "clarity", status: "match", evidence: "The delivery clearly identifies the delivered website and its omissions." },
+        { criterion_id: "scope_coverage", status: "mismatch", evidence: "The reviews section is missing", explanation: "The website lacks the requested reviews section." },
+        { criterion_id: "requirement_fit", status: "mismatch", evidence: "The reviews section is missing", explanation: "The requested reviews are absent." },
+        { criterion_id: "completeness", status: "mismatch", evidence: "the Figma source files were not handed over.", explanation: "The required design source files were explicitly withheld." },
+        { criterion_id: "clarity", status: "match", evidence: "Delivered the redesigned website.", explanation: "The delivery clearly identifies the delivered website and its omissions." },
       ],
     };
     await overrideResult(page, output);
     await page.goto(PRODUCT_URL);
-    await submitCheck(page,
-      "Redesign our yoga studio website with a reviews section and hand over the Figma source files.",
-      "Delivered the redesigned website. The reviews section is missing and the Figma source files were not handed over.",
-    );
+    // This fixture models a separate yoga submission, not the real certificate job below.
+    for (const delta of output.comparison.deltas) {
+      expect(yogaBrief.includes(delta.evidence) || yogaDelivery.includes(delta.evidence)).toBe(true);
+    }
+    // A real certificate job publishes before this isolated yoga presentation replay.
+    await submitCheck(page);
     const result = page.getByRole("region", { name: "Deliverable check", exact: true });
     await expect(result.getByText("Verdict: does not meet expectations.", { exact: true })).toBeVisible({ timeout: 60_000 });
     const recap = result.locator("details");

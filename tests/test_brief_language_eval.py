@@ -68,7 +68,7 @@ def completed_review(run, *, historical=False):
 def test_every_authored_field_including_hidden_summary_is_reviewed():
     fields = evaluation.authored_fields(record()["output"])
     assert "/document/summary" not in fields
-    assert fields["/comparison/deltas/0/evidence"].startswith("Предоставлен")
+    assert fields["/comparison/deltas/0/explanation"].startswith("Предоставлен")
     assert "/comparison/rationale" in fields
     assert "/extracted/values/acceptance_criteria/0" in fields
     assert not any("/title" in path or "/verdict" in path or "/status" in path for path in fields)
@@ -787,6 +787,8 @@ def any761_archive_record(mode, *, document=False, document_step=True):
     steps = ["extract"]
     if mode == "C":
         output["comparison"] = deepcopy(canonical["comparison"])
+        for delta in output["comparison"]["deltas"]:
+            delta["evidence"] = delta.pop("explanation")
         steps.append("compare")
     if document:
         del output["extracted"]["values"]["analysis_language"]
@@ -1101,3 +1103,44 @@ def test_feasibility_report_requires_the_reviewed_linked_question(reviewed_draft
             altered["case"]["criteria"][0] += " Changed."
         with pytest.raises(ValueError, match="does not belong"):
             evaluation.review_status(altered, review)
+
+def test_check_review_rejects_invented_quote_before_semantic_review():
+    run = deepcopy(record())
+    fields = evaluation.authored_fields(run["output"])
+    assert "/comparison/deltas/0/evidence" not in fields
+    assert "/comparison/deltas/0/explanation" in fields
+    run["output"]["comparison"]["deltas"][0]["evidence"] = "Invented source excerpt."
+    assert "not a verbatim source excerpt" in evaluation.output_contract_error(run)
+    assert evaluation.review_status(run, completed_review(run)) == "FAIL"
+
+
+def test_coverage_suite_preserves_semantic_review_controls():
+    cases = json.loads(evaluation.SUITE_PATHS["acceptance-coverage"].read_text())["cases"]
+    assert len(cases) == 12
+    case = next(case for case in cases if case["id"] == "ANY613-DENTAL-RU-DRAFT")
+    run = ab_record("ANY761-AB-D-RU-basic")
+    run["case"] = case
+    values = run["output"]["extracted"]["values"]
+    values["acceptance_criteria"] = [
+        "Пациент может выбрать услугу и удобное время для записи.",
+        "Администратор подтверждает запись.",
+        "Бот отправляет напоминания.",
+        "Бот не даёт медицинские рекомендации.",
+    ]
+    values.pop("assumptions", None)
+    run["output"]["extracted"]["missing_fields"] = ["assumptions"]
+    run["output"]["extracted"].get("confidence", {}).pop("assumptions", None)
+    run["output"]["issues"] = []
+    run["output"]["questions"] = []
+    # These are explicit reviewer decisions, not a keyword-based semantic grader.
+    for deliverable, false_criteria in (
+        ("Telegram-бот для записи в стоматологию.", (0, 1)),
+        ("Бот для записи с желаемой синхронизацией расписания.", (1,)),
+        ("Бот с желаемой синхронизацией через выбранный Google Calendar.", (1,)),
+        ("Бот для записи; желательна синхронизация, система пока не определена.", ()),
+    ):
+        values["deliverables"] = [deliverable]
+        review = completed_review(run)
+        for index in false_criteria:
+            review["criteria"][case["criteria"][index]] = False
+        assert evaluation.review_status(run, review) == ("FAIL" if false_criteria else "PASS")

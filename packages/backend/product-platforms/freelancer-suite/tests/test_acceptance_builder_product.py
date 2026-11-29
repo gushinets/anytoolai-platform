@@ -347,9 +347,12 @@ def test_inlined_kernel_atom_output_copies_stay_in_sync_with_the_kernel_schemas(
         _assert_same_shape(output["properties"]["extracted"], kernel_extract, "extracted")
     comparison = check["properties"]["comparison"]
     _assert_same_shape(comparison, kernel_compare, "comparison")
-    _assert_same_shape(
-        check["$defs"]["delta_clarity"], kernel_compare["properties"]["deltas"]["items"], "delta"
-    )
+    for criterion in _literal(_steps(CHECK)["compare"]["input_mapping"]["criteria"]):
+        _assert_same_shape(
+            check["$defs"][f"delta_{criterion['id']}"],
+            kernel_compare["properties"]["deltas"]["items"],
+            criterion["id"],
+        )
     assert comparison["properties"]["confidence"] == kernel_compare["properties"]["confidence"]
 
 
@@ -532,3 +535,14 @@ def test_clarity_and_comparison_rules_distinguish_silence_from_failure() -> None
         "three weeks from the start",
     ):
         assert phrase in rules
+
+
+def test_check_quote_mode_and_extraction_coverage_contract() -> None:
+    assert _literal(_steps(CHECK)["compare"]["input_mapping"]["require_verbatim_evidence"]) is True
+    for scenario in (DRAFT, CHECK):
+        fields = _literal(_steps(scenario)["extract"]["input_mapping"]["fields"])
+        deliverables = next(field for field in fields if field["name"] == "deliverables")
+        assert "Every distinct named output" in deliverables["description"]
+        assert "unresolved dependencies" in deliverables["description"]
+    prompt = (PRODUCT_DIR / "prompts/compare.v1.md").read_text()
+    assert "When the flag is absent or false, omit `explanation`" in prompt

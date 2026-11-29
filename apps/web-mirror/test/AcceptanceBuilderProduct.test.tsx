@@ -739,12 +739,12 @@ describe("Acceptance Builder page", () => {
 
   it("renders the negative verdict with the explicitly missing item", async () => {
     const output = checkOutput(".weak_input");
-    const deltas = output.comparison.deltas as { status: string; evidence: string }[];
-    deltas[0] = { ...deltas[0]!, status: "mismatch", evidence: "Required Figma sources were explicitly withheld." };
+    const deltas = output.comparison.deltas as { status: string; evidence: string; explanation?: string }[];
+    deltas[0] = { ...deltas[0]!, status: "mismatch", evidence: "Required Figma sources were explicitly withheld.", explanation: "This contradicts the required source file handoff." };
     await run("check", output);
     await screen.findByRole("button", { name: "Copy" });
     expect(resultText()).toContain("Verdict: does not meet expectations.");
-    expect(resultText()).toContain("Scope coverage: not met. Required Figma sources were explicitly withheld.");
+    expect(resultText()).toContain("Scope coverage: not met. “Required Figma sources were explicitly withheld.” This contradicts the required source file handoff.");
   });
 
   it("shows and counts an approval violation even if extraction finds no lists", async () => {

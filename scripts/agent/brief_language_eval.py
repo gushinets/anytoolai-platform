@@ -27,6 +27,7 @@ VERDICT_SUITE = "tests/fixtures/acceptance_verdict_eval/cases.json"
 SUITE_PATHS = {
     DEFAULT_SUITE: ROOT / DEFAULT_SUITE,
     VERDICT_SUITE: ROOT / VERDICT_SUITE,
+    "acceptance-coverage": ROOT / "tests/fixtures/acceptance_builder_eval/any-613-coverage.json",
     "task-presence": ROOT / "tests/fixtures/brief_decoder_eval/task_presence.json",
 }
 WORKER_PYTHON = "/app/apps/platform-worker/.venv/bin/python"
@@ -56,6 +57,7 @@ kernel = root / 'configs/kernel/schemas'
 files.extend(kernel / name for name in (
     'extract_input.schema.json', 'extract_output.schema.json', 'issue_detection_output.schema.json',
     'generate_questions_input.schema.json', 'generate_questions_output.schema.json',
+    'compare_classify_input.schema.json', 'compare_classify_output.schema.json',
 ))
 for name in ('brief_decoder', 'acceptance_builder'):
     files += sorted(p for p in (products / name).rglob('*') if p.is_file())
@@ -111,7 +113,7 @@ def write_json(path: Path, value: object) -> None:
 
 
 def authored_fields(output: dict) -> dict[str, str]:
-    """Enumerate prose, including mixed quotation/explanation fields, without guessing language."""
+    """Enumerate authored prose; legacy mixed evidence remains reviewable."""
     fields = {}
 
     def visit(value: object, path: str) -> None:
@@ -142,7 +144,8 @@ def authored_fields(output: dict) -> dict[str, str]:
     if "rationale" in comparison:
         visit(comparison["rationale"], "/comparison/rationale")
     for index, delta in enumerate(comparison.get("deltas", [])):
-        visit(delta["evidence"], f"/comparison/deltas/{index}/evidence")
+        name = "explanation" if "explanation" in delta else "evidence"
+        visit(delta[name], f"/comparison/deltas/{index}/{name}")
     document = output.get("document", {})
     if "summary" in document:
         visit(document["summary"], "/document/summary")
@@ -173,6 +176,13 @@ def output_contract_error(record: dict, *, historical: bool = False) -> str | No
     error = next(_output_validator(scenario, historical=historical).iter_errors(output), None)
     if error is not None:
         return f"{scenario} output violates {error.validator} at {error.json_path}"
+    if scenario == CHECK and not historical:
+        sources = record["case"]["input"]
+        for index, delta in enumerate(output["comparison"]["deltas"]):
+            if not any(
+                delta["evidence"] in sources[name] for name in ("brief_text", "deliverable_text")
+            ):
+                return f"{scenario} delta {index} evidence is not a verbatim source excerpt"
     if "issues" in output:
         issue_count = len(output["issues"])
         for index, question in enumerate(output["questions"]):

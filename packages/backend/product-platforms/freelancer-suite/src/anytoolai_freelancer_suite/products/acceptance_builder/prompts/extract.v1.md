@@ -39,7 +39,17 @@ Rules:
   in the brief (for example "must work for all existing courses" becomes "The certificate is
   issued for every existing course"). Do not add conditions the brief does not imply.
 - `assumptions`: things the brief states as given or assumed. Do not list your own assumptions.
-- `deliverables`: the concrete things the client expects to receive, one per entry.
+- `deliverables`: every distinct named output the client expects to receive, one per entry
+  (for example iOS app, Android app and admin dashboard separately). Include named outputs
+  even inside a budget, deadline or dependency clause. Distinguish an artifact from a capability:
+  preserve requested capabilities on the associated deliverable with their original degree of
+  commitment and any undecided dependency. For example, a dental booking bot with desired schedule
+  synchronization and an as-yet-unselected scheduling system is one qualified deliverable.
+  Do not turn a wish into a binding criterion or an undecided system into an assumption.
+  Preserve explicit prohibitions as conditions. Keep unresolved data storage, hosting payer,
+  budget and launch date unresolved; never invent decisions.
+- Before returning, compare the original source against all populated fields and restore any
+  omitted named output, explicit function, prohibition or qualified capability.
 - Entries are plain non-empty sentences or phrases; never placeholders such as "TBD".
 - Only `analysis_language` is required. The project lists are optional: a vague brief is a
   valid result; return what you can find and report the other project lists as missing.

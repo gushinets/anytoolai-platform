@@ -818,20 +818,31 @@ def test_structured_llm_executor_retries_on_generate_clarifying_questions_cross_
     ]
 
 
-def test_structured_llm_executor_retries_on_compare_and_classify_cross_validation_failure() -> (
-    None
-):
-    """A11: an out-of-categories verdict must get the same semantic retry as a static schema
-    mismatch, with deterministic physical provider-call accounting."""
+@pytest.mark.parametrize("strict", [False, True])
+def test_structured_llm_executor_retries_on_compare_and_classify_cross_validation_failure(
+    strict: bool,
+) -> None:
+    """An invalid verdict or ungrounded strict quote gets a semantic retry."""
     registry = build_config_registry(CONFIG_ROOT)
-    spy_gateway = _TwoAttemptSpyGateway(
-        '{"verdict": "not_a_category", "confidence": 0.7, '
-        '"deltas": [{"criterion_id": "tone", "status": "match", "evidence": "e"}], '
-        '"rationale": "r"}',
-        '{"verdict": "meets_bar", "confidence": 0.7, '
-        '"deltas": [{"criterion_id": "tone", "status": "match", "evidence": "e"}], '
-        '"rationale": "r"}',
-    )
+    valid = {
+        "verdict": "meets_bar",
+        "confidence": 0.7,
+        "deltas": [{"criterion_id": "tone", "status": "match", "evidence": "e"}],
+        "rationale": "r",
+    }
+    if strict:
+        valid["deltas"] = [
+            {
+                "criterion_id": "tone",
+                "status": "match",
+                "evidence": "Subject copy",
+                "explanation": "Tone matches.",
+            }
+        ]
+        invalid = {**valid, "deltas": [{**valid["deltas"][0], "evidence": "Invented quote."}]}
+    else:
+        invalid = {**valid, "verdict": "not_a_category"}
+    spy_gateway = _TwoAttemptSpyGateway(json.dumps(invalid), json.dumps(valid))
     executor = StructuredLlmActionExecutor(
         config_registry=registry,
         provider_gateway=spy_gateway,
@@ -865,6 +876,7 @@ def test_structured_llm_executor_retries_on_compare_and_classify_cross_validatio
         action_type="text.compare_and_classify",
         action_config_id="kernel_demo.compare_and_classify_v1",
         input_payload={
+            **({"require_verbatim_evidence": True} if strict else {}),
             "subject_text": "Subject copy",
             "reference_text": "Reference copy",
             "categories": ["meets_bar", "below_bar"],
@@ -875,12 +887,7 @@ def test_structured_llm_executor_retries_on_compare_and_classify_cross_validatio
 
     response = asyncio.run(executor.execute(request, session=session))
 
-    assert response.structured_output == {
-        "verdict": "meets_bar",
-        "confidence": 0.7,
-        "deltas": [{"criterion_id": "tone", "status": "match", "evidence": "e"}],
-        "rationale": "r",
-    }
+    assert response.structured_output == valid
     assert [gateway_request.semantic_attempt_index for gateway_request in spy_gateway.requests] == [
         1,
         2,

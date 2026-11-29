@@ -623,6 +623,51 @@ class TestCompareAndClassifyCrossValidator:
             },
         )
 
+    @pytest.mark.parametrize("status", ["match", "partial", "mismatch"])
+    @pytest.mark.parametrize(
+        ("quote", "explanation", "valid"),
+        [
+            ('PDF "listo"\nготово', "Confirmed.", True),
+            ("привет", "No requirement.", True),
+            ("  PDF", "Confirmed.", True),
+            ("PDF listo", "Changed quote.", False),
+            ("PDF \nготово", "Joined fragments.", False),
+            ("готовопривет", "Crosses sources.", False),
+            ("  ", "Blank.", False),
+            ("pdf", "Wrong case.", False),
+            ("привет", None, False),
+            ("привет", "\u200b", False),
+        ],
+    )
+    def test_verbatim_evidence(self, status, quote, explanation, valid) -> None:
+        payload = {
+            **self.input_payload,
+            "subject_text": '  PDF "listo"\nготово',
+            "reference_text": "привет",
+            "require_verbatim_evidence": True,
+        }
+        deltas = self._deltas(("tone", status), ("coverage", status))
+        for delta in deltas:
+            delta["evidence"] = quote
+            if explanation is not None:
+                delta["explanation"] = explanation
+        output = {"verdict": "meets_bar", "deltas": deltas}
+        if valid:
+            self.validator.validate(input_payload=payload, output=output)
+        else:
+            with pytest.raises(StructuredOutputValidationError):
+                self.validator.validate(input_payload=payload, output=output)
+
+    @pytest.mark.parametrize("flag", [{}, {"require_verbatim_evidence": False}])
+    def test_legacy_evidence_disallows_explanation(self, flag) -> None:
+        payload = {**self.input_payload, **flag}
+        deltas = self._deltas(("tone", "match"), ("coverage", "partial"))
+        output = {"verdict": "meets_bar", "deltas": deltas}
+        self.validator.validate(input_payload=payload, output=output)
+        deltas[0]["explanation"] = "Unexpected explanation."
+        with pytest.raises(StructuredOutputValidationError):
+            self.validator.validate(input_payload=payload, output=output)
+
     def test_rejects_verdict_outside_categories(self) -> None:
         with pytest.raises(StructuredOutputValidationError):
             self.validator.validate(

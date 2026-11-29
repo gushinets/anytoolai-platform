@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from anytoolai_platform_core.actions.runner import ActionInputValidationError
+from anytoolai_platform_core.common.authored_text import has_authored_text
 
 from ._shared import (
     _cross_validation_error,
@@ -37,7 +38,8 @@ class CompareAndClassifyInputValidator:
 class CompareAndClassifyCrossValidator:
     """Validates A11 output.verdict/deltas against the dynamic categories/criteria from A11
     input: verdict must be one of input.categories, and deltas must cover every
-    input.criteria id exactly once (existence + uniqueness + full coverage)."""
+    input.criteria id exactly once (existence + uniqueness + full coverage). Strict mode
+    also requires a whole source excerpt and a separate authored explanation."""
 
     def validate(
         self,
@@ -79,6 +81,22 @@ class CompareAndClassifyCrossValidator:
                     f"duplicate_delta_criterion_id:{_truncated_repr(criterion_id)}"
                 )
             seen_criterion_ids.add(criterion_id)
+            if input_payload.get("require_verbatim_evidence") is True:
+                evidence = delta.get("evidence")
+                if (
+                    not isinstance(evidence, str)
+                    or not evidence.strip()
+                    or not any(
+                        evidence in input_payload[source]
+                        for source in ("subject_text", "reference_text")
+                    )
+                ):
+                    raise _cross_validation_error("delta_evidence_must_be_verbatim_source_excerpt")
+                explanation = delta.get("explanation")
+                if not isinstance(explanation, str) or not has_authored_text(explanation):
+                    raise _cross_validation_error("delta_explanation_must_be_authored_text")
+            elif "explanation" in delta:
+                raise _cross_validation_error("delta_explanation_requires_verbatim_evidence_mode")
 
         missing_criterion_ids = known_criterion_ids - seen_criterion_ids
         if missing_criterion_ids:

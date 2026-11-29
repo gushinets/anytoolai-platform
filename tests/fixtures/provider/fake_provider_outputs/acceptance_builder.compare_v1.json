@@ -6,22 +6,26 @@
       {
         "criterion_id": "scope_coverage",
         "status": "partial",
-        "evidence": "The delivery confirms 12 courses in the new catalog. Coverage of the other existing courses is unconfirmed."
+        "evidence": "Certificates work for the 12 courses in the new catalog.",
+        "explanation": "The delivery confirms 12 courses in the new catalog. Coverage of the other existing courses is unconfirmed."
       },
       {
         "criterion_id": "requirement_fit",
         "status": "match",
-        "evidence": "Students receive a PDF certificate by email right after finishing a course, as the brief asks."
+        "evidence": "Students receive a PDF certificate by email right after they finish a course.",
+        "explanation": "Students receive a PDF certificate by email right after finishing a course, as the brief asks."
       },
       {
         "criterion_id": "completeness",
         "status": "match",
-        "evidence": "The template, the PDF generation and the email delivery are all described as delivered."
+        "evidence": "The template uses our brand colors.",
+        "explanation": "The template, the PDF generation and the email delivery are all described as delivered."
       },
       {
         "criterion_id": "clarity",
         "status": "match",
-        "evidence": "The delivery clearly lists the working certificate features."
+        "evidence": "The certificate generator is live.",
+        "explanation": "The delivery clearly lists the working certificate features."
       }
     ],
     "rationale": "The certificate flow is confirmed for 12 courses. The delivery leaves coverage of the remaining courses unconfirmed."

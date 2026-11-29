@@ -320,7 +320,9 @@ def test_inlined_kernel_atom_output_copies_stay_in_sync_with_the_kernel_schemas(
             kernel_score["properties"]["criterion_scores"]["items"],
         ),
     ):
-        assert set(ours["properties"]) == set(kernel["properties"])
+        assert set(ours["properties"]) == set(kernel["properties"]) - (
+            {"explanation"} if ours is output["$defs"]["delta"] else set()
+        )
         assert ours["required"] == kernel["required"]
     assert (
         output["$defs"]["delta"]["properties"]["status"]["enum"]

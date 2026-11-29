@@ -585,6 +585,11 @@ def test_check_happy_path_composes_the_structured_result(
 
     extract_input, compare_input = (adapter.input_payload(i) for i in range(2))
     assert extract_input["source_text"] == BRIEF_TEXT
+    assert compare_input["require_verbatim_evidence"] is True
+    assert all(
+        d["evidence"] in BRIEF_TEXT or d["evidence"] in DELIVERABLE_TEXT
+        for d in output["comparison"]["deltas"]
+    )
     assert compare_input["subject_text"] == DELIVERABLE_TEXT  # the work under review
     assert compare_input["reference_text"] == BRIEF_TEXT  # the expectations
     assert compare_input["categories"] == [
@@ -739,6 +744,75 @@ def test_draft_retries_invalid_atom_before_publishing(
         assert job.result_artifact_id is None
 
 
+@pytest.mark.parametrize("recover", [True, False])
+def test_check_retries_ungrounded_evidence(app, request_platform_api, session_factory, recover):
+    class InvalidQuoteAdapter(RecordingProviderAdapter):
+        async def complete(self, request):
+            response = await super().complete(request)
+            if request.action_config_id == COMPARE and (
+                request.semantic_attempt_index == 1 or not recover
+            ):
+                output = json.loads(response.output_text)
+                output["deltas"][0]["evidence"] = "Invented certificate quote."
+                return replace(response, output_text=json.dumps(output))
+            return response
+
+    registry = app.state.runtime.config_registry
+    fake = registry.provider_policies["default_fake_provider_v1"]
+    retry = registry.provider_policies["sol_text_generation_v1"].retry_policy
+    policies = {
+        **registry.provider_policies,
+        fake.provider_policy_ref: replace(fake, retry_policy=retry),
+    }
+    adapter = InvalidQuoteAdapter(FIXTURE_ROOT)
+    worker = build_worker(
+        session_factory=session_factory,
+        config_root=CONFIG_ROOT,
+        config_registry=replace(registry, provider_policies=policies),
+        provider_adapters={"fake": adapter},
+    )
+    started = _start(
+        app,
+        request_platform_api,
+        CHECK,
+        {"brief_text": BRIEF_TEXT, "deliverable_text": DELIVERABLE_TEXT},
+    ).json()
+    try:
+        job = asyncio.run(worker.process_job(started["job_id"]))
+    finally:
+        worker.dispose()
+    assert [c.semantic_attempt_index for c in adapter.calls if c.action_config_id == COMPARE] == [
+        1,
+        2,
+    ]
+    assert _provider_call_count(session_factory, job_id=job.id) == 3
+    if recover:
+        assert job.status is JobStatus.succeeded
+        response = asyncio.run(
+            request_platform_api(
+                app,
+                "GET",
+                f"/v1/results/{job.result_artifact_id}",
+                request_id="req_recovered_check",
+            )
+        )
+        assert response.status_code == HTTPStatus.OK
+        assert response.json()["output"] == _expected_output(CHECK)
+    else:
+        assert job.status is JobStatus.failed
+        assert job.result_artifact_id is None
+        session_body = asyncio.run(
+            request_platform_api(
+                app,
+                "GET",
+                f"/v1/scenario-sessions/{started['scenario_session_id']}",
+                request_id="req_failed_check",
+            )
+        ).json()
+        assert session_body["status"] == "failed"
+        assert session_body["result_artifact_id"] is None
+
+
 @pytest.mark.parametrize(
     ("scenario_id", "input_payload"),
     [
@@ -878,3 +952,19 @@ def test_workflow_refuses_to_publish_blank_text_from_final_mapping(
     assert job.status is JobStatus.failed
     assert job.error_code == "workflow_output_validation_failed"
     assert job.result_artifact_id is None
+
+
+def test_check_publication_requires_explanation_but_legacy_read_is_supported():
+    schema = _schema(OUTPUT_SCHEMA_REFS[CHECK])
+    published = _expected_output(CHECK)
+    validator = jsonschema.Draft202012Validator(publication_schema(schema))
+    validator.validate(published)
+    legacy = copy.deepcopy(published)
+    for delta in legacy["comparison"]["deltas"]:
+        delta["evidence"] = delta.pop("explanation")
+    jsonschema.validate(legacy, schema)
+    assert not validator.is_valid(legacy)
+    for blank in ("", " ", "\u200b", "\ufeff"):
+        damaged = copy.deepcopy(published)
+        damaged["comparison"]["deltas"][0]["explanation"] = blank
+        assert not validator.is_valid(damaged)

@@ -6,22 +6,26 @@
       {
         "criterion_id": "scope_coverage",
         "status": "partial",
-        "evidence": "The delivery text names no course, so coverage of the brief's scope cannot be confirmed."
+        "evidence": "Need a certificate thing for my courses.",
+        "explanation": "The delivery text names no course, so coverage of the brief's scope cannot be confirmed."
       },
       {
         "criterion_id": "requirement_fit",
         "status": "partial",
-        "evidence": "The delivery text does not say whether a certificate is generated or delivered to students."
+        "evidence": "Need a certificate thing for my courses.",
+        "explanation": "The delivery text does not say whether a certificate is generated or delivered to students."
       },
       {
         "criterion_id": "completeness",
         "status": "partial",
-        "evidence": "None of the deliverables the brief lists is mentioned in the delivery text."
+        "evidence": "Need a certificate thing for my courses.",
+        "explanation": "The delivery does not identify the requested certificate as completed."
       },
       {
         "criterion_id": "clarity",
         "status": "mismatch",
-        "evidence": "The delivery text is a single vague sentence that does not state what was done."
+        "evidence": "Done, works.",
+        "explanation": "The delivery text is a single vague sentence that does not state what was done."
       }
     ],
     "rationale": "The delivery text does not say what was done, so it fails clarity. The other requirements are unconfirmed."
