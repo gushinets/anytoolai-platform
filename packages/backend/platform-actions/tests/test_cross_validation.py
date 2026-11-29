@@ -658,6 +658,30 @@ class TestCompareAndClassifyCrossValidator:
             with pytest.raises(StructuredOutputValidationError):
                 self.validator.validate(input_payload=payload, output=output)
 
+    def test_verbatim_evidence_requires_authored_text(self) -> None:
+        fixture = (
+            Path(__file__).resolve().parents[4]
+            / "tests/fixtures/acceptance_builder_eval/authored_text.json"
+        )
+        vectors = json.loads(fixture.read_text(encoding="utf-8"))
+        for kind, samples in vectors.items():
+            for sample in samples:
+                payload = {
+                    **self.input_payload,
+                    "subject_text": f"Start{sample}End",
+                    "reference_text": "Reference",
+                    "require_verbatim_evidence": True,
+                }
+                deltas = self._deltas(("tone", "match"), ("coverage", "partial"))
+                for delta in deltas:
+                    delta.update(evidence=sample, explanation="Confirmed.")
+                output = {"verdict": "meets_bar", "deltas": deltas}
+                if kind == "text":
+                    self.validator.validate(input_payload=payload, output=output)
+                else:
+                    with pytest.raises(StructuredOutputValidationError):
+                        self.validator.validate(input_payload=payload, output=output)
+
     @pytest.mark.parametrize("flag", [{}, {"require_verbatim_evidence": False}])
     def test_legacy_evidence_disallows_explanation(self, flag) -> None:
         payload = {**self.input_payload, **flag}

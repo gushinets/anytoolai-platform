@@ -24,6 +24,7 @@ Rules:
 - `rationale` is at most 500 characters and explains the verdict in plain sentences.
 - Do not include chain-of-thought -- return only the JSON fields defined by the output schema.
 
-If `require_verbatim_evidence` is true, put one exact nonblank contiguous excerpt from either
-input in `evidence` and the authored explanation in `explanation`. Otherwise omit
-`explanation` and keep the explanatory evidence format described above.
+If `require_verbatim_evidence` is true, put one exact contiguous excerpt containing authored text (not
+solely whitespace or invisible characters) from either input in `evidence` and the authored
+explanation in `explanation`. Otherwise omit `explanation` and keep the explanatory evidence
+format described above.

@@ -555,6 +555,9 @@
                   "explanation"
                 ],
                 "properties": {
+                  "evidence": {
+                    "$ref": "#/$defs/authoredText"
+                  },
                   "explanation": {
                     "$ref": "#/$defs/authoredText"
                   }

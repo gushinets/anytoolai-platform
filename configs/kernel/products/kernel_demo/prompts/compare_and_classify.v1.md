@@ -34,6 +34,7 @@ Evidence precision:
   unconfirmed detail as unconfirmed in evidence and rationale, choosing the appropriate supplied
   comparison status without inventing missing capability facts.
 
-If `require_verbatim_evidence` is true, put one exact nonblank contiguous excerpt from either
-input in `evidence` and the authored explanation in `explanation`. Otherwise omit
-`explanation` and keep the explanatory evidence format described above.
+If `require_verbatim_evidence` is true, put one exact contiguous excerpt containing authored text (not
+solely whitespace or invisible characters) from either input in `evidence` and the authored
+explanation in `explanation`. Otherwise omit `explanation` and keep the explanatory evidence
+format described above.

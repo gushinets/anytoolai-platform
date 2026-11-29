@@ -964,7 +964,14 @@ def test_check_publication_requires_explanation_but_legacy_read_is_supported():
         delta["evidence"] = delta.pop("explanation")
     jsonschema.validate(legacy, schema)
     assert not validator.is_valid(legacy)
-    for blank in ("", " ", "\u200b", "\ufeff"):
-        damaged = copy.deepcopy(published)
-        damaged["comparison"]["deltas"][0]["explanation"] = blank
-        assert not validator.is_valid(damaged)
+    fixture = REPO_ROOT / "tests/fixtures/acceptance_builder_eval/authored_text.json"
+    vectors = json.loads(fixture.read_text(encoding="utf-8"))
+    for kind, samples in vectors.items():
+        for sample in samples:
+            for field in ("evidence", "explanation"):
+                modified = copy.deepcopy(published)
+                modified["comparison"]["deltas"][0][field] = sample
+                assert validator.is_valid(modified) == (kind == "text"), (field, ascii(sample))
+    for invisible in ("\u200b", "\ufeff"):
+        legacy["comparison"]["deltas"][0]["evidence"] = invisible
+        jsonschema.validate(legacy, schema)

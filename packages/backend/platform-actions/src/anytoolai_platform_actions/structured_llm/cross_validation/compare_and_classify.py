@@ -85,7 +85,7 @@ class CompareAndClassifyCrossValidator:
                 evidence = delta.get("evidence")
                 if (
                     not isinstance(evidence, str)
-                    or not evidence.strip()
+                    or not has_authored_text(evidence)
                     or not any(
                         evidence in input_payload[source]
                         for source in ("subject_text", "reference_text")

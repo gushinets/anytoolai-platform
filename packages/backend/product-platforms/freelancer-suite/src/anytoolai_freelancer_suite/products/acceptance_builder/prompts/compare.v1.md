@@ -43,8 +43,9 @@ Rules:
   the statuses contradict.
 - `deltas` has exactly one entry per `criteria` id, in the order given, with `criterion_id`
   copied verbatim, `status` one of `match`, `partial`, `mismatch`.
-  When `require_verbatim_evidence` is true, `evidence` must be one nonblank contiguous excerpt
-  copied exactly from either input text, preserving case, punctuation, spaces and line breaks.
+  When `require_verbatim_evidence` is true, `evidence` must be one contiguous excerpt
+  containing authored text (not solely whitespace or invisible characters), copied exactly from
+  either input text, preserving case, punctuation, spaces and line breaks.
   Do not add quotes, translate, join fragments or wrap it in commentary. Also return
   `explanation`, nonblank authored prose in the analysis language explaining the criterion.
   For confirmed requirements quote the delivery; for silence quote the requirement from the

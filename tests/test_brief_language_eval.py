@@ -1114,6 +1114,18 @@ def test_check_review_rejects_invented_quote_before_semantic_review():
     assert evaluation.review_status(run, completed_review(run)) == "FAIL"
 
 
+@pytest.mark.parametrize(
+    ("quote", "valid"),
+    [("\u200b", False), ("\ufeff", False), ("PDF\u200b\ufeff", True)],
+)
+def test_check_review_enforces_authored_verbatim_evidence(quote, valid):
+    run = deepcopy(record())
+    run["case"]["input"]["brief_text"] += f" {quote}."
+    run["output"]["comparison"]["deltas"][0]["evidence"] = quote
+    assert (evaluation.output_contract_error(run) is None) == valid
+    assert evaluation.review_status(run, completed_review(run)) == ("PASS" if valid else "FAIL")
+
+
 def test_coverage_suite_preserves_semantic_review_controls():
     cases = json.loads(evaluation.SUITE_PATHS["acceptance-coverage"].read_text())["cases"]
     assert len(cases) == 12
