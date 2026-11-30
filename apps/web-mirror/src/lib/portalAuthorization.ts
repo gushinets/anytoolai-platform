@@ -1,4 +1,5 @@
 import { portalConsumerId } from "./portalConsumer";
+import { configuredPortalAuthorizationUrl } from "./portalUrls";
 import { consumePortalCallback, exchangePortalSession, PlatformApiClient, preparePortalAuthorization, validatePortalReturnTarget } from "@anytoolai/ce-kit";
 import { getRegisteredProduct } from "../products/registry";
 import { installPortalSession, requirePortalAuthorization, synchronizePortalIdentity, tabStorage } from "./portalSession";
@@ -21,11 +22,8 @@ export function rememberPortalContinuation(target: string): void {
 
 export async function beginPortalAuthorization(target: string): Promise<string> {
   const returnTarget = validateReturnTarget(target);
-  const configured = process.env.NEXT_PUBLIC_PORTAL_AUTHORIZE_URL;
-  if (!returnTarget || !configured) throw new Error("portal_authorization_invalid");
-  const url = new URL(configured);
-  if ((url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) ||
-    url.username || url.password || url.search || url.hash || !/^\/(en|fr|it|de|es|ru|pt)\/backend\/authorize$/.test(url.pathname)) throw new Error("portal_authorization_invalid");
+  const url = configuredPortalAuthorizationUrl();
+  if (!returnTarget || url === null) throw new Error("portal_authorization_invalid");
   synchronizePortalIdentity();
   if (!requirePortalAuthorization()) throw new Error("portal_storage_unavailable");
   const identity = synchronizePortalIdentity();

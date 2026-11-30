@@ -7,6 +7,8 @@ import {
   isHandoffGuestIdentityInvalid,
   isHandoffNotActionable,
   isIdempotencyKeyConflict,
+  isPaidAccessDenied,
+  isPaidAccessUnavailable,
   isQuotaExhausted,
   isQuotaCapacityReserved,
   isResultNotFound,
@@ -66,6 +68,18 @@ describe("isQuotaCapacityReserved", () => {
     expect(isQuotaCapacityReserved(backendError("quota_exhausted", 429))).toBe(false);
     expect(isQuotaCapacityReserved(backendError("quota_unknown", 429))).toBe(false);
     expect(isQuotaCapacityReserved({ type: "timeout" })).toBe(false);
+  });
+});
+
+describe("paid access errors", () => {
+  it.each([
+    [isPaidAccessDenied, "paid_access_denied", 403, "paid_access_unavailable", 503],
+    [isPaidAccessUnavailable, "paid_access_unavailable", 503, "paid_access_denied", 403],
+  ])("requires the exact backend code and status for %s", (matches, code, status, otherCode, otherStatus) => {
+    expect(matches(backendError(code, status))).toBe(true);
+    expect(matches(backendError(otherCode, status))).toBe(false);
+    expect(matches(backendError(code, otherStatus))).toBe(false);
+    expect(matches({ type: "invalid_response", status, message: code })).toBe(false);
   });
 });
 

@@ -39,12 +39,12 @@ function parseBody(body: BodyInit | null | undefined): unknown {
 }
 const starts: RequestInit[] = [];
 const events: unknown[] = [];
-function routeFetch(scenarioId = ids.scenarioId) {
+function routeFetch(scenarioId = ids.scenarioId, respondToStart: () => Response = startResponse) {
   const product = { productId: scenarioId.split(".")[0], scenarioId };
   fetcher.mockImplementation(async (url, init) => {
     const path = new URL(typeof url === "string" ? url : url instanceof URL ? url.href : url.url).pathname;
     if (path.endsWith("runtime-config")) return runtimeConfigResponse(product);
-    if (path.endsWith("/start")) { starts.push(init!); return startResponse(); }
+    if (path.endsWith("/start")) { starts.push(init!); return respondToStart(); }
     if (path.startsWith("/v1/scenario-sessions/")) return sessionResponse({ scenario_id: scenarioId });
     if (path.startsWith("/v1/results/")) return resultResponse(product);
     if (path === "/v1/client-events") {
@@ -90,6 +90,89 @@ it.each(scenarios)("reload restores %s with no guest or new key", async (scenari
   expect(readPaidStartRecovery(persistence, productId)).toMatchObject({ kind: "accepted", scenarioSessionId: "session_1" });
   const paths = fetcher.mock.calls.map(([url]) => new URL(typeof url === "string" ? url : url instanceof URL ? url.href : url.url).pathname);
   expect(paths.some((path) => path.includes("identity/guest") || path.endsWith("/quota"))).toBe(false);
+});
+
+async function submitPaidStart(scenarioId = ids.scenarioId) {
+  const client = createPlatformApiClient();
+  const productId = scenarioId.split(".")[0];
+  render(<ProductRunPage client={client} definition={{ ...testProductDefinition, productId, scenarioId }} />);
+  fireEvent.change(await screen.findByLabelText("Text"), { target: { value: "Original input" } });
+  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  return client;
+}
+
+it.each([
+  ["proposal_ai.generate_v1", "fr", "proposal_ai"],
+  ["brief_decoder.decode_v1", "ru", "brief_decoder"],
+])("explains a definite paid denial for %s and links to the Portal product", async (scenarioId, locale, productId) => {
+  vi.stubEnv("NEXT_PUBLIC_PORTAL_AUTHORIZE_URL", `https://portal.invalid:8443/${locale}/backend/authorize`);
+  routeFetch(scenarioId, () => errorResponse(403, "paid_access_denied"));
+  const client = await submitPaidStart(scenarioId);
+
+  await screen.findByText("Paid access is not available for this run.");
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Test result" }));
+  expect(screen.getByRole("link", { name: "Open product in Portal" }).getAttribute("href"))
+    .toBe(`https://portal.invalid:8443/${locale}/products/${productId}?from=paid-start-denied`);
+  expect(screen.getByText("If you have already paid, check your access under My products in your Portal account.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  expect((screen.getByLabelText("Text") as HTMLTextAreaElement).value).toBe("Original input");
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Run" }).disabled).toBe(false);
+  expect(readPaidStartRecovery(getPaidPersistence(client)!, productId)).toBeNull();
+  expect(starts).toHaveLength(1);
+});
+
+it.each([undefined, "not a URL", "https://portal.invalid/ru/backend/authorize?unexpected=1"])(
+  "explains a paid denial without a product link when the Portal URL is invalid or missing (%s)",
+  async (authorizeUrl) => {
+    vi.stubEnv("NEXT_PUBLIC_PORTAL_AUTHORIZE_URL", authorizeUrl);
+    routeFetch(ids.scenarioId, () => errorResponse(403, "paid_access_denied"));
+    await submitPaidStart();
+    await screen.findByText("Paid access is not available for this run.");
+    expect(screen.queryByRole("link", { name: "Open product in Portal" })).toBeNull();
+  },
+);
+
+it("explains temporary paid-access unavailability and retries the same prepared start", async () => {
+  routeFetch(ids.scenarioId, () => errorResponse(503, "paid_access_unavailable"));
+  const client = await submitPaidStart();
+
+  await screen.findByText("We couldn't check paid access right now. Please try again.");
+  expect(starts).toHaveLength(2);
+  expect(screen.queryByRole("link", { name: "Open product in Portal" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByText("We couldn't check paid access right now. Please try again.");
+
+  expect(starts).toHaveLength(4);
+  const key = new Headers(starts[0].headers).get("Idempotency-Key");
+  expect(key).toBeTruthy();
+  for (const start of starts) {
+    expect(new Headers(start.headers).get("Idempotency-Key")).toBe(key);
+    expect(parseBody(start.body)).toEqual(parseBody(starts[0].body));
+  }
+  expect(readPaidStartRecovery(getPaidPersistence(client)!, ids.productId))
+    .toMatchObject({ kind: "pending", idempotencyKey: key });
+});
+
+it("keeps recovering an uncertain paid start when its retry gets a paid denial", async () => {
+  let loseReply = true;
+  routeFetch(ids.scenarioId, () => {
+    if (loseReply) {
+      loseReply = false;
+      throw new TypeError("lost start response");
+    }
+    return errorResponse(403, "paid_access_denied");
+  });
+  const client = await submitPaidStart();
+
+  await screen.findByText("Could not start Test Product. Please try again.");
+  expect(screen.queryByRole("link", { name: "Open product in Portal" })).toBeNull();
+  expect(starts).toHaveLength(2);
+  const key = new Headers(starts[0].headers).get("Idempotency-Key");
+  expect(key).toBeTruthy();
+  expect(new Headers(starts[1].headers).get("Idempotency-Key")).toBe(key);
+  expect(parseBody(starts[1].body)).toEqual(parseBody(starts[0].body));
+  expect(readPaidStartRecovery(getPaidPersistence(client)!, ids.productId))
+    .toMatchObject({ kind: "pending", idempotencyKey: key });
 });
 
 it("restores the selected mode and accepted result without a start", async () => {
