@@ -22,7 +22,15 @@ from anytoolai_platform_core.config.registry import ConfigRegistry
 from anytoolai_platform_core.context.execution_context import ExecutionContext
 from anytoolai_platform_core.events.emitter import EventEmitter
 from anytoolai_platform_core.events.repository import EventLogRepository
-from anytoolai_platform_core.providers.gateway import ProviderGatewayExecutionError
+from anytoolai_platform_core.providers.gateway import (
+    ProviderCallLedgerError,
+    ProviderGatewayExecutionError,
+)
+from anytoolai_platform_core.providers.gateway.recovery import (
+    close_ledger_error_provider_call,
+    emit_recovered_provider_events,
+)
+from anytoolai_platform_core.providers.repository import ProviderCallRepository
 from anytoolai_platform_core.quotas.finalization import SCENARIO_TERMINAL_ERROR
 from anytoolai_platform_core.scenarios.correlation import (
     build_scenario_identity_metadata,
@@ -94,12 +102,14 @@ class RunWorkflowHandler:
         lease: JobLease | None = None,
         config_registry: ConfigRegistry | None = None,
         enabled_product_ids: frozenset[str] | None = None,
+        on_dispose: Callable[[], None] | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._runner_factory = runner_factory
         self._lease = lease if lease is not None else NullJobLease()
         self._config_registry = config_registry
         self._enabled_product_ids = enabled_product_ids
+        self._on_dispose = on_dispose
 
     async def handle(self, job_id: str) -> JobRecord | None:
         try:
@@ -206,8 +216,12 @@ class RunWorkflowHandler:
             return self._get(job_id)
 
     def dispose(self) -> None:
-        """Release resources owned by this handler's lease. Call once at shutdown."""
-        self._lease.dispose()
+        """Release handler-owned lease and ledger pools. Call once at shutdown."""
+        try:
+            self._lease.dispose()
+        finally:
+            if self._on_dispose is not None:
+                self._on_dispose()
 
     def _claim(self, job_id: str) -> JobRecord | None:
         # `lease_acquired` is tracked outside the transaction below so the except
@@ -428,6 +442,7 @@ class RunWorkflowHandler:
             job_id,
             error_code=_safe_error_code(exc),
             error_message_safe=_safe_error_message(exc),
+            ledger_error=exc if isinstance(exc, ProviderCallLedgerError) else None,
         )
 
     def _persist_running_failure(
@@ -436,6 +451,7 @@ class RunWorkflowHandler:
         *,
         error_code: str,
         error_message_safe: str,
+        ledger_error: ProviderCallLedgerError | None = None,
     ) -> None:
         # The runner's own rollback-recovery callback may already have restored the job
         # to succeeded in an independent transaction (e.g. mark_completed itself raised
@@ -461,13 +477,18 @@ class RunWorkflowHandler:
                         completed_at=job.completed_at or utc_now(),
                     ),
                     error_code=error_code,
+                    ledger_error=ledger_error,
                 )
+                if error_code == "worker_lease_lost":
+                    self._close_provider_calls_for_lease_loss(session, job)
                 scenario_error_code = error_code
             elif job.status is JobStatus.succeeded:
                 reconcile_succeeded_job = True
             elif job.status is not JobStatus.failed:
                 return
             else:
+                if ledger_error is not None and job.error_code == ledger_error.code:
+                    self._close_ledger_error_row_on_replay(session, job, ledger_error)
                 # A different error_code than what's already stored means this call
                 # didn't come from a repeat `terminate_orphaned_job` on the same
                 # orphan -- execution kept running past its lease being reclaimed and
@@ -514,6 +535,37 @@ class RunWorkflowHandler:
 
         if reconcile_succeeded_job:
             self._try_reconcile_succeeded_job_scenario(job_id)
+
+    @staticmethod
+    def _close_provider_calls_for_lease_loss(session: Session, job: JobRecord) -> None:
+        provider_call_repository = ProviderCallRepository(session)
+        provider_call_repository.close_running_for_job(
+            job.id,
+            failure_kind="outcome_unknown",
+            error_code="worker_lease_lost",
+            error_message_safe=_WORKER_LEASE_LOST_PROVIDER_MESSAGE,
+            completed_at=job.completed_at or utc_now(),
+        )
+        event_log_repository = EventLogRepository(session)
+        for call in provider_call_repository.list_for_job(job.id):
+            emit_recovered_provider_events(event_log_repository, call)
+
+    @staticmethod
+    def _close_ledger_error_row_on_replay(
+        session: Session,
+        job: JobRecord,
+        ledger_error: ProviderCallLedgerError,
+    ) -> None:
+        closed = close_ledger_error_provider_call(
+            session,
+            job_id=job.id,
+            ledger_error=ledger_error,
+            completed_at=job.completed_at,
+        )
+        if closed > 0:
+            stored = ProviderCallRepository(session).get(ledger_error.provider_call_id)
+            if stored is not None:
+                emit_recovered_provider_events(EventLogRepository(session), stored)
 
     def _complete_scenario_if_still_running(
         self,
@@ -658,6 +710,9 @@ def _redact(message: str) -> str:
     return normalized[:_MAX_SAFE_ERROR_MESSAGE_LENGTH]
 
 
+_WORKER_LEASE_LOST_PROVIDER_MESSAGE = (
+    "Worker stopped before the provider outcome was recorded."
+)
 _MAX_SAFE_ERROR_MESSAGE_LENGTH = 256
 _SECRET_KEYS = frozenset(
     {

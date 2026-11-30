@@ -1,0 +1,40 @@
+# Execution Plan: ANY-949 Preserve provider call records after worker crashes
+
+## Status
+
+- State: active
+- Owner: agent
+- Created: 2026-11-30
+- Last updated: 2026-11-30
+- Review date: 2026-11-30
+- Next action: await user review/commit authorization and let CI run full-check and the remaining PostgreSQL shards.
+- Blocker: none.
+
+## Goal
+
+Ensure `platform.provider_calls` records survive hard worker crashes (`SIGKILL`) once a worker dispatches a provider request, and close interrupted running attempts explicitly during lease recovery and ledger-write failure handling without changing quota semantics or risking duplicate provider dispatches.
+
+## Scope and decisions
+
+- **Two short ledger transactions on PostgreSQL workers:** In `apps/platform-worker/src/anytoolai_platform_worker/composition.py`, when `engine_from_session_factory(session_factory).dialect.name == "postgresql"`, compose `ProviderGateway` with a `DurableProviderCallLedger` backed by a small dedicated engine pool (`pool_size=2, max_overflow=0, pool_pre_ping=True`, disposed via `RunWorkflowHandler.dispose()` so ledger commits never deadlock or starve the workflow ORM pool). The ledger commits the `running` row before adapter dispatch and commits the terminal outcome (`succeeded`, `failed`, `timed_out`) via conditional update (`status == running`) after outcome observation, releasing the ledger connection before waiting on the provider.
+- **Caller-owned mode preserved:** Retain the existing session-bound `ProviderCallRepository` for non-PostgreSQL fixtures and direct injected-repository callers, keeping both rollback recovery phases (`provider_rows` and `provider_events`). In durable mode, skip `provider_rows` snapshot overwrite and keep only `provider_events` replay from the committed ledger row by ID.
+- **Ledger infrastructure error (`ProviderCallLedgerError`):** One `PlatformError` subclass carrying `provider_call_id` with safe codes `provider_ledger_start_failed` and `provider_ledger_finish_failed`. Start-write failures prevent dispatch; finish-write failures verify via fresh readback against intended terminal data before failing and never trigger transport retry, policy fallback, or workflow step retry.
+- **Explicit row closure under job lock:**
+  - Lease recovery (`worker_lease_lost`) in `RunWorkflowHandler._persist_running_failure()` closes only this job's still-running `provider_calls` rows with `status=failed`, `failure_kind="outcome_unknown"`, `error_code="worker_lease_lost"`, safe message `"Worker stopped before the provider outcome was recorded."`, and `completed_at`, then replays provider events in start order inside the same transaction as job terminalization, reservation release, and scenario failure.
+  - Ledger-write failures close the implicated running row by `(job_id, provider_call_id)` atomically in the transaction that commits job failure (`WorkflowJobService.mark_failed()`, `_recover_failed_workflow_row_after_rollback()`, and `_persist_running_failure()`), classifying start failures as `failure_kind="not_dispatched"` and finish failures as `failure_kind="outcome_unknown"`.
+- **No schema or quota changes:** Existing `platform.provider_calls` columns and API types already support all statuses and failure kinds; user quota charging remains exclusively at workflow finalization.
+
+## Implementation and validation
+
+- [x] Step 1: Add PostgreSQL provider-reached `SIGKILL` regression tests (1-call paid and 2-call guest) and observe red failure on unpatched code
+- [x] Step 2: Add `DurableProviderCallLedger` and conditional/closure repository methods; wire PostgreSQL workers in `composition.py` with a dedicated small ledger pool disposed on worker shutdown
+- [x] Step 3: Add `ProviderCallLedgerError`, isolate ledger bookkeeping from adapter retry/fallback/step-retry, and verify ambiguous-commit readback
+- [x] Step 4: Close interrupted rows during lease recovery and ledger-error job failure with event replay
+- [x] Step 5: Update `docs/architecture/provider-gateway.md` and `docs/architecture/llm-runtime.md`, and run focused PostgreSQL suites plus config/architecture/docs/lint validations
+
+## Progress log
+
+- 2026-11-30: `runner.py doctor` passed with `.quick-check-venv/bin/python` (Python 3.12.13). Created execution plan.
+- 2026-11-30: Added provider-reached `SIGKILL` PostgreSQL regression tests and verified red failure on unpatched code (`0 == 1` paid 1-call, `0 == 2` guest 2-call).
+- 2026-11-30: Implemented durable ledger, `ProviderCallLedgerError`, retry/fallback/step-retry isolation, lease-recovery + ledger-error row closure, and dedicated small PostgreSQL ledger engine (`pool_size=2, max_overflow=0`, disposed via `RunWorkflowHandler.dispose()`) after catching a `pool_size=1, max_overflow=0` deadlock in `test_worker_claim_postgresql.py`.
+- 2026-11-30: Verified 146/146 tests passing across `test_execution_finalization_postgresql.py`, `test_worker_claim_postgresql.py`, `test_worker_lease_recovery_postgresql.py`, `test_provider_gateway.py`, `test_workflow_runner.py`, and `test_structured_llm_executor.py`; 80/80 passing across `apps/platform-worker/tests` and `packages/backend/platform-actions/tests` (`-m postgresql`); `validate-configs`, `validate-architecture`, `validate-docs`, `generate-docs --check`, and `ruff check` on modified production files all passed. Full `full-check` and remaining unrelated `postgresql-check` shards deferred to CI per user request.

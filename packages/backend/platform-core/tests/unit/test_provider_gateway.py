@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterator
@@ -18,8 +19,10 @@ from anytoolai_platform_core.events.emitter import EventEmitter
 from anytoolai_platform_core.events.repository import EventLogRepository
 from anytoolai_platform_core.providers.adapters.fake import FakeProviderAdapter
 from anytoolai_platform_core.providers.gateway import (
+    ProviderCallLedgerError,
     ProviderGateway,
     ProviderGatewayExecutionError,
+    ProviderLedgerErrorCode,
 )
 from anytoolai_platform_core.providers.gateway.events import (
     event_context_from_resolved_request,
@@ -29,6 +32,7 @@ from anytoolai_platform_core.providers.gateway.recovery import (
     recover_provider_call_events_after_rollback,
 )
 from anytoolai_platform_core.providers.models import (
+    ProviderCallRecord,
     ProviderCallStatus,
     ProviderMessage,
     ProviderModelAddressing,
@@ -45,7 +49,10 @@ from anytoolai_platform_core.providers.models import (
     StructuredOutputMode,
 )
 from anytoolai_platform_core.providers.policies import ProviderPolicyResolver
-from anytoolai_platform_core.providers.repository import ProviderCallRepository
+from anytoolai_platform_core.providers.repository import (
+    DurableProviderCallLedger,
+    ProviderCallRepository,
+)
 from anytoolai_platform_core.scenarios.models import ScenarioSessionRecord
 from anytoolai_platform_core.scenarios.repository import ScenarioSessionRepository
 from anytoolai_platform_core.storage.db import event_log_table, provider_calls_table
@@ -1097,3 +1104,461 @@ def test_fake_provider_falls_back_to_action_config_id_when_no_fixture_key_presen
     )
 
     assert json.loads(response.output_text)["values"]["deadline"] == "next Friday"
+
+
+class _CountingFakeAdapter:
+    def __init__(self) -> None:
+        self.calls: list[ResolvedProviderRequest] = []
+        self._delegate = FakeProviderAdapter(FIXTURE_ROOT)
+
+    async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:
+        self.calls.append(request)
+        return await self._delegate.complete(request)
+
+
+class _FaultingDurableLedger(DurableProviderCallLedger):
+    def __init__(
+        self,
+        session_factory: sa.orm.sessionmaker[sa.orm.Session],
+        *,
+        fail_create: Exception | None = None,
+        fail_finish: Exception | None = None,
+    ) -> None:
+        super().__init__(session_factory)
+        self._fail_create = fail_create
+        self._fail_finish = fail_finish
+
+    def create(self, record: ProviderCallRecord) -> ProviderCallRecord:
+        if self._fail_create is not None:
+            raise self._fail_create
+        return super().create(record)
+
+    def finish(self, record: ProviderCallRecord) -> ProviderCallRecord:
+        if self._fail_finish is not None:
+            raise self._fail_finish
+        return super().finish(record)
+
+
+def _durable_retry_and_fallback_policies() -> ProviderPolicyResolver:
+    primary = ProviderPolicy(
+        provider_policy_ref="durable_primary_v1",
+        provider="primary_fake",
+        model="fake-primary",
+        timeout_seconds=1,
+        retry_policy=ProviderRetryPolicy(
+            transport=ProviderTransportRetryPolicy(max_attempts=3),
+            hard_limits=ProviderRetryHardLimits(max_physical_provider_calls_per_action=5),
+        ),
+        fallback_policy="durable_fallback_v1",
+    )
+    fallback = ProviderPolicy(
+        provider_policy_ref="durable_fallback_v1",
+        provider="fallback_fake",
+        model="fake-fallback",
+        timeout_seconds=1,
+        retry_policy=ProviderRetryPolicy(
+            transport=ProviderTransportRetryPolicy(max_attempts=2),
+            hard_limits=ProviderRetryHardLimits(max_physical_provider_calls_per_action=5),
+        ),
+    )
+    return build_policy_resolver(primary, fallback)
+
+
+def test_provider_ledger_error_code_rejects_unknown_value() -> None:
+    with pytest.raises(ValueError):
+        ProviderLedgerErrorCode("not_a_real_ledger_error_code")
+
+
+def test_gateway_rejects_configuring_both_repository_and_durable_ledger(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    with pytest.raises(ValueError, match="either provider_call_repository or durable_ledger"):
+        ProviderGateway(
+            {"fake": FakeProviderAdapter(FIXTURE_ROOT)},
+            provider_call_repository=object(),
+            durable_ledger=DurableProviderCallLedger(session_factory),
+        )
+
+
+def test_durable_ledger_start_failure_prevents_dispatch_and_skips_fallback(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    primary = _CountingFakeAdapter()
+    fallback = _CountingFakeAdapter()
+    cause = RuntimeError("ledger start commit failed")
+    ledger = _FaultingDurableLedger(session_factory, fail_create=cause)
+
+    with transaction_boundary(session_factory) as session:
+        scenario_session, job, action_run = seed_runtime_chain(session)
+        gateway = ProviderGateway(
+            {"primary_fake": primary, "fallback_fake": fallback},
+            policy_resolver=_durable_retry_and_fallback_policies(),
+            durable_ledger=ledger,
+            event_emitter=EventEmitter(EventLogRepository(session)),
+        )
+        with pytest.raises(ProviderCallLedgerError) as exc_info:
+            asyncio.run(
+                gateway.request(
+                    build_request(
+                        scenario_session,
+                        job,
+                        action_run,
+                        provider_policy_ref="durable_primary_v1",
+                    ),
+                    session=session,
+                )
+            )
+
+    assert exc_info.value.code == "provider_ledger_start_failed"
+    assert exc_info.value.provider_call_id
+    assert exc_info.value.__cause__ is cause
+    assert len(primary.calls) == 0
+    assert len(fallback.calls) == 0
+    with transaction_boundary(session_factory) as session:
+        rows = list(session.execute(sa.select(provider_calls_table)).mappings())
+    assert rows == []
+
+
+def test_durable_ledger_finish_failure_stops_without_retry_or_fallback_and_retains_running_row(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    primary = _CountingFakeAdapter()
+    fallback = _CountingFakeAdapter()
+    cause = RuntimeError("ledger finish rolled back")
+    ledger = _FaultingDurableLedger(session_factory, fail_finish=cause)
+
+    with transaction_boundary(session_factory) as session:
+        scenario_session, job, action_run = seed_runtime_chain(session)
+        gateway = ProviderGateway(
+            {"primary_fake": primary, "fallback_fake": fallback},
+            policy_resolver=_durable_retry_and_fallback_policies(),
+            durable_ledger=ledger,
+            event_emitter=EventEmitter(EventLogRepository(session)),
+        )
+        with pytest.raises(ProviderCallLedgerError) as exc_info:
+            asyncio.run(
+                gateway.request(
+                    build_request(
+                        scenario_session,
+                        job,
+                        action_run,
+                        provider_policy_ref="durable_primary_v1",
+                    ),
+                    session=session,
+                )
+            )
+
+    assert exc_info.value.code == "provider_ledger_finish_failed"
+    assert exc_info.value.__cause__ is cause
+    assert len(primary.calls) == 1
+    assert len(fallback.calls) == 0
+    with transaction_boundary(session_factory) as session:
+        row = session.execute(sa.select(provider_calls_table)).mappings().one()
+    assert row["id"] == exc_info.value.provider_call_id
+    assert row["status"] is ProviderCallStatus.running
+    assert row["physical_call_index"] == 1
+
+
+def test_durable_ledger_ambiguous_finish_verified_by_fresh_readback_returns_original_response(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    primary = _CountingFakeAdapter()
+    fallback = _CountingFakeAdapter()
+    session_opens = 0
+
+    class _AmbiguousCommitSessionProxy:
+        def __init__(self, inner: sa.orm.Session) -> None:
+            self._inner = inner
+
+        @contextmanager
+        def begin(self) -> Any:
+            with self._inner.begin() as tx:
+                yield tx
+            raise RuntimeError("connection lost after finish commit")
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._inner, name)
+
+    class _AmbiguousFinishSessionFactory:
+        kw = session_factory.kw
+
+        def __call__(self, *args: Any, **kwargs: Any) -> Any:
+            nonlocal session_opens
+            session_opens += 1
+            session = session_factory(*args, **kwargs)
+            # 1 = durable create, 2 = durable finish (commit succeeds, then raises), 3 = fresh readback
+            if session_opens == 2:
+                return _AmbiguousCommitSessionProxy(session)
+            return session
+
+    ledger = DurableProviderCallLedger(_AmbiguousFinishSessionFactory())  # type: ignore[arg-type]
+    with transaction_boundary(session_factory) as session:
+        scenario_session, job, action_run = seed_runtime_chain(session)
+        gateway = ProviderGateway(
+            {"primary_fake": primary, "fallback_fake": fallback},
+            policy_resolver=_durable_retry_and_fallback_policies(),
+            durable_ledger=ledger,
+            event_emitter=EventEmitter(EventLogRepository(session)),
+        )
+        response = asyncio.run(
+            gateway.request(
+                build_request(
+                    scenario_session,
+                    job,
+                    action_run,
+                    provider_policy_ref="durable_primary_v1",
+                ),
+                session=session,
+            )
+        )
+
+    assert response.status is ProviderCallStatus.succeeded
+    assert len(primary.calls) == 1
+    assert len(fallback.calls) == 0
+    assert session_opens == 3
+    with transaction_boundary(session_factory) as session:
+        row = session.execute(sa.select(provider_calls_table)).mappings().one()
+    assert row["status"] is ProviderCallStatus.succeeded
+    assert row["total_tokens"] == response.usage.total_tokens
+
+
+def test_durable_ledger_conditional_finish_is_idempotent_and_rejects_conflicting_terminal_state(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    ledger = DurableProviderCallLedger(session_factory)
+    with transaction_boundary(session_factory) as session:
+        scenario_session, job, action_run = seed_runtime_chain(session)
+        call_id = ledger.create(
+            ProviderCallRecord(
+                tenant_id=scenario_session.tenant_id,
+                region=scenario_session.region,
+                product_id=scenario_session.product_id,
+                frontend_id=scenario_session.frontend_id,
+                scenario_session_id=scenario_session.id,
+                job_id=job.id,
+                action_run_id=action_run.id,
+                workflow_id=job.workflow_id,
+                workflow_version=job.workflow_version,
+                step_id=action_run.step_id,
+                action_type=action_run.action_type,
+                action_config_id=action_run.action_config_id,
+                provider_policy_ref="durable_primary_v1",
+                provider="primary_fake",
+                model="fake-primary",
+                gateway_backend="primary_fake",
+                gateway_model="fake-primary",
+                semantic_attempt_index=1,
+                transport_attempt_index=1,
+                physical_call_index=1,
+                status=ProviderCallStatus.running,
+            )
+        ).id
+
+    stored = ledger.get(call_id)
+    assert stored is not None
+    terminal = replace(
+        stored,
+        status=ProviderCallStatus.succeeded,
+        input_tokens=10,
+        output_tokens=5,
+        total_tokens=15,
+        latency_ms=42,
+        completed_at=stored.created_at,
+    )
+    first = ledger.finish(terminal)
+    second = ledger.finish(terminal)
+    assert second == first
+
+    # Conflicting terminal state during gateway execution must not overwrite or redispatch.
+    primary = _CountingFakeAdapter()
+    fallback = _CountingFakeAdapter()
+
+    class _PreClosingAdapter:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:
+            self.calls += 1
+            with transaction_boundary(session_factory) as race_session:
+                ProviderCallRepository(race_session).close_running_for_job(
+                    request.job_id,
+                    failure_kind="outcome_unknown",
+                    error_code="worker_lease_lost",
+                    error_message_safe="Worker stopped before the provider outcome was recorded.",
+                )
+            return await primary.complete(request)
+
+    racing_adapter = _PreClosingAdapter()
+    with transaction_boundary(session_factory) as session:
+        scenario_session2, job2, action_run2 = seed_runtime_chain(session)
+        gateway = ProviderGateway(
+            {"primary_fake": racing_adapter, "fallback_fake": fallback},
+            policy_resolver=_durable_retry_and_fallback_policies(),
+            durable_ledger=ledger,
+            event_emitter=EventEmitter(EventLogRepository(session)),
+        )
+        with pytest.raises(ProviderCallLedgerError) as exc_info:
+            asyncio.run(
+                gateway.request(
+                    build_request(
+                        scenario_session2,
+                        job2,
+                        action_run2,
+                        provider_policy_ref="durable_primary_v1",
+                    ),
+                    session=session,
+                )
+            )
+
+    assert exc_info.value.code == "provider_ledger_finish_failed"
+    assert racing_adapter.calls == 1
+    assert len(fallback.calls) == 0
+    row = ledger.get(exc_info.value.provider_call_id)
+    assert row is not None
+    assert row.status is ProviderCallStatus.failed
+    assert row.failure_kind == "outcome_unknown"
+    assert row.error_code == "worker_lease_lost"
+
+
+def test_durable_ledger_rollback_skips_row_overwrite_and_replays_events_and_handles_cancel_timeout(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    ledger = DurableProviderCallLedger(session_factory)
+    primary = _CountingFakeAdapter()
+
+    # 1) Escaped workflow rollback skips provider_rows overwrite and replays events from DB row.
+    with pytest.raises(RuntimeError, match="workflow boom"):
+        with transaction_boundary(session_factory) as session:
+            scenario_session, job, action_run = seed_runtime_chain(session)
+            gateway = ProviderGateway(
+                {"primary_fake": primary},
+                policy_resolver=_durable_retry_and_fallback_policies(),
+                durable_ledger=ledger,
+                event_emitter=EventEmitter(EventLogRepository(session)),
+            )
+            asyncio.run(
+                gateway.request(
+                    build_request(
+                        scenario_session,
+                        job,
+                        action_run,
+                        provider_policy_ref="durable_primary_v1",
+                    ),
+                    session=session,
+                )
+            )
+            call_row = ProviderCallRepository(session).get_latest_for_action_run(action_run.id)
+            assert call_row is not None
+            committed_call_id = call_row.id
+            with transaction_boundary(session_factory) as external_session:
+                external_session.execute(
+                    sa.update(provider_calls_table)
+                    .where(provider_calls_table.c.id == committed_call_id)
+                    .values(error_message_safe="external-marker-preserved")
+                )
+            raise RuntimeError("workflow boom")
+
+    persisted = ledger.get(committed_call_id)
+    assert persisted is not None
+    assert persisted.status is ProviderCallStatus.succeeded
+    assert persisted.error_message_safe == "external-marker-preserved"
+    with transaction_boundary(session_factory) as session:
+        events = list(
+            session.execute(
+                sa.select(event_log_table)
+                .where(event_log_table.c.provider_call_id == committed_call_id)
+                .order_by(event_log_table.c.timestamp, event_log_table.c.event_id)
+            ).mappings()
+        )
+    assert [row["event_type"] for row in events] == [
+        "provider.request_started",
+        "provider.request_succeeded",
+    ]
+
+    # 2) Cooperative cancellation in durable mode commits cancelled failure and replays events.
+    class _CancelAdapter:
+        async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:
+            del request
+            raise asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        with transaction_boundary(session_factory) as session:
+            scenario_session2, job2, action_run2 = seed_runtime_chain(session)
+            gateway2 = ProviderGateway(
+                {"primary_fake": _CancelAdapter()},
+                policy_resolver=_durable_retry_and_fallback_policies(),
+                durable_ledger=ledger,
+                event_emitter=EventEmitter(EventLogRepository(session)),
+            )
+            asyncio.run(
+                gateway2.request(
+                    build_request(
+                        scenario_session2,
+                        job2,
+                        action_run2,
+                        provider_policy_ref="durable_primary_v1",
+                    ),
+                    session=session,
+                )
+            )
+
+    with transaction_boundary(session_factory) as session:
+        cancel_call = ProviderCallRepository(session).get_latest_for_action_run(action_run2.id)
+        assert cancel_call is not None
+        assert cancel_call.status is ProviderCallStatus.failed
+        assert cancel_call.failure_kind == "cancelled"
+        assert cancel_call.error_code == "provider_request_cancelled"
+        cancel_events = list(
+            session.execute(
+                sa.select(event_log_table)
+                .where(event_log_table.c.provider_call_id == cancel_call.id)
+                .order_by(event_log_table.c.timestamp, event_log_table.c.event_id)
+            ).mappings()
+        )
+    assert [row["event_type"] for row in cancel_events] == [
+        "provider.request_started",
+        "provider.request_failed",
+    ]
+
+    # 3) Timeout in durable mode commits timed_out status.
+    class _TimeoutAdapter:
+        async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:
+            del request
+            raise TimeoutError("timed out")
+
+    single_attempt_policy = ProviderPolicy(
+        provider_policy_ref="durable_timeout_v1",
+        provider="timeout_fake",
+        model="fake-timeout",
+        timeout_seconds=1,
+        retry_policy=ProviderRetryPolicy(
+            transport=ProviderTransportRetryPolicy(max_attempts=1),
+            hard_limits=ProviderRetryHardLimits(max_physical_provider_calls_per_action=1),
+        ),
+    )
+    with transaction_boundary(session_factory) as session:
+        scenario_session3, job3, action_run3 = seed_runtime_chain(session)
+        gateway3 = ProviderGateway(
+            {"timeout_fake": _TimeoutAdapter()},
+            policy_resolver=build_policy_resolver(single_attempt_policy),
+            durable_ledger=ledger,
+            event_emitter=EventEmitter(EventLogRepository(session)),
+        )
+        with pytest.raises(ProviderGatewayExecutionError) as timeout_exc:
+            asyncio.run(
+                gateway3.request(
+                    build_request(
+                        scenario_session3,
+                        job3,
+                        action_run3,
+                        provider_policy_ref="durable_timeout_v1",
+                    ),
+                    session=session,
+                )
+            )
+        timeout_call = ProviderCallRepository(session).get_latest_for_action_run(action_run3.id)
+
+    assert timeout_exc.value.error_code == "provider_request_timed_out"
+    assert timeout_call is not None
+    assert timeout_call.status is ProviderCallStatus.timed_out
+    assert timeout_call.failure_kind == "timeout"

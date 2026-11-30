@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
+
+from sqlalchemy.orm import Session
 
 from anytoolai_platform_core.common.metadata import metadata_str
 from anytoolai_platform_core.context.execution_context import ExecutionContext
@@ -11,9 +14,27 @@ from anytoolai_platform_core.events.replay import (
     sequence_existing_replay_event,
 )
 from anytoolai_platform_core.events.repository import EventLogRepository
+from anytoolai_platform_core.providers.gateway.errors import ProviderCallLedgerError
 from anytoolai_platform_core.providers.models import ProviderCallRecord, ProviderCallStatus
 from anytoolai_platform_core.providers.repository import ProviderCallRepository
 from anytoolai_platform_core.storage.transactions import transaction_boundary
+
+
+def close_ledger_error_provider_call(
+    session: Session,
+    *,
+    job_id: str,
+    ledger_error: ProviderCallLedgerError,
+    completed_at: datetime | None = None,
+) -> int:
+    return ProviderCallRepository(session).close_running_for_job(
+        job_id,
+        failure_kind=ledger_error.closure_failure_kind,
+        error_code=ledger_error.code,
+        error_message_safe=ledger_error.closure_error_message_safe,
+        completed_at=completed_at,
+        provider_call_id=ledger_error.provider_call_id,
+    )
 
 
 def recover_provider_call_row_after_rollback(

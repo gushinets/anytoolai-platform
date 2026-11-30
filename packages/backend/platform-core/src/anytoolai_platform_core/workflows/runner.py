@@ -32,7 +32,14 @@ from anytoolai_platform_core.events.replay import (
     sequence_existing_replay_event,
 )
 from anytoolai_platform_core.events.repository import EventLogRepository
-from anytoolai_platform_core.providers.gateway import ProviderGatewayExecutionError
+from anytoolai_platform_core.providers.gateway import (
+    ProviderCallLedgerError,
+    ProviderGatewayExecutionError,
+)
+from anytoolai_platform_core.providers.gateway.recovery import (
+    close_ledger_error_provider_call,
+    emit_recovered_provider_events,
+)
 from anytoolai_platform_core.providers.repository import ProviderCallRepository
 from anytoolai_platform_core.quotas.exhaustion import enqueue_exhaustion
 from anytoolai_platform_core.quotas.finalization import finalize_success, release_execution
@@ -144,10 +151,40 @@ class WorkflowJobService:
         )
         return updated
 
-    def mark_failed(self, record: JobRecord, *, error_code: str) -> JobRecord:
+    def mark_failed(
+        self,
+        record: JobRecord,
+        *,
+        error_code: str,
+        ledger_error: ProviderCallLedgerError | None = None,
+    ) -> JobRecord:
         replay = self._metered_terminal_replay(record, expected=JobStatus.running)
         if replay is not None:
+            if (
+                ledger_error is not None
+                and replay.status is JobStatus.failed
+                and replay.error_code == ledger_error.code
+            ):
+                self._close_ledger_error_row(
+                    replay.id,
+                    ledger_error=ledger_error,
+                    completed_at=replay.completed_at or record.completed_at,
+                )
             return replay
+
+        if ledger_error is not None and record.consumption_mode is not JobConsumptionMode.reserved:
+            current = self._repository.get(record.id, for_update=True)
+            if (
+                current is not None
+                and current.status is JobStatus.failed
+                and current.error_code == ledger_error.code
+            ):
+                self._close_ledger_error_row(
+                    current.id,
+                    ledger_error=ledger_error,
+                    completed_at=current.completed_at or record.completed_at,
+                )
+                return current
 
         failed_record = replace(
             record,
@@ -157,6 +194,12 @@ class WorkflowJobService:
             completed_at=record.completed_at or utc_now(),
         )
         updated = self._repository.mark_failed(failed_record)
+        if ledger_error is not None:
+            self._close_ledger_error_row(
+                updated.id,
+                ledger_error=ledger_error,
+                completed_at=updated.completed_at,
+            )
         if updated.consumption_mode is JobConsumptionMode.reserved:
             release_execution(self._repository.session, updated.id)
         self._event_emitter.emit(
@@ -169,6 +212,29 @@ class WorkflowJobService:
             },
         )
         return updated
+
+    def _close_ledger_error_row(
+        self,
+        job_id: str,
+        *,
+        ledger_error: ProviderCallLedgerError,
+        completed_at: Any,
+    ) -> None:
+        closed = close_ledger_error_provider_call(
+            self._repository.session,
+            job_id=job_id,
+            ledger_error=ledger_error,
+            completed_at=completed_at,
+        )
+        if closed > 0:
+            stored = ProviderCallRepository(self._repository.session).get(
+                ledger_error.provider_call_id
+            )
+            if stored is not None:
+                emit_recovered_provider_events(
+                    EventLogRepository(self._repository.session),
+                    stored,
+                )
 
     def mark_failed_from_created(self, record: JobRecord, *, error_code: str) -> JobRecord:
         replay = self._metered_terminal_replay(record, expected=JobStatus.created)
@@ -455,6 +521,7 @@ class SequentialWorkflowRunner:
             if success_recovery_registered:
                 raise
             error_code = self._error_code_for_exception(exc)
+            ledger_error = exc if isinstance(exc, ProviderCallLedgerError) else None
             failed_job = self._build_failed_job_record(
                 job,
                 state,
@@ -465,8 +532,13 @@ class SequentialWorkflowRunner:
                 failed_job,
                 error_code=error_code,
                 failed_step=state.failed_step,
+                ledger_error=ledger_error,
             )
-            self._job_service.mark_failed(failed_job, error_code=error_code)
+            self._job_service.mark_failed(
+                failed_job,
+                error_code=error_code,
+                ledger_error=ledger_error,
+            )
             raise
 
     async def _run_step(
@@ -657,7 +729,9 @@ class SequentialWorkflowRunner:
                     error_code=self._error_code_for_exception(exc),
                 )
                 job = self._persist_job_state(job, state)
-                if attempt_index <= step.retry_count:
+                if attempt_index <= step.retry_count and not isinstance(
+                    exc, ProviderCallLedgerError
+                ):
                     continue
 
                 self._remember_failed_step(
@@ -996,6 +1070,7 @@ class SequentialWorkflowRunner:
         *,
         error_code: str,
         failed_step: _WorkflowFailedStepRecovery | None,
+        ledger_error: ProviderCallLedgerError | None = None,
     ) -> None:
         register_rollback_recovery_callback(
             self._session,
@@ -1003,6 +1078,7 @@ class SequentialWorkflowRunner:
                 recovery_session_factory,
                 job,
                 failed_step=failed_step,
+                ledger_error=ledger_error,
             ),
             phase=RollbackRecoveryPhase.workflow_rows,
         )
@@ -1221,6 +1297,7 @@ def _recover_failed_workflow_row_after_rollback(
     record: JobRecord,
     *,
     failed_step: _WorkflowFailedStepRecovery | None,
+    ledger_error: ProviderCallLedgerError | None = None,
 ) -> None:
     with transaction_boundary(recovery_session_factory) as recovery_session:
         repository = JobRepository(recovery_session)
@@ -1229,6 +1306,18 @@ def _recover_failed_workflow_row_after_rollback(
 
         existing = repository.get(record.id, for_update=True)
         if _release_terminal_recovery_reservation(recovery_session, record, existing):
+            if (
+                ledger_error is not None
+                and existing is not None
+                and existing.status is JobStatus.failed
+                and existing.error_code == ledger_error.code
+            ):
+                close_ledger_error_provider_call(
+                    recovery_session,
+                    job_id=record.id,
+                    ledger_error=ledger_error,
+                    completed_at=existing.completed_at or record.completed_at,
+                )
             return
         recovered_record = _rebuild_failed_workflow_record_for_recovery(
             record,
@@ -1245,6 +1334,18 @@ def _recover_failed_workflow_row_after_rollback(
         else:
             raise RuntimeError(
                 f"job {record.id} cannot recover failed workflow from {existing.status.value}"
+            )
+
+        if ledger_error is not None and (
+            existing is None
+            or existing.status is JobStatus.running
+            or (existing.status is JobStatus.failed and existing.error_code == ledger_error.code)
+        ):
+            close_ledger_error_provider_call(
+                recovery_session,
+                job_id=record.id,
+                ledger_error=ledger_error,
+                completed_at=recovered_record.completed_at,
             )
 
         if record.consumption_mode is JobConsumptionMode.reserved:

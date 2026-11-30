@@ -2,16 +2,19 @@ from __future__ import annotations
 
 import asyncio
 import json
+import multiprocessing
 import os
 import subprocess
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
-from typing import Literal
+from pathlib import Path
+from typing import Any, Literal
 
 import anytoolai_platform_core.quotas.service as quota_module
 import anytoolai_platform_core.workflows.runner as runner_module
@@ -29,6 +32,8 @@ from anytoolai_platform_core.events.emitter import EventEmitter
 from anytoolai_platform_core.events.repository import EventLogRepository
 from anytoolai_platform_core.handoffs.models import AcceptHandoffCommand
 from anytoolai_platform_core.providers.adapters.fake import FakeProviderAdapter
+from anytoolai_platform_core.providers.models import ProviderCallRecord, ProviderCallStatus
+from anytoolai_platform_core.providers.repository import DurableProviderCallLedger
 from anytoolai_platform_core.quotas.execution_repository import ExecutionReservationRepository
 from anytoolai_platform_core.quotas.finalization import finalize_success, release_execution
 from anytoolai_platform_core.quotas.models import (
@@ -58,6 +63,7 @@ from anytoolai_platform_core.storage.db import (
 )
 from anytoolai_platform_core.storage.transactions import (
     SessionFactory,
+    build_session_factory,
     engine_from_session_factory,
     transaction_boundary,
 )
@@ -675,12 +681,362 @@ time.sleep(60)
             assert_meter(runtime, acceptance, ReservationState.released, 0, 0)
             assert rows(factory, jobs_table)[0]["error_code"] == "worker_lease_lost"
             assert rows(factory, artifacts_table) == []
+            assert rows(factory, provider_calls_table) == []
         finally:
             worker.dispose()
     finally:
         if process.poll() is None:
             process.kill()
         process.communicate(timeout=10)
+
+
+class _PipeGateProviderAdapter:
+    def __init__(self, conn, fixture_root: Path) -> None:
+        self._conn = conn
+        self._delegate = FakeProviderAdapter(fixture_root)
+
+    async def complete(self, request):
+        self._conn.send(
+            {
+                "job_id": request.job_id,
+                "action_run_id": request.action_run_id,
+                "step_id": request.step_id,
+                "semantic_attempt_index": request.semantic_attempt_index,
+                "transport_attempt_index": request.transport_attempt_index,
+                "physical_call_index": request.physical_call_index,
+            }
+        )
+        if not self._conn.poll(30.0):
+            raise RuntimeError("timed out waiting for parent provider gate")
+        command = self._conn.recv()
+        if command != "continue":
+            raise RuntimeError(f"unexpected provider gate command: {command!r}")
+        return await self._delegate.complete(request)
+
+
+def _run_provider_gated_worker(
+    database_url: str,
+    job_id: str,
+    conn,
+    fixture_root_str: str,
+) -> None:
+    os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+    worker = build_worker(
+        database_url=database_url,
+        provider_adapters={"fake": _PipeGateProviderAdapter(conn, Path(fixture_root_str))},
+    )
+    try:
+        asyncio.run(worker.process_job(job_id))
+    finally:
+        worker.dispose()
+        conn.close()
+
+
+class _UnexpectedDispatchAdapter:
+    def __init__(self, receipts: list[dict[str, object]]) -> None:
+        self._receipts = receipts
+
+    async def complete(self, request):
+        self._receipts.append({"unexpected_job_id": request.job_id})
+        raise AssertionError(f"unexpected provider dispatch for job {request.job_id}")
+
+
+def _receipt_dimensions(row: dict[str, object]) -> tuple[object, ...]:
+    return (
+        row["job_id"],
+        row["action_run_id"],
+        row["step_id"],
+        row["semantic_attempt_index"],
+        row["transport_attempt_index"],
+        row["physical_call_index"],
+    )
+
+
+def _provider_events_for_call(factory: SessionFactory, provider_call_id: str) -> list[dict]:
+    return [
+        dict(event)
+        for event in rows(factory, event_log_table)
+        if event["provider_call_id"] == provider_call_id
+        and event["event_type"]
+        in {
+            "provider.request_started",
+            "provider.request_succeeded",
+            "provider.request_failed",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("scenario_id", "kill_on_request", "paid"),
+    [
+        ("kernel_demo.single_action_smoke_v1", 1, True),
+        ("kernel_demo.multi_step_workflow_smoke_v1", 2, False),
+    ],
+)
+def test_sigkill_worker_during_provider_call_preserves_ledger_and_reconciles(
+    runtime,
+    scenario_id: str,
+    kill_on_request: int,
+    paid: bool,
+):
+    factory, _, registry = runtime
+    with transaction_boundary(factory) as session:
+        acceptance = start(
+            session,
+            registry,
+            allowance() if paid else None,
+            scenario_id=scenario_id,
+        )
+    database_url = engine_from_session_factory(factory).url.render_as_string(hide_password=False)
+    receipts: list[dict[str, object]] = []
+    mp = multiprocessing.get_context("spawn")
+    parent_conn, child_conn = mp.Pipe()
+    child = mp.Process(
+        target=_run_provider_gated_worker,
+        args=(database_url, acceptance.job_id, child_conn, str(FIXTURE_ROOT)),
+    )
+    worker = build_worker(
+        session_factory=factory,
+        config_registry=registry,
+        provider_adapters={"fake": _UnexpectedDispatchAdapter(receipts)},
+    )
+    child.start()
+    child_conn.close()
+    try:
+        while len(receipts) < kill_on_request:
+            deadline = time.monotonic() + 30.0
+            while not parent_conn.poll(0.05):
+                assert child.is_alive(), f"child worker exited early with code {child.exitcode}"
+                assert time.monotonic() < deadline, "timed out waiting for provider receipt"
+            receipts.append(parent_conn.recv())
+            if len(receipts) < kill_on_request:
+                parent_conn.send("continue")
+
+        ledger_rows = [dict(r) for r in rows(factory, provider_calls_table)]
+        assert len(ledger_rows) == len(receipts)
+        by_dims = {_receipt_dimensions(r): r for r in ledger_rows}
+        assert len(by_dims) == len(receipts)
+        assert len({r["id"] for r in ledger_rows}) == len(receipts)
+
+        matched_before_kill = [by_dims[_receipt_dimensions(rcpt)] for rcpt in receipts]
+        interrupted_before_kill = matched_before_kill[-1]
+        assert interrupted_before_kill["status"] is ProviderCallStatus.running
+        assert interrupted_before_kill["physical_call_index"] == 1
+
+        completed_before_kill = None
+        if kill_on_request == 2:
+            completed_before_kill = dict(matched_before_kill[0])
+            assert completed_before_kill["status"] is ProviderCallStatus.succeeded
+            assert completed_before_kill["step_id"] == "extract"
+            assert completed_before_kill["physical_call_index"] == 1
+            assert (
+                completed_before_kill["input_tokens"],
+                completed_before_kill["output_tokens"],
+                completed_before_kill["total_tokens"],
+            ) == (120, 48, 168)
+            assert interrupted_before_kill["step_id"] == "detect_issues"
+            assert interrupted_before_kill["action_run_id"] != completed_before_kill["action_run_id"]
+
+        assert worker._reconciler.reconcile_once() == 0
+        assert_meter(runtime, acceptance, ReservationState.reserved, 0, 1)
+        still_running = next(
+            r for r in rows(factory, provider_calls_table) if r["id"] == interrupted_before_kill["id"]
+        )
+        assert still_running["status"] is ProviderCallStatus.running
+
+        child.kill()
+        child.join(timeout=10)
+        assert child.exitcode is not None
+
+        assert worker._reconciler.reconcile_once() == 1
+        after_first_sweep = {r["id"]: dict(r) for r in rows(factory, provider_calls_table)}
+        assert len(after_first_sweep) == len(receipts)
+        interrupted_after = after_first_sweep[interrupted_before_kill["id"]]
+        assert interrupted_after["job_id"] == interrupted_before_kill["job_id"]
+        assert interrupted_after["action_run_id"] == interrupted_before_kill["action_run_id"]
+        assert interrupted_after["physical_call_index"] == interrupted_before_kill["physical_call_index"]
+        assert interrupted_after["status"] is ProviderCallStatus.failed
+        assert interrupted_after["failure_kind"] == "outcome_unknown"
+        assert interrupted_after["error_code"] == "worker_lease_lost"
+        assert (
+            interrupted_after["error_message_safe"]
+            == "Worker stopped before the provider outcome was recorded."
+        )
+        assert interrupted_after["completed_at"] is not None
+        assert interrupted_after["metadata"] == interrupted_before_kill["metadata"]
+
+        if completed_before_kill is not None:
+            assert after_first_sweep[completed_before_kill["id"]] == completed_before_kill
+
+        job_row = rows(factory, jobs_table)[0]
+        assert job_row["status"] is JobStatus.failed
+        assert job_row["error_code"] == "worker_lease_lost"
+        assert job_row["result_artifact_id"] is None
+        scenario_row = rows(factory, scenario_sessions_table)[0]
+        assert scenario_row["status"] is ScenarioSessionStatus.failed
+        assert_meter(runtime, acceptance, ReservationState.released, 0, 0)
+        assert rows(factory, artifacts_table) == []
+
+        interrupted_events = _provider_events_for_call(factory, interrupted_before_kill["id"])
+        assert [e["event_type"] for e in interrupted_events] == [
+            "provider.request_started",
+            "provider.request_failed",
+        ]
+        assert interrupted_events[1]["properties"]["failure_kind"] == "outcome_unknown"
+        assert interrupted_events[1]["properties"]["error_code"] == "worker_lease_lost"
+        if completed_before_kill is not None:
+            completed_events = _provider_events_for_call(factory, completed_before_kill["id"])
+            assert [e["event_type"] for e in completed_events] == [
+                "provider.request_started",
+                "provider.request_succeeded",
+            ]
+
+        assert worker._reconciler.reconcile_once() == 0
+        after_second_sweep = {r["id"]: dict(r) for r in rows(factory, provider_calls_table)}
+        assert after_second_sweep == after_first_sweep
+        assert len(_provider_events_for_call(factory, interrupted_before_kill["id"])) == 2
+        if completed_before_kill is not None:
+            assert len(_provider_events_for_call(factory, completed_before_kill["id"])) == 2
+
+        assert asyncio.run(worker.process_next_job()) is None
+        assert len(receipts) == kill_on_request
+    finally:
+        if child.is_alive():
+            child.kill()
+        child.join(timeout=10)
+        parent_conn.close()
+        worker.dispose()
+
+
+class _RecordingFakeProviderAdapter:
+    def __init__(self) -> None:
+        self.receipts: list[dict[str, object]] = []
+        self._delegate = FakeProviderAdapter(FIXTURE_ROOT)
+
+    async def complete(self, request):
+        self.receipts.append(
+            {
+                "job_id": request.job_id,
+                "action_run_id": request.action_run_id,
+                "step_id": request.step_id,
+                "physical_call_index": request.physical_call_index,
+            }
+        )
+        return await self._delegate.complete(request)
+
+
+@pytest.mark.parametrize(
+    "fault_mode",
+    ["ambiguous_start", "failed_finish", "ambiguous_committed_finish"],
+)
+def test_worker_ledger_faults_classify_ambiguous_start_and_failed_finish_and_release_reservation(
+    runtime,
+    fault_mode: Literal["ambiguous_start", "failed_finish", "ambiguous_committed_finish"],
+):
+    factory, _, registry = runtime
+    engine = engine_from_session_factory(factory)
+    ledger_factory = build_session_factory(engine)
+    with transaction_boundary(factory) as session:
+        acceptance = start(
+            session,
+            registry,
+            allowance(),
+            scenario_id="kernel_demo.single_action_smoke_v1",
+        )
+    adapter = _RecordingFakeProviderAdapter()
+
+    class _FaultingWorkerLedger(DurableProviderCallLedger):
+        def create(self, record: ProviderCallRecord) -> ProviderCallRecord:
+            if fault_mode == "ambiguous_start":
+                super().create(record)
+                raise RuntimeError("transient error after durable start commit")
+            return super().create(record)
+
+        def finish(self, record: ProviderCallRecord) -> ProviderCallRecord:
+            if fault_mode == "failed_finish":
+                raise RuntimeError("transient error before durable finish commit")
+            return super().finish(record)
+
+    if fault_mode == "ambiguous_committed_finish":
+        opens = 0
+
+        class _AmbiguousCommitSession:
+            def __init__(self, inner):
+                self._inner = inner
+
+            @contextmanager
+            def begin(self):
+                with self._inner.begin() as tx:
+                    yield tx
+                raise RuntimeError("lost ack after finish commit")
+
+            def __getattr__(self, name: str):
+                return getattr(self._inner, name)
+
+        class _AmbiguousFinishSessionFactory:
+            kw = ledger_factory.kw
+
+            def __call__(self, *args: Any, **kwargs: Any) -> Any:
+                nonlocal opens
+                opens += 1
+                session = ledger_factory(*args, **kwargs)
+                if opens == 2:
+                    return _AmbiguousCommitSession(session)
+                return session
+
+        ledger = DurableProviderCallLedger(_AmbiguousFinishSessionFactory())  # type: ignore[arg-type]
+    else:
+        ledger = _FaultingWorkerLedger(ledger_factory)
+
+    worker = build_worker(
+        session_factory=factory,
+        config_registry=registry,
+        provider_adapters={"fake": adapter},
+        durable_provider_call_ledger=ledger,
+    )
+    try:
+        asyncio.run(worker.process_job(acceptance.job_id))
+    finally:
+        worker.dispose()
+
+    job_row = rows(factory, jobs_table)[0]
+    scenario_row = rows(factory, scenario_sessions_table)[0]
+    call_row = rows(factory, provider_calls_table)[0]
+
+    if fault_mode == "ambiguous_start":
+        assert len(adapter.receipts) == 0
+        assert job_row["status"] is JobStatus.failed
+        assert job_row["error_code"] == "provider_ledger_start_failed"
+        assert scenario_row["status"] is ScenarioSessionStatus.failed
+        assert_meter(runtime, acceptance, ReservationState.released, 0, 0)
+        assert call_row["status"] is ProviderCallStatus.failed
+        assert call_row["failure_kind"] == "not_dispatched"
+        assert call_row["error_code"] == "provider_ledger_start_failed"
+        assert "never began" in call_row["error_message_safe"]
+        assert call_row["completed_at"] is not None
+    elif fault_mode == "failed_finish":
+        assert len(adapter.receipts) == 1
+        assert job_row["status"] is JobStatus.failed
+        assert job_row["error_code"] == "provider_ledger_finish_failed"
+        assert scenario_row["status"] is ScenarioSessionStatus.failed
+        assert_meter(runtime, acceptance, ReservationState.released, 0, 0)
+        assert call_row["status"] is ProviderCallStatus.failed
+        assert call_row["failure_kind"] == "outcome_unknown"
+        assert call_row["error_code"] == "provider_ledger_finish_failed"
+        assert "durably recorded" in call_row["error_message_safe"]
+        assert call_row["completed_at"] is not None
+    else:
+        assert opens == 3
+        assert len(adapter.receipts) == 1
+        assert job_row["status"] is JobStatus.succeeded
+        assert scenario_row["status"] is ScenarioSessionStatus.completed
+        assert_meter(runtime, acceptance, ReservationState.consumed, 1, 0)
+        assert call_row["status"] is ProviderCallStatus.succeeded
+        assert (
+            call_row["input_tokens"],
+            call_row["output_tokens"],
+            call_row["total_tokens"],
+        ) == (120, 48, 168)
 
 
 def test_caller_rollback_reverts_publication_counters_scenario_and_events(runtime):

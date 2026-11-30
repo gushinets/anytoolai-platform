@@ -97,15 +97,21 @@ Legacy flat fields such as `max_retries` are not part of the contract anymore.
 
 ## Provider-Call Lifecycle
 
-Provider-call persistence is gateway-owned and caller-transactional.
-
-The lifecycle is:
+Provider-call persistence is gateway-owned. On PostgreSQL workers, `ProviderGateway` commits each
+attempt through `DurableProviderCallLedger` using two short, independent `transaction_boundary()`
+scopes backed by a small dedicated engine pool (`pool_size=2, max_overflow=0`, disposed on worker
+shutdown so ledger commits cannot deadlock or starve the workflow ORM pool):
 
 1. resolve `ProviderPolicy`
-2. create one `platform.provider_calls` row for one physical attempt
+2. commit one `platform.provider_calls` row (`status=running`) on an independent connection and
+   release that connection before invoking the adapter
 3. invoke exactly one physical adapter call
-4. update the same row with success or failure data
-5. emit provider events with deterministic correlation columns/properties
+4. conditionally commit the terminal outcome (`WHERE id = :id AND status = 'running'`) on an
+   independent connection before returning, retrying a transport failure, or raising
+5. emit provider events with deterministic correlation columns/properties on the workflow session
+
+SQLite single-writer fixtures and direct callers with an injected `ProviderCallRepository` retain
+caller-transactional persistence on the caller's session.
 
 Invariant:
 
@@ -123,14 +129,74 @@ The gateway must not:
 
 `platform.provider_calls` rows persist both success and failure paths.
 
-If a later action-layer exception escapes the caller's `transaction_boundary()` and rolls back the
-main unit of work, `ProviderGateway` still preserves each already-executed physical attempt by
-replaying the final `platform.provider_calls` row snapshot in the shared row-recovery phase. This
-keeps the ledger contract intact without swallowing the original exception.
+### Durable PostgreSQL Worker Mode
 
-Escaped rollback recovery also has an event-completeness contract. Every recovered
-`platform.provider_calls` row with `status=failed` or `status=timed_out` must have a matching
-`provider.request_failed` event, and every recovered succeeded row must have its matching
+Because PostgreSQL workers execute workflows inside a long-lived workflow transaction while
+`DurableProviderCallLedger` commits attempt start and terminal state independently:
+
+- Earlier completed attempts in a multi-step workflow and the in-flight `running` attempt survive
+  an abrupt worker kill (`SIGKILL`) and PostgreSQL connection rollback.
+- Durable mode does not register the `provider_rows` row-snapshot overwrite callback on the
+  workflow session; it keeps only the `provider_events` rollback callback, which replays missing
+  events from the committed `platform.provider_calls` row by ID.
+- A conditional finish (`WHERE id = :id AND status = 'running'`) handles zero updated rows by
+  reading back the stored row: an identical terminal outcome is idempotent, while a missing or
+  conflicting terminal state raises without overwriting or redispatching.
+- On an ambiguous finish commit error, the durable writer reads back the row on a fresh connection
+  by ID; if the intended terminal outcome is already committed, the gateway treats the write as
+  successful and returns the original response once without retrying.
+- Independent ledger-write failures raise `ProviderCallLedgerError` (`provider_ledger_start_failed`
+  or `provider_ledger_finish_failed`), kept outside adapter exception classification and bypassing
+  transport retry, policy fallback, and workflow step retry. When the job fails for that error, the
+  implicated running row is closed atomically under the job row lock in the same transaction as job
+  failure and reservation release:
+  - `failure_kind = 'not_dispatched'`, `error_code = 'provider_ledger_start_failed'` when an
+    ambiguous start commit occurred before dispatch was prevented;
+  - `failure_kind = 'outcome_unknown'`, `error_code = 'provider_ledger_finish_failed'` when the
+    post-dispatch finish write failed to commit.
+- On worker lease recovery (`worker_lease_lost`), under the job row lock in the same transaction as
+  job failure, scenario failure, and reservation release, only that job's still-`running` ledger
+  rows are closed to `status = 'failed'`, `failure_kind = 'outcome_unknown'`,
+  `error_code = 'worker_lease_lost'`, preserving all earlier completed rows byte-for-byte.
+
+Querying ambiguous or interrupted attempts:
+
+```sql
+SELECT *
+FROM platform.provider_calls
+WHERE status = 'failed'
+  AND failure_kind = 'outcome_unknown';
+```
+
+Filter additionally by `error_code = 'worker_lease_lost'` for crashed workers or
+`error_code = 'provider_ledger_finish_failed'` for durable finish-write failures. Query
+`status = 'failed' AND failure_kind = 'not_dispatched'` for ambiguous pre-dispatch start-commit
+failures where dispatch never began.
+
+Important boundaries:
+
+- A hard process kill can occur in the window between the durable `running` start commit and
+  upstream provider dispatch, or while waiting for the upstream response. A row closed with
+  `failure_kind = 'outcome_unknown'` records only that the worker did not record a terminal
+  outcome — it does not prove whether the provider accepted, billed, or rejected the request.
+  Provider receipts or invoices are required to establish billable usage for rows in that window.
+- Customer quota semantics remain separate: user/guest quota is charged only through workflow
+  finalization on success; crashed or ledger-failed jobs release their reservation.
+- Historical calls lost before durable worker ledger commits were enabled cannot be reconstructed
+  from `platform.provider_calls`.
+
+### Caller-Transactional Mode
+
+For SQLite fixtures and direct callers using a session-bound `ProviderCallRepository`, if a later
+action-layer exception escapes the caller's `transaction_boundary()` and rolls back the main unit
+of work, `ProviderGateway` still preserves each already-executed physical attempt by replaying the
+final `platform.provider_calls` row snapshot in the shared row-recovery phase (`provider_rows`),
+followed by event backfill (`provider_events`). This keeps the ledger contract intact without
+swallowing the original exception.
+
+Escaped rollback recovery and lease recovery both enforce an event-completeness contract. Every
+persisted `platform.provider_calls` row with `status=failed` or `status=timed_out` must have a
+matching `provider.request_failed` event, and every succeeded row must have its matching
 `provider.request_succeeded` event. Row existence alone is not treated as proof that the matching
 provider event already exists.
 
@@ -163,8 +229,8 @@ When the shared event emitter is configured, the gateway emits:
 The event log remains the domain source of truth. LiteLLM callbacks and PydanticAI tracing are
 auxiliary only.
 
-During escaped rollback recovery, provider events are backfilled from recovered ledger rows using
-their original timestamps when available:
+During escaped rollback recovery and worker lease recovery, provider events are backfilled from
+committed ledger rows in start order using their original timestamps when available:
 
 - `provider.request_started` from `provider_calls.started_at`
 - terminal provider events from `provider_calls.completed_at`
