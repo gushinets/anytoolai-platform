@@ -2457,3 +2457,188 @@ def test_ledger_error_rollback_commits_provider_events_atomically_in_phase_40(
         "provider.request_failed",
     ]
 
+
+def test_downstream_rollback_commits_terminal_provider_events_atomically_in_phase_40(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+    config_registry: ConfigRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _SimulatedCrashAfterPhase40(BaseException):
+        pass
+
+    adapter = _CountingFakeProviderAdapter()
+    ledger = DurableProviderCallLedger(session_factory)
+    context = _base_context()
+    with transaction_boundary(session_factory) as session:
+        _seed_context_scenario(session, context)
+        claimed_job = _create_claimed_extract_job(session)
+
+    phase_70_calls = 0
+    original_phase_40 = runner_module._recover_failed_workflow_row_after_rollback
+
+    def _crash_right_after_phase_40(*args: Any, **kwargs: Any) -> None:
+        original_phase_40(*args, **kwargs)
+        raise _SimulatedCrashAfterPhase40("SIGKILL after phase-40 commit")
+
+    def _unexpected_phase_70(*args: Any, **kwargs: Any) -> None:
+        nonlocal phase_70_calls
+        del args, kwargs
+        phase_70_calls += 1
+
+    def _downstream_boom(*args: Any, **kwargs: Any) -> Any:
+        del args, kwargs
+        raise RuntimeError("downstream workflow failure after durable finish")
+
+    monkeypatch.setattr(SequentialWorkflowRunner, "_create_final_artifact", _downstream_boom)
+    monkeypatch.setattr(
+        runner_module,
+        "_recover_failed_workflow_row_after_rollback",
+        _crash_right_after_phase_40,
+    )
+    monkeypatch.setattr(
+        "anytoolai_platform_core.providers.gateway.core.recover_provider_call_events_after_rollback",
+        _unexpected_phase_70,
+    )
+
+    with pytest.raises(_SimulatedCrashAfterPhase40), transaction_boundary(
+        session_factory
+    ) as session:
+        runner = _build_structured_workflow_runner(
+            session,
+            adapter=adapter,
+            durable_ledger=ledger,
+            registry=config_registry,
+        )
+        _run_claimed_extract(runner, claimed_job, context)
+
+    assert adapter.call_count == 1
+    assert phase_70_calls == 0
+
+    with transaction_boundary(session_factory) as session:
+        job = JobRepository(session).get(claimed_job.id)
+        calls = ProviderCallRepository(session).list_for_job(claimed_job.id)
+        events = _event_rows(session)
+
+    assert job is not None
+    assert job.status is JobStatus.failed
+    assert job.error_code == "workflow_execution_failed"
+    assert len(calls) == 1
+    call = calls[0]
+    assert call.status is ProviderCallStatus.succeeded
+    assert [ev["event_type"] for ev in events if ev["provider_call_id"] == call.id] == [
+        "provider.request_started",
+        "provider.request_succeeded",
+    ]
+
+    monkeypatch.undo()
+    recover_provider_call_events_after_rollback(session_factory, call.id)
+    _recover_failed_workflow_row_after_rollback(session_factory, job, failed_step=None)
+
+    with transaction_boundary(session_factory) as session:
+        events_after_restart = [
+            ev for ev in _event_rows(session) if ev["provider_call_id"] == call.id
+        ]
+    assert [ev["event_type"] for ev in events_after_restart] == [
+        "provider.request_started",
+        "provider.request_succeeded",
+    ]
+
+
+def test_cancel_and_success_rollback_commit_provider_events_atomically_in_phase_40(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+    config_registry: ConfigRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _SimulatedCrashAfterPhase40(BaseException):
+        pass
+
+    class _CancelAdapter:
+        async def complete(self, request: Any) -> ProviderResponse:
+            del request
+            raise asyncio.CancelledError()
+
+    ledger = DurableProviderCallLedger(session_factory)
+    context = _base_context()
+    with transaction_boundary(session_factory) as session:
+        _seed_context_scenario(session, context)
+        cancel_job = _create_claimed_extract_job(session)
+        success_job = _create_claimed_extract_job(session)
+
+    phase_70_calls = 0
+
+    def _unexpected_phase_70(*args: Any, **kwargs: Any) -> None:
+        nonlocal phase_70_calls
+        del args, kwargs
+        phase_70_calls += 1
+
+    original_cancel_phase_40 = runner_module._recover_canceled_workflow_row_after_rollback
+    original_success_phase_40 = runner_module._recover_succeeded_workflow_row_after_rollback
+
+    def _crash_after_cancel_phase_40(*args: Any, **kwargs: Any) -> None:
+        original_cancel_phase_40(*args, **kwargs)
+        raise _SimulatedCrashAfterPhase40("SIGKILL after cancel phase-40 commit")
+
+    def _crash_after_success_phase_40(*args: Any, **kwargs: Any) -> None:
+        original_success_phase_40(*args, **kwargs)
+        raise _SimulatedCrashAfterPhase40("SIGKILL after success phase-40 commit")
+
+    monkeypatch.setattr(
+        runner_module,
+        "_recover_canceled_workflow_row_after_rollback",
+        _crash_after_cancel_phase_40,
+    )
+    monkeypatch.setattr(
+        runner_module,
+        "_recover_succeeded_workflow_row_after_rollback",
+        _crash_after_success_phase_40,
+    )
+    monkeypatch.setattr(
+        "anytoolai_platform_core.providers.gateway.core.recover_provider_call_events_after_rollback",
+        _unexpected_phase_70,
+    )
+
+    with pytest.raises(_SimulatedCrashAfterPhase40), transaction_boundary(
+        session_factory
+    ) as session:
+        runner = _build_structured_workflow_runner(
+            session,
+            adapter=_CancelAdapter(),
+            durable_ledger=ledger,
+            registry=config_registry,
+        )
+        _run_claimed_extract(runner, cancel_job, context)
+
+    with pytest.raises(_SimulatedCrashAfterPhase40), transaction_boundary(
+        session_factory
+    ) as session:
+        runner = _build_structured_workflow_runner(
+            session,
+            adapter=_CountingFakeProviderAdapter(),
+            durable_ledger=ledger,
+            registry=config_registry,
+        )
+        _run_claimed_extract(runner, success_job, context)
+        raise RuntimeError("rollback after workflow success")
+
+    assert phase_70_calls == 0
+    with transaction_boundary(session_factory) as session:
+        persisted_cancel = JobRepository(session).get(cancel_job.id)
+        persisted_success = JobRepository(session).get(success_job.id)
+        cancel_call = ProviderCallRepository(session).list_for_job(cancel_job.id)[0]
+        success_call = ProviderCallRepository(session).list_for_job(success_job.id)[0]
+        events = _event_rows(session)
+
+    assert persisted_cancel is not None and persisted_cancel.status is JobStatus.canceled
+    assert persisted_success is not None and persisted_success.status is JobStatus.succeeded
+    assert cancel_call.status is ProviderCallStatus.failed
+    assert success_call.status is ProviderCallStatus.succeeded
+    assert [ev["event_type"] for ev in events if ev["provider_call_id"] == cancel_call.id] == [
+        "provider.request_started",
+        "provider.request_failed",
+    ]
+    assert [ev["event_type"] for ev in events if ev["provider_call_id"] == success_call.id] == [
+        "provider.request_started",
+        "provider.request_succeeded",
+    ]
+
+

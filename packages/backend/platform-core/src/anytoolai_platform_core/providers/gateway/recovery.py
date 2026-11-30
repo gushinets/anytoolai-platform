@@ -73,6 +73,18 @@ def close_ledger_error_provider_call(
     )
 
 
+def replay_job_provider_events(
+    session: Session,
+    *,
+    job_id: str,
+) -> None:
+    """Idempotently replay missing started/terminal provider events for all calls of `job_id`."""
+    provider_call_repository = ProviderCallRepository(session)
+    event_log_repository = EventLogRepository(session)
+    for call in provider_call_repository.list_for_job(job_id):
+        emit_recovered_provider_events(event_log_repository, call)
+
+
 def close_and_replay_job_provider_calls(
     session: Session,
     *,
@@ -81,16 +93,14 @@ def close_and_replay_job_provider_calls(
     ledger_error: ProviderCallLedgerError | None = None,
     fallback_error_code: str = "workflow_execution_failed",
     fallback_error_message_safe: str = UNRECORDED_PROVIDER_OUTCOME_MESSAGE,
-    replay_all_job_calls: bool = False,
 ) -> int:
     """Close stranded running provider calls for `job_id` and replay events in the same transaction.
 
-    Must be called under the job row lock inside the transaction committing job failure or
-    already-failed replay so neither running durable rows nor missing provider events can
-    be orphaned by a crash between recovery phases.
+    Must be called under the job row lock inside the transaction committing job failure,
+    cancellation, or already-terminal replay so neither running durable rows nor missing
+    provider events can be orphaned by a crash between recovery phases.
     """
     provider_call_repository = ProviderCallRepository(session)
-    event_log_repository = EventLogRepository(session)
     closed = 0
     if ledger_error is not None:
         closed += close_ledger_error_provider_call(
@@ -106,9 +116,7 @@ def close_and_replay_job_provider_calls(
         error_message_safe=fallback_error_message_safe,
         completed_at=completed_at,
     )
-    if replay_all_job_calls or closed > 0 or ledger_error is not None:
-        for call in provider_call_repository.list_for_job(job_id):
-            emit_recovered_provider_events(event_log_repository, call)
+    replay_job_provider_events(session, job_id=job_id)
     return closed
 
 

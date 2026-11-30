@@ -152,10 +152,11 @@ Because PostgreSQL workers execute workflows inside a long-lived workflow transa
   or `provider_ledger_finish_failed`), kept outside adapter exception classification and bypassing
   transport retry, policy fallback, and workflow step retry. The ledger error is also recorded on
   the workflow session so a broken DB connection raising a `SQLAlchemyError` during unwinding
-  cannot mask the ledger failure identity. When the job fails (including rollback recovery and
-  fresh-connection handler terminalization), the implicated running row — plus any remaining
-  still-`running` rows for that job — is closed and its provider events are replayed atomically
-  under the job row lock in the same transaction as job failure and reservation release:
+  cannot mask the ledger failure identity. When any job commits terminal state (failure,
+  cancellation, or rollback recovery for failure/cancellation/success), any remaining
+  still-`running` rows for that job are closed (on failure/cancellation) and all missing
+  started/terminal provider events for the job's provider calls are replayed atomically under the
+  job row lock in the same transaction as terminalization and reservation release:
   - `failure_kind = 'not_dispatched'`, `error_code = 'provider_ledger_start_failed'` when an
     ambiguous start commit occurred before dispatch was prevented;
   - `failure_kind = 'outcome_unknown'`, `error_code = 'provider_ledger_finish_failed'` when the

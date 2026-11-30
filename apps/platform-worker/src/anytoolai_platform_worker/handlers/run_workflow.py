@@ -517,10 +517,6 @@ class RunWorkflowHandler:
                         if replay_error_code == "worker_lease_lost"
                         else UNRECORDED_PROVIDER_OUTCOME_MESSAGE
                     ),
-                    replay_all_job_calls=(
-                        matching_ledger_error is not None
-                        or replay_error_code == "worker_lease_lost"
-                    ),
                 )
                 # A different error_code than what's already stored means this call
                 # didn't come from a repeat `terminate_orphaned_job` on the same
@@ -661,7 +657,14 @@ class RunWorkflowHandler:
             emitter = EventEmitter(EventLogRepository(session))
             if job.status is JobStatus.running:
                 job = WorkflowJobService(repository, emitter).mark_canceled(job)
-            elif job.status is not JobStatus.canceled:
+            elif job.status is JobStatus.canceled:
+                close_and_replay_job_provider_calls(
+                    session,
+                    job_id=job.id,
+                    completed_at=job.completed_at,
+                    fallback_error_code="workflow_execution_cancelled",
+                )
+            else:
                 return
             if job.consumption_mode is JobConsumptionMode.reserved:
                 return

@@ -42,6 +42,7 @@ from anytoolai_platform_core.providers.gateway.recovery import (
     clear_session_ledger_error,
     close_and_replay_job_provider_calls,
     extract_ledger_error,
+    replay_job_provider_events,
 )
 from anytoolai_platform_core.providers.repository import ProviderCallRepository
 from anytoolai_platform_core.quotas.exhaustion import enqueue_exhaustion
@@ -181,8 +182,9 @@ class WorkflowJobService:
                         if replay_error_code == "worker_lease_lost"
                         else UNRECORDED_PROVIDER_OUTCOME_MESSAGE
                     ),
-                    replay_all_job_calls=matching_ledger_error is not None,
                 )
+            else:
+                replay_job_provider_events(self._repository.session, job_id=replay.id)
             return replay
 
         if ledger_error is not None and record.consumption_mode is not JobConsumptionMode.reserved:
@@ -198,7 +200,6 @@ class WorkflowJobService:
                     completed_at=current.completed_at or record.completed_at,
                     ledger_error=ledger_error,
                     fallback_error_code=current.error_code or error_code,
-                    replay_all_job_calls=True,
                 )
                 return current
 
@@ -220,9 +221,6 @@ class WorkflowJobService:
                 WORKER_LEASE_LOST_PROVIDER_MESSAGE
                 if error_code == "worker_lease_lost"
                 else UNRECORDED_PROVIDER_OUTCOME_MESSAGE
-            ),
-            replay_all_job_calls=(
-                error_code == "worker_lease_lost" or ledger_error is not None
             ),
         )
         if updated.consumption_mode is JobConsumptionMode.reserved:
@@ -267,9 +265,24 @@ class WorkflowJobService:
     def mark_canceled(self, record: JobRecord) -> JobRecord:
         replay = self._metered_terminal_replay(record, expected=JobStatus.running)
         if replay is not None:
+            if replay.status is JobStatus.canceled:
+                close_and_replay_job_provider_calls(
+                    self._repository.session,
+                    job_id=replay.id,
+                    completed_at=replay.completed_at or record.completed_at,
+                    fallback_error_code="workflow_execution_cancelled",
+                )
+            else:
+                replay_job_provider_events(self._repository.session, job_id=replay.id)
             return replay
 
         updated = self._repository.mark_canceled(record)
+        close_and_replay_job_provider_calls(
+            self._repository.session,
+            job_id=updated.id,
+            completed_at=updated.completed_at,
+            fallback_error_code="workflow_execution_cancelled",
+        )
         if updated.consumption_mode is JobConsumptionMode.reserved:
             release_execution(self._repository.session, updated.id)
         self._event_emitter.emit(
@@ -1329,8 +1342,9 @@ def _recover_failed_workflow_row_after_rollback(
                         if replay_error_code == "worker_lease_lost"
                         else UNRECORDED_PROVIDER_OUTCOME_MESSAGE
                     ),
-                    replay_all_job_calls=matching_ledger_error is not None,
                 )
+            elif existing is not None:
+                replay_job_provider_events(recovery_session, job_id=record.id)
             return
         recovered_record = _rebuild_failed_workflow_record_for_recovery(
             record,
@@ -1374,7 +1388,6 @@ def _recover_failed_workflow_row_after_rollback(
                 if recovered_error_code == "worker_lease_lost"
                 else UNRECORDED_PROVIDER_OUTCOME_MESSAGE
             ),
-            replay_all_job_calls=matching_ledger_error is not None,
         )
 
         if record.consumption_mode is JobConsumptionMode.reserved:
@@ -1394,6 +1407,15 @@ def _recover_canceled_workflow_row_after_rollback(
 
         existing = repository.get(record.id, for_update=True)
         if _release_terminal_recovery_reservation(recovery_session, record, existing):
+            if existing is not None and existing.status is JobStatus.canceled:
+                close_and_replay_job_provider_calls(
+                    recovery_session,
+                    job_id=record.id,
+                    completed_at=existing.completed_at or record.completed_at,
+                    fallback_error_code="workflow_execution_cancelled",
+                )
+            elif existing is not None:
+                replay_job_provider_events(recovery_session, job_id=record.id)
             return
         if existing is None or existing.status not in {JobStatus.running, JobStatus.canceled}:
             return
@@ -1418,7 +1440,12 @@ def _recover_canceled_workflow_row_after_rollback(
         else:
             stored = repository.update(recovered_record)
 
-        del stored
+        close_and_replay_job_provider_calls(
+            recovery_session,
+            job_id=record.id,
+            completed_at=stored.completed_at,
+            fallback_error_code="workflow_execution_cancelled",
+        )
 
         if record.consumption_mode is JobConsumptionMode.reserved:
             release_execution(recovery_session, record.id)
@@ -1470,6 +1497,7 @@ def _recover_succeeded_workflow_row_after_rollback(
                             failed_step=None,
                         )
                     )
+                replay_job_provider_events(recovery_session, job_id=record.id)
         except Exception:
             # A failed/unknown recovery is resolved from durable state again. Preserve child
             # history and causal backfill even when publication itself cannot be recovered.
@@ -1512,6 +1540,7 @@ def _recover_succeeded_workflow_row_after_rollback(
             raise RuntimeError(
                 f"job {record.id} cannot recover succeeded workflow from {existing.status.value}"
             )
+        replay_job_provider_events(recovery_session, job_id=record.id)
 
 
 def _require_recoverable_result_artifact(
