@@ -82,6 +82,11 @@ jobs:
     # Same proof as compose-smoke-dev, but for the prod overlay (disposable test credentials,
     # never real secrets). Its own job so it runs in parallel with compose-smoke-dev.
     runs-on: ubuntu-latest
+    # Operator-selected test ports (ANY-950): boot, readiness, smoke and teardown must all honour
+    # the same non-default overrides. tests/compose strips ANYTOOLAI_* for a deterministic matrix.
+    env:
+      ANYTOOLAI_PROD_API_PORT: "18750"
+      ANYTOOLAI_PROD_WEB_PORT: "13750"
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:

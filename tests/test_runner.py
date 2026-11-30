@@ -552,7 +552,14 @@ def test_compose_smoke_prod_checks_ports_then_boots_before_smoke_and_always_tear
     workflow = yaml.safe_load(
         (repo_root / ".github/workflows/backend.yml").read_text(encoding="utf-8")
     )
-    steps = workflow["jobs"]["compose-smoke-prod"]["steps"]
+    job = workflow["jobs"]["compose-smoke-prod"]
+    # ANY-950: the real boot and kernel_demo smoke run on operator-selected, non-default ports
+    # shared by every step through the job environment.
+    assert job["env"] == {
+        "ANYTOOLAI_PROD_API_PORT": "18750",
+        "ANYTOOLAI_PROD_WEB_PORT": "13750",
+    }
+    steps = job["steps"]
     run_steps = [step for step in steps if "run" in step]
     prefix = "uv run --no-sync python scripts/agent/runner.py "
     assert [step["run"] for step in run_steps] == [

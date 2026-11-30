@@ -86,7 +86,7 @@ or in an implicitly loaded `infra/compose/.env`.
 - [x] `python scripts/agent/runner.py quick-check`
 - [x] `python scripts/agent/runner.py validate-docs`
 - [x] `python scripts/agent/runner.py generate-docs --check`
-- [ ] `compose-smoke-prod` boot and `kernel_demo` smoke: runs in CI on the PR.
+- [ ] `compose-smoke-prod` boot and `kernel_demo` smoke on operator-selected test ports (`ANYTOOLAI_PROD_API_PORT=18750`, `ANYTOOLAI_PROD_WEB_PORT=13750` at job level): runs in CI on the PR.
 
 ## Decision log
 
@@ -94,6 +94,7 @@ or in an implicitly loaded `infra/compose/.env`.
 |---|---|---|
 | 2026-11-30 | Remove secret keys instead of blanking them | An empty bare key reaches the container and fails settings validation. |
 | 2026-11-30 | Use a committed, comments-only env file instead of `os.devnull` | It makes Compose skip `infra/compose/.env` on both Linux and Windows. |
+| 2026-11-30 | Set the `compose-smoke-prod` test ports at job level (review round 1, P2) | Acceptance criterion 3 requires the real boot, readiness, `kernel_demo` smoke and teardown to share non-default operator ports, not only the rendered Compose config. |
 | 2026-11-30 | In Compose output, treat an unset key as missing or `null` | `docker compose config` renders an unresolved bare key as `null`, and the container then gets no such variable. Any string, including `""`, would leak. |
 
 ## Progress log
@@ -101,6 +102,7 @@ or in an implicitly loaded `infra/compose/.env`.
 | Date | Progress | Next |
 |---|---|---|
 | 2026-11-30 | Implemented and verified locally | Push and run CI |
+| 2026-11-30 | Review round 1: `compose-smoke-prod` now boots and smokes on ports 18750/13750 | Confirm the CI run is green |
 
 ## Open questions
 
