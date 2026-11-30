@@ -1433,14 +1433,11 @@ def test_prod_fake_up_uses_only_base_and_prod_compose(monkeypatch, policy_url) -
     assert commands[0][-4:] == ["up", "-d", "--build", "--remove-orphans"]
 
 
-SYNTHETIC_PORTAL_ENV = {
+SYNTHETIC_PORTAL_CONNECTION_ENV = {
     "ANYTOOLAI_PORTAL_SERVICE_TOKEN": "any950-current-inbound-token-0123456789abcdef",
     "ANYTOOLAI_PORTAL_SERVICE_TOKEN_PREVIOUS": "any950-previous-inbound-token-0123456789abcdef",
     "ANYTOOLAI_PORTAL_ACCESS_SERVICE_TOKEN": "any950-outbound-access-token-0123456789abcdef",
     "ANYTOOLAI_PORTAL_BASE_URL": "https://portal.any950.invalid",
-    "ANYTOOLAI_PORTAL_USAGE_READ_ENABLED": "true",
-    "ANYTOOLAI_PORTAL_ACCESS_INVALIDATION_ENABLED": "true",
-    "ANYTOOLAI_PORTAL_EXHAUSTION_DELIVERY_ENABLED": "true",
     "NEXT_PUBLIC_PORTAL_AUTHORIZE_URL": "https://portal.any950.invalid/authorize",
 }
 
@@ -1461,7 +1458,10 @@ def test_prod_fake_up_does_not_pass_live_secrets_to_compose(monkeypatch, tmp_pat
             "ANYTOOLAI_POSTGRES_DB": "prod-db",
             "ANYTOOLAI_ENABLED_PRODUCT_IDS": "proposal_ai",
             "OPENAI_API_KEY": "real-key-must-not-reach-fake-worker",
-            **SYNTHETIC_PORTAL_ENV,
+            "ANYTOOLAI_PORTAL_USAGE_READ_ENABLED": "true",
+            "ANYTOOLAI_PORTAL_ACCESS_INVALIDATION_ENABLED": "true",
+            "ANYTOOLAI_PORTAL_EXHAUSTION_DELIVERY_ENABLED": "true",
+            **SYNTHETIC_PORTAL_CONNECTION_ENV,
         },
     )
     monkeypatch.setattr(runner, "_prod_fake_stack_running", lambda env: False)
@@ -1486,7 +1486,8 @@ def test_prod_fake_up_does_not_pass_live_secrets_to_compose(monkeypatch, tmp_pat
     for name, value in runner.PROD_FAKE_DISABLED_PORTAL_ENV.items():
         assert env[name] == value
     assert env["ANYTOOLAI_PROD_API_PORT"] == "18000"
-    assert not any("any950" in value for value in env.values())
+    for name, synthetic_value in SYNTHETIC_PORTAL_CONNECTION_ENV.items():
+        assert all(synthetic_value not in value for value in env.values()), name
 
 
 def test_prod_fake_up_removes_inherited_empty_portal_tokens(monkeypatch):

@@ -7,7 +7,7 @@
 - Created: 2026-11-30
 - Last updated: 2026-11-30
 - Review date: 2026-12-14
-- Next action: confirm `compose-smoke-prod` and `full-check` pass in CI for the pushed branch.
+- Next action: confirm the required CI checks on the checkout-path fix after push.
 - Blocker: none
 
 ## Goal
@@ -78,6 +78,8 @@ or in an implicitly loaded `infra/compose/.env`.
       `.env.prod`, parent environment, empty parent values, and an implicit Compose `.env`, with
       operator test ports 18750 and 13750.
 - [x] CI and README updates.
+- [x] Check for the complete synthetic token and URL values in the Compose model and runner
+      environment so a checkout named `any950` works.
 
 ## Validation
 
@@ -86,7 +88,16 @@ or in an implicitly loaded `infra/compose/.env`.
 - [x] `python scripts/agent/runner.py quick-check`
 - [x] `python scripts/agent/runner.py validate-docs`
 - [x] `python scripts/agent/runner.py generate-docs --check`
-- [ ] `compose-smoke-prod` boot and `kernel_demo` smoke on operator-selected test ports (`ANYTOOLAI_PROD_API_PORT=18750`, `ANYTOOLAI_PROD_WEB_PORT=13750` at job level): runs in CI on the PR.
+- [x] [Custom-port `compose-smoke-prod`](https://github.com/gushinets/anytoolai-platform/actions/runs/46416505248/job/141840449064) passed at `0fda7c3c`, including the `kernel_demo` smoke on operator ports 18750 and 13750.
+- [x] [CI `full-check`](https://github.com/gushinets/anytoolai-platform/actions/runs/46416505248/job/141840849325) passed at `0fda7c3c`.
+- [x] Review round 2 on Compose v5.3.1: all four cases failed before the fix and passed after it
+      in a temporary checkout named `any950`. The full Compose suite passed all 12 tests.
+- [x] Review round 2: all 25 focused `prod_fake` runner tests passed. Docs validation and
+      generated docs verification passed.
+- [ ] Review round 2 local `full-check` stopped at `quick-check` after 4,483 tests passed and 12
+      skipped. The existing `test_activation_marker_is_readable_by_non_root_api_user` failed
+      because this host requires interactive `sudo` authentication. The final standalone runner
+      suite reproduced that failure, with 295 passed and 12 skipped.
 
 ## Decision log
 
@@ -103,6 +114,7 @@ or in an implicitly loaded `infra/compose/.env`.
 |---|---|---|
 | 2026-11-30 | Implemented and verified locally | Push and run CI |
 | 2026-11-30 | Review round 1: `compose-smoke-prod` now boots and smokes on ports 18750/13750 | Confirm the CI run is green |
+| 2026-11-30 | Review round 2: checked full synthetic tokens and URLs in both tests and verified all four cases in a checkout named `any950` | Confirm CI at the new revision |
 
 ## Open questions
 

@@ -155,7 +155,8 @@ def test_prod_fake_up_compose_model_has_no_live_portal_access(
     assert api_env["ANYTOOLAI_PORTAL_ACCESS_INVALIDATION_ENABLED"] == "false"
     assert worker_env["ANYTOOLAI_PORTAL_EXHAUSTION_DELIVERY_ENABLED"] == "false"
     assert services["web-mirror"]["build"]["args"]["NEXT_PUBLIC_PORTAL_AUTHORIZE_URL"] == ""
-    assert "any950" not in rendered
+    for name in (*API_SECRET_NAMES, "NEXT_PUBLIC_PORTAL_AUTHORIZE_URL"):
+        assert SYNTHETIC_PORTAL_ENV[name] not in rendered, name
 
     assert int(services["platform-api"]["ports"][0]["published"]) == API_PORT
     assert int(services["web-mirror"]["ports"][0]["published"]) == WEB_PORT
