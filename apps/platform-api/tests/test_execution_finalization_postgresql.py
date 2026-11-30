@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import multiprocessing
 import os
 import subprocess
@@ -1039,6 +1040,75 @@ def test_worker_ledger_faults_classify_ambiguous_start_and_failed_finish_and_rel
             call_row["output_tokens"],
             call_row["total_tokens"],
         ) == (120, 48, 168)
+
+
+def test_ambiguous_committed_finish_with_unknown_cost_publishes_and_consumes_reservation(runtime):
+    factory, _, registry = runtime
+    ledger_factory = build_session_factory(engine_from_session_factory(factory))
+    with transaction_boundary(factory) as session:
+        acceptance = start(
+            session,
+            registry,
+            allowance(),
+            scenario_id="kernel_demo.single_action_smoke_v1",
+        )
+
+    class _UnknownCostFakeAdapter(_RecordingFakeProviderAdapter):
+        async def complete(self, request):
+            response = await super().complete(request)
+            return replace(response, estimated_cost=math.nan)
+
+    opens = 0
+
+    class _LostAckSession:
+        def __init__(self, inner):
+            self._inner = inner
+
+        @contextmanager
+        def begin(self):
+            with self._inner.begin() as tx:
+                yield tx
+            raise RuntimeError("lost ack after NaN-cost finish commit")
+
+        def __getattr__(self, name: str):
+            return getattr(self._inner, name)
+
+    class _LostAckFinishFactory:
+        kw = ledger_factory.kw
+
+        def __call__(self, *args: Any, **kwargs: Any) -> Any:
+            nonlocal opens
+            opens += 1
+            session = ledger_factory(*args, **kwargs)
+            return _LostAckSession(session) if opens == 2 else session
+
+    adapter = _UnknownCostFakeAdapter()
+    worker = build_worker(
+        session_factory=factory,
+        config_registry=registry,
+        provider_adapters={"fake": adapter},
+        durable_provider_call_ledger=DurableProviderCallLedger(_LostAckFinishFactory()),  # type: ignore[arg-type]
+    )
+    try:
+        asyncio.run(worker.process_job(acceptance.job_id))
+    finally:
+        worker.dispose()
+
+    job_row = rows(factory, jobs_table)[0]
+    scenario_row = rows(factory, scenario_sessions_table)[0]
+    call_row = rows(factory, provider_calls_table)[0]
+    assert opens == 3
+    assert len(adapter.receipts) == 1
+    assert job_row["status"] is JobStatus.succeeded
+    assert scenario_row["status"] is ScenarioSessionStatus.completed
+    assert_meter(runtime, acceptance, ReservationState.consumed, 1, 0)
+    assert call_row["status"] is ProviderCallStatus.succeeded
+    assert math.isnan(call_row["estimated_cost"])
+    assert (
+        call_row["input_tokens"],
+        call_row["output_tokens"],
+        call_row["total_tokens"],
+    ) == (120, 48, 168)
 
 
 def test_caller_rollback_reverts_publication_counters_scenario_and_events(runtime):

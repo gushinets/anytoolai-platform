@@ -28,6 +28,17 @@ def _require_stored_provider_call(
     return stored
 
 
+def _estimated_costs_match(stored_cost: float, target_cost: float) -> bool:
+    if math.isnan(stored_cost) and math.isnan(target_cost):
+        return True
+    return math.isclose(
+        stored_cost,
+        target_cost,
+        rel_tol=1e-9,
+        abs_tol=1e-12,
+    )
+
+
 def _matches_intended_terminal_outcome(
     stored: ProviderCallRecord,
     target: ProviderCallRecord,
@@ -46,12 +57,7 @@ def _matches_intended_terminal_outcome(
         and stored.output_tokens == target.output_tokens
         and stored.total_tokens == target.total_tokens
         and stored.latency_ms == target.latency_ms
-        and math.isclose(
-            stored.estimated_cost,
-            target.estimated_cost,
-            rel_tol=1e-9,
-            abs_tol=1e-12,
-        )
+        and _estimated_costs_match(stored.estimated_cost, target.estimated_cost)
         and stored.error_code == target.error_code
         and stored.error_message_safe == target.error_message_safe
         and stored.failure_kind == target.failure_kind
