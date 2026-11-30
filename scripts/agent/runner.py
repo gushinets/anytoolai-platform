@@ -52,6 +52,24 @@ PROD_ENV_FILE = Path(
 ATOM_LAB_ENV_FILE = ROOT / "infra" / "compose" / ".env.atom-lab"
 PROD_COMPOSE_PROJECT = os.environ.get("ANYTOOLAI_PROD_PROJECT", "anytoolai-prod")
 PROD_FAKE_COMPOSE_PROJECT = "anytoolai-prod-fake"
+# Comments only: prod-fake Compose calls pass it via --env-file so Compose never implicitly
+# loads infra/compose/.env, which may hold live operator secrets (ANY-950).
+PROD_FAKE_ENV_FILE = ROOT / "infra" / "compose" / "prod-fake.env"
+# Live Portal secrets and addresses must never reach the credential-free prod-fake stack. They are
+# removed rather than blanked: Compose passes a bare key with an empty value into the container,
+# and platform-api settings reject an empty service token at startup (ANY-950).
+PROD_FAKE_REMOVED_PORTAL_ENV = (
+    "ANYTOOLAI_PORTAL_SERVICE_TOKEN",
+    "ANYTOOLAI_PORTAL_SERVICE_TOKEN_PREVIOUS",
+    "ANYTOOLAI_PORTAL_ACCESS_SERVICE_TOKEN",
+    "ANYTOOLAI_PORTAL_BASE_URL",
+)
+PROD_FAKE_DISABLED_PORTAL_ENV = {
+    "ANYTOOLAI_PORTAL_USAGE_READ_ENABLED": "false",
+    "ANYTOOLAI_PORTAL_ACCESS_INVALIDATION_ENABLED": "false",
+    "ANYTOOLAI_PORTAL_EXHAUSTION_DELIVERY_ENABLED": "false",
+    "NEXT_PUBLIC_PORTAL_AUTHORIZE_URL": "",
+}
 ATOM_LAB_COMPOSE_PROJECT = "anytoolai-atom-lab"
 PROFILE_VERSION_HEX_LENGTH = 32
 # The non-root API and worker users are not the operator who writes this non-secret state.
@@ -2393,6 +2411,7 @@ def _prod_fake_compose_command(*args: str) -> list[str]:
         PROD_FAKE_COMPOSE_PROJECT,
         (COMPOSE_FILE, COMPOSE_PROD_FILE),
         *args,
+        env_file=PROD_FAKE_ENV_FILE,
     )
 
 
@@ -3050,7 +3069,11 @@ def _stop_failed_prod_candidate() -> None:
 
 
 def prod_fake_up() -> int:
-    """Credential-free production-image smoke path, isolated from the live production project."""
+    """Credential-free production-image smoke path, isolated from the live production project.
+
+    Live Portal tokens and the Portal URL are removed and every Portal integration flag is forced
+    off, whether they came from `.env.prod` or the operator's shell (ANY-950).
+    """
     try:
         env = _resolved_env_file(PROD_ENV_FILE)
         api_port = _port_override("ANYTOOLAI_PROD_API_PORT", 8000, env)
@@ -3068,6 +3091,9 @@ def prod_fake_up() -> int:
         "ANYTOOLAI_WEB_BASE_PATH": "",
         "OPENAI_API_KEY": "",
     })
+    for name in PROD_FAKE_REMOVED_PORTAL_ENV:
+        env.pop(name, None)
+    env.update(PROD_FAKE_DISABLED_PORTAL_ENV)
     try:
         stack_running = _prod_fake_stack_running(env)
     except FileNotFoundError as exc:
