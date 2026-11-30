@@ -163,8 +163,11 @@ class RunWorkflowHandler:
                     self._complete_scenario_if_still_running(
                         session, updated_job, refreshed_scenario
                     )
-        except asyncio.CancelledError:
-            self._persist_handler_cancellation(job_id)
+        except asyncio.CancelledError as exc:
+            self._persist_handler_cancellation(
+                job_id,
+                ledger_error=extract_ledger_error(exc, session=active_session),
+            )
             raise
         except Exception as exc:
             self._persist_handler_failure(
@@ -648,7 +651,12 @@ class RunWorkflowHandler:
                 error_code=error_code,
             )
 
-    def _persist_handler_cancellation(self, job_id: str) -> None:
+    def _persist_handler_cancellation(
+        self,
+        job_id: str,
+        *,
+        ledger_error: ProviderCallLedgerError | None = None,
+    ) -> None:
         with transaction_boundary(self._session_factory) as session:
             repository = JobRepository(session)
             job = repository.get(job_id, for_update=True)
@@ -656,12 +664,16 @@ class RunWorkflowHandler:
                 return
             emitter = EventEmitter(EventLogRepository(session))
             if job.status is JobStatus.running:
-                job = WorkflowJobService(repository, emitter).mark_canceled(job)
+                job = WorkflowJobService(repository, emitter).mark_canceled(
+                    job,
+                    ledger_error=ledger_error,
+                )
             elif job.status is JobStatus.canceled:
                 close_and_replay_job_provider_calls(
                     session,
                     job_id=job.id,
                     completed_at=job.completed_at,
+                    ledger_error=ledger_error,
                     fallback_error_code="workflow_execution_cancelled",
                 )
             else:

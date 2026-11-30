@@ -262,7 +262,12 @@ class WorkflowJobService:
         )
         return updated
 
-    def mark_canceled(self, record: JobRecord) -> JobRecord:
+    def mark_canceled(
+        self,
+        record: JobRecord,
+        *,
+        ledger_error: ProviderCallLedgerError | None = None,
+    ) -> JobRecord:
         replay = self._metered_terminal_replay(record, expected=JobStatus.running)
         if replay is not None:
             if replay.status is JobStatus.canceled:
@@ -270,7 +275,27 @@ class WorkflowJobService:
                     self._repository.session,
                     job_id=replay.id,
                     completed_at=replay.completed_at or record.completed_at,
+                    ledger_error=ledger_error,
                     fallback_error_code="workflow_execution_cancelled",
+                )
+            elif replay.status is JobStatus.failed:
+                matching_ledger_error = (
+                    ledger_error
+                    if ledger_error is not None and replay.error_code == ledger_error.code
+                    else None
+                )
+                replay_error_code = replay.error_code or "workflow_execution_failed"
+                close_and_replay_job_provider_calls(
+                    self._repository.session,
+                    job_id=replay.id,
+                    completed_at=replay.completed_at or record.completed_at,
+                    ledger_error=matching_ledger_error,
+                    fallback_error_code=replay_error_code,
+                    fallback_error_message_safe=(
+                        WORKER_LEASE_LOST_PROVIDER_MESSAGE
+                        if replay_error_code == "worker_lease_lost"
+                        else UNRECORDED_PROVIDER_OUTCOME_MESSAGE
+                    ),
                 )
             else:
                 replay_job_provider_events(self._repository.session, job_id=replay.id)
@@ -281,6 +306,7 @@ class WorkflowJobService:
             self._repository.session,
             job_id=updated.id,
             completed_at=updated.completed_at,
+            ledger_error=ledger_error,
             fallback_error_code="workflow_execution_cancelled",
         )
         if updated.consumption_mode is JobConsumptionMode.reserved:
@@ -525,12 +551,14 @@ class SequentialWorkflowRunner:
                 result_artifact_id=job.result_artifact_id,
                 metadata={"workflow_state": self._workflow_state_metadata(state)},
             )
-        except asyncio.CancelledError:
+        except asyncio.CancelledError as exc:
             if success_recovery_registered:
                 raise
+            ledger_error = extract_ledger_error(exc, session=self._session)
             self._register_cancellation_recovery(
                 self._build_cancellation_recovery_record(job, state),
                 failed_step=state.failed_step,
+                ledger_error=ledger_error,
             )
             raise
         except Exception as exc:
@@ -1115,6 +1143,7 @@ class SequentialWorkflowRunner:
         job: JobRecord,
         *,
         failed_step: _WorkflowFailedStepRecovery | None,
+        ledger_error: ProviderCallLedgerError | None = None,
     ) -> None:
         register_rollback_recovery_callback(
             self._session,
@@ -1122,6 +1151,7 @@ class SequentialWorkflowRunner:
                 recovery_session_factory,
                 job,
                 failed_step=failed_step,
+                ledger_error=ledger_error,
             ),
             phase=RollbackRecoveryPhase.workflow_rows,
         )
@@ -1399,6 +1429,7 @@ def _recover_canceled_workflow_row_after_rollback(
     record: JobRecord,
     *,
     failed_step: _WorkflowFailedStepRecovery | None,
+    ledger_error: ProviderCallLedgerError | None = None,
 ) -> None:
     with transaction_boundary(recovery_session_factory) as recovery_session:
         repository = JobRepository(recovery_session)
@@ -1412,7 +1443,27 @@ def _recover_canceled_workflow_row_after_rollback(
                     recovery_session,
                     job_id=record.id,
                     completed_at=existing.completed_at or record.completed_at,
+                    ledger_error=ledger_error,
                     fallback_error_code="workflow_execution_cancelled",
+                )
+            elif existing is not None and existing.status is JobStatus.failed:
+                matching_ledger_error = (
+                    ledger_error
+                    if ledger_error is not None and existing.error_code == ledger_error.code
+                    else None
+                )
+                replay_error_code = existing.error_code or "workflow_execution_failed"
+                close_and_replay_job_provider_calls(
+                    recovery_session,
+                    job_id=record.id,
+                    completed_at=existing.completed_at or record.completed_at,
+                    ledger_error=matching_ledger_error,
+                    fallback_error_code=replay_error_code,
+                    fallback_error_message_safe=(
+                        WORKER_LEASE_LOST_PROVIDER_MESSAGE
+                        if replay_error_code == "worker_lease_lost"
+                        else UNRECORDED_PROVIDER_OUTCOME_MESSAGE
+                    ),
                 )
             elif existing is not None:
                 replay_job_provider_events(recovery_session, job_id=record.id)
@@ -1444,6 +1495,7 @@ def _recover_canceled_workflow_row_after_rollback(
             recovery_session,
             job_id=record.id,
             completed_at=stored.completed_at,
+            ledger_error=ledger_error,
             fallback_error_code="workflow_execution_cancelled",
         )
 

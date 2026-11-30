@@ -35,7 +35,10 @@ from anytoolai_platform_core.handoffs.models import AcceptHandoffCommand
 from anytoolai_platform_core.providers.adapters.fake import FakeProviderAdapter
 from anytoolai_platform_core.providers.gateway import ProviderCallLedgerError, ProviderGateway
 from anytoolai_platform_core.providers.models import ProviderCallRecord, ProviderCallStatus
-from anytoolai_platform_core.providers.repository import DurableProviderCallLedger
+from anytoolai_platform_core.providers.repository import (
+    DurableProviderCallLedger,
+    ProviderCallRepository,
+)
 from anytoolai_platform_core.quotas.execution_repository import ExecutionReservationRepository
 from anytoolai_platform_core.quotas.finalization import finalize_success, release_execution
 from anytoolai_platform_core.quotas.models import (
@@ -1430,4 +1433,184 @@ def test_durable_finish_failure_with_invalidated_workflow_connection_closes_row_
         "provider.request_failed",
     ]
     assert provider_events[1]["properties"]["failure_kind"] == "outcome_unknown"
+
+
+def _cancel_blocked_worker_job(runtime, job_id: str) -> int:
+    factory, _, registry = runtime
+    dispatch_count = 0
+
+    async def _run() -> None:
+        entered = asyncio.Event()
+        never = asyncio.Event()
+
+        class _BlockingAdapter:
+            async def complete(self, request):
+                nonlocal dispatch_count
+                del request
+                dispatch_count += 1
+                entered.set()
+                await never.wait()
+
+        worker = build_worker(
+            session_factory=factory,
+            config_registry=registry,
+            provider_adapters={"fake": _BlockingAdapter()},
+        )
+        try:
+            task = asyncio.create_task(worker.process_job(job_id))
+            await asyncio.wait_for(entered.wait(), timeout=5.0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            worker.dispose()
+
+    asyncio.run(_run())
+    return dispatch_count
+
+
+def test_cancellation_with_durable_finish_failure_preserves_ledger_error_code_on_provider_call(
+    runtime, monkeypatch
+):
+    factory, _, _ = runtime
+    acceptance = accepted(runtime)
+    implicated_call_id: str | None = None
+    sibling_call_id = "pc_cancel_sibling_running"
+
+    def _fail_finish_and_seed_sibling(self, record):
+        nonlocal implicated_call_id
+        del self
+        implicated_call_id = record.id
+        with transaction_boundary(factory) as seed_session:
+            existing = ProviderCallRepository(seed_session).get(record.id)
+            assert existing is not None
+            ProviderCallRepository(seed_session).create(
+                replace(
+                    existing,
+                    id=sibling_call_id,
+                    physical_call_index=existing.physical_call_index + 1,
+                    status=ProviderCallStatus.running,
+                    completed_at=None,
+                    error_code=None,
+                    error_message_safe=None,
+                    failure_kind=None,
+                )
+            )
+        raise sa.exc.OperationalError(
+            "UPDATE platform.provider_calls",
+            {},
+            RuntimeError("durable finish failed during cancellation"),
+        )
+
+    monkeypatch.setattr(DurableProviderCallLedger, "finish", _fail_finish_and_seed_sibling)
+    dispatch_count = _cancel_blocked_worker_job(runtime, acceptance.job_id)
+
+    assert dispatch_count == 1
+    assert implicated_call_id is not None
+    job_rows = rows(factory, jobs_table)
+    assert len(job_rows) == 1
+    assert job_rows[0]["status"] is JobStatus.canceled
+    assert job_rows[0]["error_code"] is None
+    assert rows(factory, scenario_sessions_table)[0]["status"] is ScenarioSessionStatus.failed
+    assert_meter(runtime, acceptance, ReservationState.released, 0, 0)
+
+    calls_by_id = {call["id"]: call for call in rows(factory, provider_calls_table)}
+    assert set(calls_by_id) == {implicated_call_id, sibling_call_id}
+    for call_id, expected_code, expected_msg in (
+        (
+            implicated_call_id,
+            "provider_ledger_finish_failed",
+            "Provider attempt outcome could not be durably recorded.",
+        ),
+        (
+            sibling_call_id,
+            "workflow_execution_cancelled",
+            "Provider call outcome could not be durably recorded.",
+        ),
+    ):
+        call = calls_by_id[call_id]
+        assert call["status"] is ProviderCallStatus.failed
+        assert call["failure_kind"] == "outcome_unknown"
+        assert call["error_code"] == expected_code
+        assert call["error_message_safe"] == expected_msg
+        assert call["completed_at"] is not None
+        call_events = [
+            ev for ev in rows(factory, event_log_table) if ev["provider_call_id"] == call_id
+        ]
+        assert [ev["event_type"] for ev in call_events] == [
+            "provider.request_started",
+            "provider.request_failed",
+        ]
+        assert call_events[1]["properties"]["error_code"] == expected_code
+        assert call_events[1]["properties"]["failure_kind"] == "outcome_unknown"
+
+
+def test_handler_cancellation_fallback_preserves_ledger_error_when_rollback_recovery_is_bypassed(
+    runtime, monkeypatch
+):
+    factory, _, _ = runtime
+    acceptance = accepted(runtime)
+    implicated_call_id: str | None = None
+    observed_handler_cancellations: list[ProviderCallLedgerError | None] = []
+    original_persist_cancellation = RunWorkflowHandler._persist_handler_cancellation
+
+    def _spy_persist_cancellation(self, job_id, *, ledger_error=None):
+        observed_handler_cancellations.append(ledger_error)
+        return original_persist_cancellation(self, job_id, ledger_error=ledger_error)
+
+    def _fail_finish(self, record):
+        nonlocal implicated_call_id
+        del self
+        implicated_call_id = record.id
+        raise sa.exc.OperationalError(
+            "UPDATE platform.provider_calls",
+            {},
+            RuntimeError("durable finish failed during handler cancellation fallback"),
+        )
+
+    monkeypatch.setattr(DurableProviderCallLedger, "finish", _fail_finish)
+    monkeypatch.setattr(
+        runner_module,
+        "_recover_canceled_workflow_row_after_rollback",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        RunWorkflowHandler, "_persist_handler_cancellation", _spy_persist_cancellation
+    )
+    dispatch_count = _cancel_blocked_worker_job(runtime, acceptance.job_id)
+
+    assert dispatch_count == 1
+    assert implicated_call_id is not None
+    assert len(observed_handler_cancellations) == 1
+    assert observed_handler_cancellations[0] is not None
+    assert observed_handler_cancellations[0].code == "provider_ledger_finish_failed"
+    assert observed_handler_cancellations[0].provider_call_id == implicated_call_id
+
+    job_rows = rows(factory, jobs_table)
+    assert len(job_rows) == 1
+    assert job_rows[0]["status"] is JobStatus.canceled
+    assert job_rows[0]["error_code"] is None
+    assert rows(factory, scenario_sessions_table)[0]["status"] is ScenarioSessionStatus.failed
+    assert_meter(runtime, acceptance, ReservationState.released, 0, 0)
+
+    provider_calls = rows(factory, provider_calls_table)
+    assert len(provider_calls) == 1
+    call = provider_calls[0]
+    assert call["id"] == implicated_call_id
+    assert call["status"] is ProviderCallStatus.failed
+    assert call["failure_kind"] == "outcome_unknown"
+    assert call["error_code"] == "provider_ledger_finish_failed"
+    assert call["error_message_safe"] == "Provider attempt outcome could not be durably recorded."
+    assert call["completed_at"] is not None
+
+    provider_events = [
+        ev for ev in rows(factory, event_log_table) if ev["provider_call_id"] == call["id"]
+    ]
+    assert [ev["event_type"] for ev in provider_events] == [
+        "provider.request_started",
+        "provider.request_failed",
+    ]
+    assert provider_events[1]["properties"]["error_code"] == "provider_ledger_finish_failed"
+    assert provider_events[1]["properties"]["failure_kind"] == "outcome_unknown"
+
 
