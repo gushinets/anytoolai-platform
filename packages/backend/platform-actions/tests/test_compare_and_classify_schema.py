@@ -205,3 +205,17 @@ def test_output_rationale_at_max_length_allowed() -> None:
         instance={**_MINIMAL_OUTPUT, "rationale": "x" * 500},
         schema=COMPARE_CLASSIFY_OUTPUT,
     )
+
+
+@pytest.mark.parametrize("flag", [True, False])
+def test_verbatim_input_flag(flag) -> None:
+    validate({**_MINIMAL_INPUT, "require_verbatim_evidence": flag}, COMPARE_CLASSIFY_INPUT)
+
+
+@pytest.mark.parametrize("explanation", ["", " ", 5, None])
+def test_invalid_explanation(explanation) -> None:
+    with pytest.raises(ValidationError):
+        validate(
+            {**_MINIMAL_OUTPUT, "deltas": [{**_DELTA, "explanation": explanation}]},
+            COMPARE_CLASSIFY_OUTPUT,
+        )

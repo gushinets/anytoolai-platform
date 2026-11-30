@@ -9,6 +9,9 @@
       "type": "string",
       "minLength": 1
     },
+    "require_verbatim_evidence": {
+      "type": "boolean"
+    },
     "categories": {
       "type": "array",
       "minItems": 2,

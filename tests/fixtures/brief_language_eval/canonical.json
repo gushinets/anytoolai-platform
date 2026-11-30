@@ -146,22 +146,26 @@
         {
           "criterion_id": "scope_coverage",
           "status": "partial",
-          "evidence": "Предоставлен только PDF; JSON отсутствует."
+          "evidence": "JSON не предоставлен.",
+          "explanation": "Предоставлен только PDF; JSON отсутствует."
         },
         {
           "criterion_id": "requirement_fit",
           "status": "partial",
-          "evidence": "В PDF есть строка \"Ready to ship\"; наличие строки в JSON не подтверждено."
+          "evidence": "Предоставлен только PDF для Acme со строкой \"Ready to ship\".",
+          "explanation": "В PDF есть строка \"Ready to ship\"; наличие строки в JSON не подтверждено."
         },
         {
           "criterion_id": "completeness",
           "status": "mismatch",
-          "evidence": "Из двух файлов предоставлен только PDF."
+          "evidence": "JSON не предоставлен.",
+          "explanation": "Из двух файлов предоставлен только PDF."
         },
         {
           "criterion_id": "clarity",
           "status": "match",
-          "evidence": "Прямо указано, что PDF предоставлен, а JSON отсутствует."
+          "evidence": "Предоставлен только PDF для Acme со строкой \"Ready to ship\". JSON не предоставлен. Срок и бюджет соблюдены.",
+          "explanation": "Прямо указано, что PDF предоставлен, а JSON отсутствует."
         }
       ],
       "rationale": "Работа не соответствует ожиданиям: обязательный файл JSON не предоставлен."
@@ -314,22 +318,26 @@
         {
           "criterion_id": "scope_coverage",
           "status": "partial",
-          "evidence": "Only the PDF was delivered; JSON is missing."
+          "evidence": "JSON has not been delivered.",
+          "explanation": "Only the PDF was delivered; JSON is missing."
         },
         {
           "criterion_id": "requirement_fit",
           "status": "partial",
-          "evidence": "The PDF contains \"Ready to ship\"; the string cannot be verified in JSON."
+          "evidence": "Only the PDF for Acme with the string \"Ready to ship\" has been delivered.",
+          "explanation": "The PDF contains \"Ready to ship\"; the string cannot be verified in JSON."
         },
         {
           "criterion_id": "completeness",
           "status": "mismatch",
-          "evidence": "Only the PDF of the two required files was delivered."
+          "evidence": "JSON has not been delivered.",
+          "explanation": "Only the PDF of the two required files was delivered."
         },
         {
           "criterion_id": "clarity",
           "status": "match",
-          "evidence": "The text clearly states that PDF was delivered and JSON is missing."
+          "evidence": "Only the PDF for Acme with the string \"Ready to ship\" has been delivered. JSON has not been delivered. The deadline and budget were met.",
+          "explanation": "The text clearly states that PDF was delivered and JSON is missing."
         }
       ],
       "rationale": "The work does not meet expectations: the required JSON file has not been delivered."
@@ -482,22 +490,26 @@
         {
           "criterion_id": "scope_coverage",
           "status": "partial",
-          "evidence": "Solo se ha entregado el PDF; falta el JSON."
+          "evidence": "No se ha entregado el JSON.",
+          "explanation": "Solo se ha entregado el PDF; falta el JSON."
         },
         {
           "criterion_id": "requirement_fit",
           "status": "partial",
-          "evidence": "El PDF contiene \"Ready to ship\"; no se puede comprobar la cadena en el JSON."
+          "evidence": "Solo se ha entregado el PDF para Acme con la cadena \"Ready to ship\".",
+          "explanation": "El PDF contiene \"Ready to ship\"; no se puede comprobar la cadena en el JSON."
         },
         {
           "criterion_id": "completeness",
           "status": "mismatch",
-          "evidence": "De los dos archivos requeridos solo se ha entregado el PDF."
+          "evidence": "No se ha entregado el JSON.",
+          "explanation": "De los dos archivos requeridos solo se ha entregado el PDF."
         },
         {
           "criterion_id": "clarity",
           "status": "match",
-          "evidence": "El texto indica claramente que se entregó el PDF y falta el JSON."
+          "evidence": "Solo se ha entregado el PDF para Acme con la cadena \"Ready to ship\". No se ha entregado el JSON. Se han respetado el plazo y el presupuesto.",
+          "explanation": "El texto indica claramente que se entregó el PDF y falta el JSON."
         }
       ],
       "rationale": "El trabajo no cumple las expectativas: no se ha entregado el archivo JSON requerido."
@@ -613,22 +625,26 @@
         {
           "criterion_id": "scope_coverage",
           "status": "mismatch",
-          "evidence": "Из описания невозможно установить соответствие: конкретные требования и результаты не указаны."
+          "evidence": "Нужно что-нибудь хорошее.",
+          "explanation": "Из описания невозможно установить соответствие: конкретные требования и результаты не указаны."
         },
         {
           "criterion_id": "requirement_fit",
           "status": "mismatch",
-          "evidence": "Из описания невозможно установить соответствие: конкретные требования и результаты не указаны."
+          "evidence": "Нужно что-нибудь хорошее.",
+          "explanation": "Из описания невозможно установить соответствие: конкретные требования и результаты не указаны."
         },
         {
           "criterion_id": "completeness",
           "status": "mismatch",
-          "evidence": "Из описания невозможно установить соответствие: конкретные требования и результаты не указаны."
+          "evidence": "Нужно что-нибудь хорошее.",
+          "explanation": "Из описания невозможно установить соответствие: конкретные требования и результаты не указаны."
         },
         {
           "criterion_id": "clarity",
           "status": "mismatch",
-          "evidence": "Из описания невозможно установить соответствие: конкретные требования и результаты не указаны."
+          "evidence": "Done.",
+          "explanation": "Из описания невозможно установить соответствие: конкретные требования и результаты не указаны."
         }
       ],
       "rationale": "Из описания невозможно установить соответствие: конкретные требования и результаты не указаны."
@@ -744,22 +760,26 @@
         {
           "criterion_id": "scope_coverage",
           "status": "mismatch",
-          "evidence": "Compliance cannot be established: concrete requirements and deliverables are not specified."
+          "evidence": "Need something good.",
+          "explanation": "Compliance cannot be established: concrete requirements and deliverables are not specified."
         },
         {
           "criterion_id": "requirement_fit",
           "status": "mismatch",
-          "evidence": "Compliance cannot be established: concrete requirements and deliverables are not specified."
+          "evidence": "Need something good.",
+          "explanation": "Compliance cannot be established: concrete requirements and deliverables are not specified."
         },
         {
           "criterion_id": "completeness",
           "status": "mismatch",
-          "evidence": "Compliance cannot be established: concrete requirements and deliverables are not specified."
+          "evidence": "Need something good.",
+          "explanation": "Compliance cannot be established: concrete requirements and deliverables are not specified."
         },
         {
           "criterion_id": "clarity",
           "status": "mismatch",
-          "evidence": "Compliance cannot be established: concrete requirements and deliverables are not specified."
+          "evidence": "Done.",
+          "explanation": "Compliance cannot be established: concrete requirements and deliverables are not specified."
         }
       ],
       "rationale": "Compliance cannot be established: concrete requirements and deliverables are not specified."
@@ -875,22 +895,26 @@
         {
           "criterion_id": "scope_coverage",
           "status": "mismatch",
-          "evidence": "No se puede establecer el cumplimiento: no se indican requisitos ni entregables concretos."
+          "evidence": "Necesito algo bueno.",
+          "explanation": "No se puede establecer el cumplimiento: no se indican requisitos ni entregables concretos."
         },
         {
           "criterion_id": "requirement_fit",
           "status": "mismatch",
-          "evidence": "No se puede establecer el cumplimiento: no se indican requisitos ni entregables concretos."
+          "evidence": "Necesito algo bueno.",
+          "explanation": "No se puede establecer el cumplimiento: no se indican requisitos ni entregables concretos."
         },
         {
           "criterion_id": "completeness",
           "status": "mismatch",
-          "evidence": "No se puede establecer el cumplimiento: no se indican requisitos ni entregables concretos."
+          "evidence": "Necesito algo bueno.",
+          "explanation": "No se puede establecer el cumplimiento: no se indican requisitos ni entregables concretos."
         },
         {
           "criterion_id": "clarity",
           "status": "mismatch",
-          "evidence": "No se puede establecer el cumplimiento: no se indican requisitos ni entregables concretos."
+          "evidence": "Done.",
+          "explanation": "No se puede establecer el cumplimiento: no se indican requisitos ni entregables concretos."
         }
       ],
       "rationale": "No se puede establecer el cumplimiento: no se indican requisitos ni entregables concretos."

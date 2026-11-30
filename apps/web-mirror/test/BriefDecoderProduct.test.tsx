@@ -96,6 +96,7 @@ function composedOutput(suffix: "" | ".weak_input" | ".no_issues" | ".missing_ta
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   cleanup();
   window.localStorage.clear();
   window.sessionStorage.clear();
@@ -486,6 +487,11 @@ describe("Brief Decoder page", () => {
   });
 
   it.each(reportedInputs)("shows accessible feedback instead of an analysis for %s", async (briefText) => {
+    // An animation frame may occur before React commits the error and enables the field.
+    const frame = vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation((callback) => {
+      callback(0);
+      return 0;
+    });
     const output = composedOutput(".missing_task");
     output.brief_text = briefText;
     if (briefText === reportedInputs[1]) {
@@ -520,6 +526,7 @@ describe("Brief Decoder page", () => {
     expect(field.getAttribute("aria-invalid")).toBe("true");
     expect(field.getAttribute("aria-describedby")?.split(" ")).toContain(hint.id);
     await waitFor(() => expect(document.activeElement).toBe(field));
+    frame.mockRestore();
     expect(screen.queryByRole("heading", { name: "Brief", level: 3 })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Summary document" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();

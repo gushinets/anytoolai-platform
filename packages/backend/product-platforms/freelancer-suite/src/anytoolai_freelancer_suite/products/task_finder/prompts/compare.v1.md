@@ -23,3 +23,8 @@ Rules:
 - `confidence` is a number between 0 and 1: lower it when either text is short or vague.
 - `rationale` is at most 500 characters and explains the verdict in plain sentences.
 - Do not include chain-of-thought -- return only the JSON fields defined by the output schema.
+
+If `require_verbatim_evidence` is true, put one exact contiguous excerpt containing authored text (not
+solely whitespace or invisible characters) from either input in `evidence` and the authored
+explanation in `explanation`. Otherwise omit `explanation` and keep the explanatory evidence
+format described above.

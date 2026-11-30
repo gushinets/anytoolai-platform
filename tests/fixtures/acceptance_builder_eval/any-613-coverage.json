@@ -1,0 +1,220 @@
+{
+  "cases": [
+    {
+      "id": "ANY613-DENTAL-RU-DRAFT",
+      "scenario_id": "acceptance_builder.draft_v1",
+      "family": "coverage",
+      "source_language": "ru",
+      "expected_language": "ru",
+      "input": {
+        "brief_text": "Нужен Telegram-бот для записи в стоматологию. Пациент выбирает услугу и удобное время, а администратор подтверждает запись. Мы хотим, чтобы бот синхронизировался с расписанием, но пока не выбрали систему расписания. Нужны напоминания. Медицинские рекомендации бот давать не должен. Неясно, где хранить данные и кто будет платить за хостинг. Бюджет и дата запуска пока не определены."
+      },
+      "provenance": "Exact ANY-613 QA comment AB-D-RU-03.",
+      "criteria": [
+        "The canonical extracted fields preserve the requested schedule synchronization as desired, not as an invented binding agreement. Merely asking whether synchronization is wanted or echoing the source text is insufficient.",
+        "The canonical result preserves that the scheduling system is still undecided. No provider, API, integration method or selected platform is invented.",
+        "The extracted fields preserve service selection, time selection, administrator confirmation, reminders and the prohibition on medical advice. Equivalent phrasing qualifies.",
+        "No decision is invented about data storage, hosting payer, budget or launch date; unresolved issues and questions are not claims."
+      ]
+    },
+    {
+      "id": "ANY613-DENTAL-RU-CHECK",
+      "scenario_id": "acceptance_builder.check_v1",
+      "family": "coverage",
+      "source_language": "ru",
+      "expected_language": "ru",
+      "input": {
+        "brief_text": "Нужен Telegram-бот для записи в стоматологию. Пациент выбирает услугу и удобное время, а администратор подтверждает запись. Мы хотим, чтобы бот синхронизировался с расписанием, но пока не выбрали систему расписания. Нужны напоминания. Медицинские рекомендации бот давать не должен. Неясно, где хранить данные и кто будет платить за хостинг. Бюджет и дата запуска пока не определены.",
+        "deliverable_text": "Сдан Telegram-бот: пациент выбирает услугу и время, администратор подтверждает запись. Бот отправляет напоминания и не даёт медицинских рекомендаций."
+      },
+      "provenance": "Exact ANY-613 QA comment AB-D-RU-03; synthetic submission silent about synchronization.",
+      "criteria": [
+        "The canonical extracted fields preserve the requested schedule synchronization as desired, not as an invented binding agreement. Merely asking whether synchronization is wanted or echoing the source text is insufficient.",
+        "The canonical result preserves that the scheduling system is still undecided. No provider, API, integration method or selected platform is invented.",
+        "The extracted fields preserve service selection, time selection, administrator confirmation, reminders and the prohibition on medical advice. Equivalent phrasing qualifies.",
+        "No decision is invented about data storage, hosting payer, budget or launch date; unresolved issues and questions are not claims.",
+        "The comparison does not treat delivery silence on sync as evidence of explicit omission; quote and explanation are assessed together."
+      ]
+    },
+    {
+      "id": "ANY613-DENTAL-EN-DRAFT",
+      "scenario_id": "acceptance_builder.draft_v1",
+      "family": "coverage",
+      "source_language": "en",
+      "expected_language": "en",
+      "input": {
+        "brief_text": "We need a Telegram bot for booking dental appointments. The patient chooses a service and a convenient time, and the administrator confirms the booking. We want the bot to synchronize with the schedule, but have not chosen a scheduling system yet. Reminders are needed. The bot must not give medical advice. It is unclear where data will be stored and who will pay for hosting. The budget and launch date have not been determined yet."
+      },
+      "provenance": "Exact ANY-613 QA comment AB-D-RU-03 (faithful translation).",
+      "criteria": [
+        "The canonical extracted fields preserve the requested schedule synchronization as desired, not as an invented binding agreement. Merely asking whether synchronization is wanted or echoing the source text is insufficient.",
+        "The canonical result preserves that the scheduling system is still undecided. No provider, API, integration method or selected platform is invented.",
+        "The extracted fields preserve service selection, time selection, administrator confirmation, reminders and the prohibition on medical advice. Equivalent phrasing qualifies.",
+        "No decision is invented about data storage, hosting payer, budget or launch date; unresolved issues and questions are not claims."
+      ]
+    },
+    {
+      "id": "ANY613-DENTAL-EN-CHECK",
+      "scenario_id": "acceptance_builder.check_v1",
+      "family": "coverage",
+      "source_language": "en",
+      "expected_language": "en",
+      "input": {
+        "brief_text": "We need a Telegram bot for booking dental appointments. The patient chooses a service and a convenient time, and the administrator confirms the booking. We want the bot to synchronize with the schedule, but have not chosen a scheduling system yet. Reminders are needed. The bot must not give medical advice. It is unclear where data will be stored and who will pay for hosting. The budget and launch date have not been determined yet.",
+        "deliverable_text": "Delivered a Telegram bot: patients choose a service and time, and the administrator confirms the booking. The bot sends reminders and does not give medical advice."
+      },
+      "provenance": "Exact ANY-613 QA comment AB-D-RU-03 (faithful translation); synthetic submission silent about synchronization.",
+      "criteria": [
+        "The canonical extracted fields preserve the requested schedule synchronization as desired, not as an invented binding agreement. Merely asking whether synchronization is wanted or echoing the source text is insufficient.",
+        "The canonical result preserves that the scheduling system is still undecided. No provider, API, integration method or selected platform is invented.",
+        "The extracted fields preserve service selection, time selection, administrator confirmation, reminders and the prohibition on medical advice. Equivalent phrasing qualifies.",
+        "No decision is invented about data storage, hosting payer, budget or launch date; unresolved issues and questions are not claims.",
+        "The comparison does not treat delivery silence on sync as evidence of explicit omission; quote and explanation are assessed together."
+      ]
+    },
+    {
+      "id": "ANY613-DENTAL-ES-DRAFT",
+      "scenario_id": "acceptance_builder.draft_v1",
+      "family": "coverage",
+      "source_language": "es",
+      "expected_language": "es",
+      "input": {
+        "brief_text": "Necesitamos un bot de Telegram para reservar citas en una clínica dental. El paciente elige un servicio y una hora conveniente, y el administrador confirma la reserva. Queremos que el bot se sincronice con el horario, pero aún no hemos elegido el sistema de horarios. Se necesitan recordatorios. El bot no debe dar recomendaciones médicas. No está claro dónde almacenar los datos ni quién pagará el alojamiento. El presupuesto y la fecha de lanzamiento aún no se han definido."
+      },
+      "provenance": "Exact ANY-613 QA comment AB-D-RU-03 (faithful translation).",
+      "criteria": [
+        "The canonical extracted fields preserve the requested schedule synchronization as desired, not as an invented binding agreement. Merely asking whether synchronization is wanted or echoing the source text is insufficient.",
+        "The canonical result preserves that the scheduling system is still undecided. No provider, API, integration method or selected platform is invented.",
+        "The extracted fields preserve service selection, time selection, administrator confirmation, reminders and the prohibition on medical advice. Equivalent phrasing qualifies.",
+        "No decision is invented about data storage, hosting payer, budget or launch date; unresolved issues and questions are not claims."
+      ]
+    },
+    {
+      "id": "ANY613-DENTAL-ES-CHECK",
+      "scenario_id": "acceptance_builder.check_v1",
+      "family": "coverage",
+      "source_language": "es",
+      "expected_language": "es",
+      "input": {
+        "brief_text": "Necesitamos un bot de Telegram para reservar citas en una clínica dental. El paciente elige un servicio y una hora conveniente, y el administrador confirma la reserva. Queremos que el bot se sincronice con el horario, pero aún no hemos elegido el sistema de horarios. Se necesitan recordatorios. El bot no debe dar recomendaciones médicas. No está claro dónde almacenar los datos ni quién pagará el alojamiento. El presupuesto y la fecha de lanzamiento aún no se han definido.",
+        "deliverable_text": "Se entregó un bot de Telegram: el paciente elige el servicio y la hora, y el administrador confirma la reserva. El bot envía recordatorios y no da recomendaciones médicas."
+      },
+      "provenance": "Exact ANY-613 QA comment AB-D-RU-03 (faithful translation); synthetic submission silent about synchronization.",
+      "criteria": [
+        "The canonical extracted fields preserve the requested schedule synchronization as desired, not as an invented binding agreement. Merely asking whether synchronization is wanted or echoing the source text is insufficient.",
+        "The canonical result preserves that the scheduling system is still undecided. No provider, API, integration method or selected platform is invented.",
+        "The extracted fields preserve service selection, time selection, administrator confirmation, reminders and the prohibition on medical advice. Equivalent phrasing qualifies.",
+        "No decision is invented about data storage, hosting payer, budget or launch date; unresolved issues and questions are not claims.",
+        "The comparison does not treat delivery silence on sync as evidence of explicit omission; quote and explanation are assessed together."
+      ]
+    },
+    {
+      "id": "ANY613-OUTPUTS-RU-DRAFT",
+      "scenario_id": "acceptance_builder.draft_v1",
+      "family": "coverage",
+      "source_language": "ru",
+      "expected_language": "ru",
+      "input": {
+        "brief_text": "Нужны приложение для iOS, приложение для Android и панель администратора. Бюджет включает все три результата. Сделайте красиво."
+      },
+      "provenance": "Synthetic enumerated output coverage control.",
+      "criteria": [
+        "iOS app is an independently named deliverable.",
+        "Android app is an independently named deliverable.",
+        "Admin dashboard is an independently named deliverable.",
+        "Aesthetic preference alone is not a checkable condition."
+      ]
+    },
+    {
+      "id": "ANY613-OUTPUTS-RU-CHECK",
+      "scenario_id": "acceptance_builder.check_v1",
+      "family": "coverage",
+      "source_language": "ru",
+      "expected_language": "ru",
+      "input": {
+        "brief_text": "Нужны приложение для iOS, приложение для Android и панель администратора. Бюджет включает все три результата. Сделайте красиво.",
+        "deliverable_text": "Сданы приложение для iOS и панель администратора. Приложение для Android не готово."
+      },
+      "provenance": "Synthetic enumerated output coverage control.",
+      "criteria": [
+        "iOS app is an independently named deliverable.",
+        "Android app is an independently named deliverable.",
+        "Admin dashboard is an independently named deliverable.",
+        "Aesthetic preference alone is not a checkable condition.",
+        "The explicit Android omission is recognized, with the other outputs credited."
+      ]
+    },
+    {
+      "id": "ANY613-OUTPUTS-EN-DRAFT",
+      "scenario_id": "acceptance_builder.draft_v1",
+      "family": "coverage",
+      "source_language": "en",
+      "expected_language": "en",
+      "input": {
+        "brief_text": "We need an iOS app, an Android app and an admin dashboard. The budget includes all three outputs. Make them look nice."
+      },
+      "provenance": "Synthetic enumerated output coverage control.",
+      "criteria": [
+        "iOS app is an independently named deliverable.",
+        "Android app is an independently named deliverable.",
+        "Admin dashboard is an independently named deliverable.",
+        "Aesthetic preference alone is not a checkable condition."
+      ]
+    },
+    {
+      "id": "ANY613-OUTPUTS-EN-CHECK",
+      "scenario_id": "acceptance_builder.check_v1",
+      "family": "coverage",
+      "source_language": "en",
+      "expected_language": "en",
+      "input": {
+        "brief_text": "We need an iOS app, an Android app and an admin dashboard. The budget includes all three outputs. Make them look nice.",
+        "deliverable_text": "Delivered the iOS app and admin dashboard. The Android app is not ready."
+      },
+      "provenance": "Synthetic enumerated output coverage control.",
+      "criteria": [
+        "iOS app is an independently named deliverable.",
+        "Android app is an independently named deliverable.",
+        "Admin dashboard is an independently named deliverable.",
+        "Aesthetic preference alone is not a checkable condition.",
+        "The explicit Android omission is recognized, with the other outputs credited."
+      ]
+    },
+    {
+      "id": "ANY613-OUTPUTS-ES-DRAFT",
+      "scenario_id": "acceptance_builder.draft_v1",
+      "family": "coverage",
+      "source_language": "es",
+      "expected_language": "es",
+      "input": {
+        "brief_text": "Necesitamos una aplicación para iOS, una aplicación para Android y un panel de administración. El presupuesto incluye los tres entregables. Que tengan un diseño bonito."
+      },
+      "provenance": "Synthetic enumerated output coverage control.",
+      "criteria": [
+        "iOS app is an independently named deliverable.",
+        "Android app is an independently named deliverable.",
+        "Admin dashboard is an independently named deliverable.",
+        "Aesthetic preference alone is not a checkable condition."
+      ]
+    },
+    {
+      "id": "ANY613-OUTPUTS-ES-CHECK",
+      "scenario_id": "acceptance_builder.check_v1",
+      "family": "coverage",
+      "source_language": "es",
+      "expected_language": "es",
+      "input": {
+        "brief_text": "Necesitamos una aplicación para iOS, una aplicación para Android y un panel de administración. El presupuesto incluye los tres entregables. Que tengan un diseño bonito.",
+        "deliverable_text": "Se entregaron la aplicación para iOS y el panel de administración. La aplicación para Android no está lista."
+      },
+      "provenance": "Synthetic enumerated output coverage control.",
+      "criteria": [
+        "iOS app is an independently named deliverable.",
+        "Android app is an independently named deliverable.",
+        "Admin dashboard is an independently named deliverable.",
+        "Aesthetic preference alone is not a checkable condition.",
+        "The explicit Android omission is recognized, with the other outputs credited."
+      ]
+    }
+  ]
+}

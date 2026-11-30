@@ -179,6 +179,9 @@ def test_acceptance_builder_loads_through_the_real_default_bundle_set() -> None:
         (CHECK, {"brief_text": BRIEF_TEXT}),
         (CHECK, {"deliverable_text": DELIVERABLE_TEXT}),
         (CHECK, {"brief_text": BRIEF_TEXT, "deliverable_text": ""}),
+        (CHECK, {"brief_text": "\u200b", "deliverable_text": "\ufeff"}),
+        (CHECK, {"brief_text": "\ufeff", "deliverable_text": DELIVERABLE_TEXT}),
+        (CHECK, {"brief_text": BRIEF_TEXT, "deliverable_text": "\u200b"}),
         (CHECK, {"brief_text": BRIEF_TEXT, "deliverable_text": " padded "}),
         (CHECK, {"brief_text": BRIEF_TEXT, "deliverable_text": "y" * 8001}),
         (CHECK, {"brief_text": BRIEF_TEXT, "deliverable_text": DELIVERABLE_TEXT, "tone": "warm"}),
@@ -200,6 +203,7 @@ def test_input_schemas_accept_legitimate_edge_cases() -> None:
 
     jsonschema.validate({"brief_text": "x" * 8000, "deliverable_text": "y" * 8000}, schema)
     jsonschema.validate({"brief_text": "Line one.\nLine two.", "deliverable_text": "a\nb"}, schema)
+    jsonschema.validate({"brief_text": "PDF\u200b", "deliverable_text": "\ufeffJSON"}, schema)
 
 
 def _mutated(valid: dict[str, Any], mutate: Any) -> dict[str, Any]:
@@ -585,6 +589,11 @@ def test_check_happy_path_composes_the_structured_result(
 
     extract_input, compare_input = (adapter.input_payload(i) for i in range(2))
     assert extract_input["source_text"] == BRIEF_TEXT
+    assert compare_input["require_verbatim_evidence"] is True
+    assert all(
+        d["evidence"] in BRIEF_TEXT or d["evidence"] in DELIVERABLE_TEXT
+        for d in output["comparison"]["deltas"]
+    )
     assert compare_input["subject_text"] == DELIVERABLE_TEXT  # the work under review
     assert compare_input["reference_text"] == BRIEF_TEXT  # the expectations
     assert compare_input["categories"] == [
@@ -739,6 +748,75 @@ def test_draft_retries_invalid_atom_before_publishing(
         assert job.result_artifact_id is None
 
 
+@pytest.mark.parametrize("recover", [True, False])
+def test_check_retries_ungrounded_evidence(app, request_platform_api, session_factory, recover):
+    class InvalidQuoteAdapter(RecordingProviderAdapter):
+        async def complete(self, request):
+            response = await super().complete(request)
+            if request.action_config_id == COMPARE and (
+                request.semantic_attempt_index == 1 or not recover
+            ):
+                output = json.loads(response.output_text)
+                output["deltas"][0]["evidence"] = "Invented certificate quote."
+                return replace(response, output_text=json.dumps(output))
+            return response
+
+    registry = app.state.runtime.config_registry
+    fake = registry.provider_policies["default_fake_provider_v1"]
+    retry = registry.provider_policies["sol_text_generation_v1"].retry_policy
+    policies = {
+        **registry.provider_policies,
+        fake.provider_policy_ref: replace(fake, retry_policy=retry),
+    }
+    adapter = InvalidQuoteAdapter(FIXTURE_ROOT)
+    worker = build_worker(
+        session_factory=session_factory,
+        config_root=CONFIG_ROOT,
+        config_registry=replace(registry, provider_policies=policies),
+        provider_adapters={"fake": adapter},
+    )
+    started = _start(
+        app,
+        request_platform_api,
+        CHECK,
+        {"brief_text": BRIEF_TEXT, "deliverable_text": DELIVERABLE_TEXT},
+    ).json()
+    try:
+        job = asyncio.run(worker.process_job(started["job_id"]))
+    finally:
+        worker.dispose()
+    assert [c.semantic_attempt_index for c in adapter.calls if c.action_config_id == COMPARE] == [
+        1,
+        2,
+    ]
+    assert _provider_call_count(session_factory, job_id=job.id) == 3
+    if recover:
+        assert job.status is JobStatus.succeeded
+        response = asyncio.run(
+            request_platform_api(
+                app,
+                "GET",
+                f"/v1/results/{job.result_artifact_id}",
+                request_id="req_recovered_check",
+            )
+        )
+        assert response.status_code == HTTPStatus.OK
+        assert response.json()["output"] == _expected_output(CHECK)
+    else:
+        assert job.status is JobStatus.failed
+        assert job.result_artifact_id is None
+        session_body = asyncio.run(
+            request_platform_api(
+                app,
+                "GET",
+                f"/v1/scenario-sessions/{started['scenario_session_id']}",
+                request_id="req_failed_check",
+            )
+        ).json()
+        assert session_body["status"] == "failed"
+        assert session_body["result_artifact_id"] is None
+
+
 @pytest.mark.parametrize(
     ("scenario_id", "input_payload"),
     [
@@ -747,8 +825,12 @@ def test_draft_retries_invalid_atom_before_publishing(
         (DRAFT, {"brief_text": BRIEF_TEXT, "deliverable_text": DELIVERABLE_TEXT}),
         (CHECK, {"brief_text": BRIEF_TEXT}),
         (CHECK, {"brief_text": BRIEF_TEXT, "deliverable_text": ""}),
+        (CHECK, {"brief_text": "\u200b", "deliverable_text": "\ufeff"}),
+        (CHECK, {"brief_text": "\ufeff", "deliverable_text": DELIVERABLE_TEXT}),
+        (CHECK, {"brief_text": BRIEF_TEXT, "deliverable_text": "\u200b"}),
     ],
-    ids=["draft_empty", "draft_untrimmed", "draft_extra_field", "check_missing", "check_empty"],
+    ids=["draft_empty", "draft_untrimmed", "draft_extra_field", "check_missing", "check_empty",
+         "check_both_invisible", "check_brief_invisible", "check_delivery_invisible"],
 )
 def test_invalid_input_is_rejected_at_start_before_any_job_or_provider_call(
     app: Any,
@@ -821,6 +903,8 @@ def test_output_rejects_independent_contradictory_recap(language, scenario):
 def test_python_and_published_authored_text_match_for_every_code_point():
     schema = _schema(OUTPUT_SCHEMA_REFS[DRAFT])
     pattern = re.compile(schema["$defs"]["authoredText"]["pattern"])
+    for ref in (INPUT_SCHEMA_REFS[CHECK], OUTPUT_SCHEMA_REFS[CHECK]):
+        assert _schema(ref)["$defs"]["authoredText"] == schema["$defs"]["authoredText"]
     for code in range(0x110000):
         character = chr(code)
         assert has_authored_text(character) == bool(pattern.search(character)), hex(code)
@@ -878,3 +962,26 @@ def test_workflow_refuses_to_publish_blank_text_from_final_mapping(
     assert job.status is JobStatus.failed
     assert job.error_code == "workflow_output_validation_failed"
     assert job.result_artifact_id is None
+
+
+def test_check_publication_requires_explanation_but_legacy_read_is_supported():
+    schema = _schema(OUTPUT_SCHEMA_REFS[CHECK])
+    published = _expected_output(CHECK)
+    validator = jsonschema.Draft202012Validator(publication_schema(schema))
+    validator.validate(published)
+    legacy = copy.deepcopy(published)
+    for delta in legacy["comparison"]["deltas"]:
+        delta["evidence"] = delta.pop("explanation")
+    jsonschema.validate(legacy, schema)
+    assert not validator.is_valid(legacy)
+    fixture = REPO_ROOT / "tests/fixtures/acceptance_builder_eval/authored_text.json"
+    vectors = json.loads(fixture.read_text(encoding="utf-8"))
+    for kind, samples in vectors.items():
+        for sample in samples:
+            for field in ("evidence", "explanation"):
+                modified = copy.deepcopy(published)
+                modified["comparison"]["deltas"][0][field] = sample
+                assert validator.is_valid(modified) == (kind == "text"), (field, ascii(sample))
+    for invisible in ("\u200b", "\ufeff"):
+        legacy["comparison"]["deltas"][0]["evidence"] = invisible
+        jsonschema.validate(legacy, schema)

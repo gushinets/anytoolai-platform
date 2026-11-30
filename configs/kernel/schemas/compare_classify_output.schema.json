@@ -27,6 +27,11 @@
           "evidence": {
             "type": "string",
             "minLength": 1
+          },
+          "explanation": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
           }
         },
         "required": ["criterion_id", "status", "evidence"],

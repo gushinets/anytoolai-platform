@@ -591,6 +591,30 @@ class TestCompareAndClassifyInputValidator:
                 }
             )
 
+    @pytest.mark.parametrize("strict", [False, True])
+    @pytest.mark.parametrize(
+        ("subject", "reference", "has_source"),
+        [
+            ("\u200b", "\ufeff", False),
+            ("\u200b", "PDF\ufeff", True),
+            ("PDF\u200b", "\ufeff", True),
+        ],
+    )
+    def test_requires_possible_authored_quote_only_in_strict_mode(
+        self, strict, subject, reference, has_source
+    ) -> None:
+        payload = {
+            "subject_text": subject,
+            "reference_text": reference,
+            "require_verbatim_evidence": strict,
+            "criteria": [{"id": "tone", "description": "d"}],
+        }
+        if strict and not has_source:
+            with pytest.raises(ActionInputValidationError, match="authored source text"):
+                self.validator.validate(input_payload=payload)
+        else:
+            self.validator.validate(input_payload=payload)
+
     def test_ignores_non_list_criteria_payload(self) -> None:
         self.validator.validate(input_payload={"criteria": "not-a-list"})
 
@@ -622,6 +646,75 @@ class TestCompareAndClassifyCrossValidator:
                 "rationale": "r",
             },
         )
+
+    @pytest.mark.parametrize("status", ["match", "partial", "mismatch"])
+    @pytest.mark.parametrize(
+        ("quote", "explanation", "valid"),
+        [
+            ('PDF "listo"\nготово', "Confirmed.", True),
+            ("привет", "No requirement.", True),
+            ("  PDF", "Confirmed.", True),
+            ("PDF listo", "Changed quote.", False),
+            ("PDF \nготово", "Joined fragments.", False),
+            ("готовопривет", "Crosses sources.", False),
+            ("  ", "Blank.", False),
+            ("pdf", "Wrong case.", False),
+            ("привет", None, False),
+            ("привет", "\u200b", False),
+        ],
+    )
+    def test_verbatim_evidence(self, status, quote, explanation, valid) -> None:
+        payload = {
+            **self.input_payload,
+            "subject_text": '  PDF "listo"\nготово',
+            "reference_text": "привет",
+            "require_verbatim_evidence": True,
+        }
+        deltas = self._deltas(("tone", status), ("coverage", status))
+        for delta in deltas:
+            delta["evidence"] = quote
+            if explanation is not None:
+                delta["explanation"] = explanation
+        output = {"verdict": "meets_bar", "deltas": deltas}
+        if valid:
+            self.validator.validate(input_payload=payload, output=output)
+        else:
+            with pytest.raises(StructuredOutputValidationError):
+                self.validator.validate(input_payload=payload, output=output)
+
+    def test_verbatim_evidence_requires_authored_text(self) -> None:
+        fixture = (
+            Path(__file__).resolve().parents[4]
+            / "tests/fixtures/acceptance_builder_eval/authored_text.json"
+        )
+        vectors = json.loads(fixture.read_text(encoding="utf-8"))
+        for kind, samples in vectors.items():
+            for sample in samples:
+                payload = {
+                    **self.input_payload,
+                    "subject_text": f"Start{sample}End",
+                    "reference_text": "Reference",
+                    "require_verbatim_evidence": True,
+                }
+                deltas = self._deltas(("tone", "match"), ("coverage", "partial"))
+                for delta in deltas:
+                    delta.update(evidence=sample, explanation="Confirmed.")
+                output = {"verdict": "meets_bar", "deltas": deltas}
+                if kind == "text":
+                    self.validator.validate(input_payload=payload, output=output)
+                else:
+                    with pytest.raises(StructuredOutputValidationError):
+                        self.validator.validate(input_payload=payload, output=output)
+
+    @pytest.mark.parametrize("flag", [{}, {"require_verbatim_evidence": False}])
+    def test_legacy_evidence_disallows_explanation(self, flag) -> None:
+        payload = {**self.input_payload, **flag}
+        deltas = self._deltas(("tone", "match"), ("coverage", "partial"))
+        output = {"verdict": "meets_bar", "deltas": deltas}
+        self.validator.validate(input_payload=payload, output=output)
+        deltas[0]["explanation"] = "Unexpected explanation."
+        with pytest.raises(StructuredOutputValidationError):
+            self.validator.validate(input_payload=payload, output=output)
 
     def test_rejects_verdict_outside_categories(self) -> None:
         with pytest.raises(StructuredOutputValidationError):

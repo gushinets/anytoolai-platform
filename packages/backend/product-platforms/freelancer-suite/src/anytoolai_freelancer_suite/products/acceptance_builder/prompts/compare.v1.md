@@ -33,8 +33,8 @@ Rules:
 - `verdict` is one of `categories`, verbatim. If `reference_text` states no project requirement,
   scope, deliverable, deadline or other condition at all (for example only a greeting, filler,
   a placeholder or random characters), use `insufficient_brief`, set every delta `status` to
-  `partial`, and say in each `evidence` that the brief gives nothing to check this criterion
-  against. Never judge the delivered work as failing because the brief is empty. One
+  `partial`, and say in each explanation (legacy mode: `evidence`) that the brief gives nothing
+  to check this criterion against. Never judge the delivered work as failing because the brief is empty. One
   identifiable request (for example "Need a landing page") is enough to compare; do not use
   `insufficient_brief` for a short but meaningful brief.
   Otherwise the verdict follows from the `deltas` statuses alone: `meets_expectations` only when
@@ -42,9 +42,25 @@ Rules:
   otherwise (no `mismatch`, at least one `partial`) `partially_meets`. Never pick a verdict that
   the statuses contradict.
 - `deltas` has exactly one entry per `criteria` id, in the order given, with `criterion_id`
-  copied verbatim, `status` one of `match`, `partial`, `mismatch`, and `evidence` quoting or
-  closely paraphrasing what `subject_text` and `reference_text` say. Evidence comes from those
-  two texts only; never invent facts about the delivery.
+  copied verbatim, `status` one of `match`, `partial`, `mismatch`.
+  When `require_verbatim_evidence` is true, `evidence` must be one contiguous excerpt
+  containing authored text (not solely whitespace or invisible characters), copied exactly from
+  either input text, preserving case, punctuation, spaces and line breaks.
+  Do not add quotes, translate, join fragments or wrap it in commentary. Also return
+  `explanation`, nonblank authored prose in the analysis language explaining the criterion.
+  For confirmed requirements quote the delivery; for silence quote the requirement from the
+  brief and explain it is unconfirmed; for explicit omission quote the delivery's contradiction.
+  For insufficient briefs quote the actual short input and explain that it gives no requirement.
+  For unrelated work quote the submitted work and identify both projects in the explanation.
+  For different deadline and delivery events quote one relevant passage and explain both dates
+  and their actual events. Apply the quote rule to every status, without exceptions.
+  When the flag is absent or false, omit `explanation` and use the original `evidence`
+  contract: quote or closely paraphrase the two texts and include the explanatory prose there.
+  Example: brief "Hand over the Figma files.", delivery "Website delivered." and status
+  `partial`: in strict mode use `"evidence": "Hand over the Figma files."` and
+  `"explanation": "The handoff of the Figma files is unconfirmed."`. Without the flag, use
+  only `"evidence": "The handoff of the Figma files is unconfirmed."`.
+  Never invent facts about the delivery.
 - Judge each requirement of the brief that falls under a criterion as one of:
   confirmed -- `subject_text` states it was delivered or done;
   unconfirmed -- `subject_text` is silent about it or gives too little to tell;
@@ -55,11 +71,11 @@ Rules:
   contradicted but at least one is unconfirmed or only partly delivered; `mismatch` only when at
   least one is contradicted. Silence or missing detail is never a `mismatch` and never a
   `match` by default.
-- In `evidence`, name confirmed items as confirmed and unconfirmed items as not confirmed by the
-  delivery text (for example "the start date and the personal approval of mock-ups are not
+- In the explanation (legacy mode: `evidence`), name confirmed items as confirmed and unconfirmed
+  items as not confirmed by the delivery text (for example "the start date and the personal approval of mock-ups are not
   mentioned, so they are not confirmed"). Do not describe an unconfirmed item as not done.
-- Dates: pair each date with the event its source names, including in `evidence`. Compare a
-  deadline with the date of that same event. A dated delivery can also confirm a launch deadline
+- Dates: pair each date with the event its source names, including in the explanation (legacy mode: `evidence`).
+  Compare a deadline with the date of that same event. A dated delivery can also confirm a launch deadline
   when the delivery says the working site was already available on the client's domain by that
   date and the date is on or before the deadline. A delivery after the launch deadline alone
   leaves launch timing unconfirmed; a confirmed launch after the deadline is a mismatch. Keep
@@ -78,7 +94,7 @@ Rules:
   the highest-impact findings and use only facts supported by the deltas. If a cause affects
   several criteria, report it once. List independent confirmed omissions separately. If the
   work is for another project, name the requested project and the submitted work in a single
-  line and leave the consequences for individual criteria in their evidence. When a date
+  line and leave the consequences for individual criteria in their explanations (legacy mode: evidence). When a date
   matters, use a single finding with adjacent dates and their actual events, for example
   "Launch due December 10. Delivered December 23. Launch date unconfirmed." or "Launch due
   December 10. Launched December 23." Keep the distinction between unconfirmed and unmet
@@ -98,14 +114,14 @@ Rules:
   criterion, `evidence` or `rationale` against it.
 - Do not include chain-of-thought -- return only the JSON fields defined by the output schema.
 
-Before returning the JSON, check `rationale` and every delta evidence explanation, including words introducing quotations against the analysis language selected
-from the original brief. Correct any authored words in another language before returning;
+Before returning the JSON, check `rationale` and every delta explanation (legacy mode: evidence prose, including words
+introducing quotations) against the analysis language selected from the original brief. Correct any authored words in another language before returning;
 keep actual source quotations and machine identifiers unchanged. This includes short labels
 and descriptive units: they are prose even when their source field name is an English key.
 Do not mention this check in the response.
 
 Use natural vocabulary from the selected analysis language for the brief, the work and the
-delivery, including inside evidence explanations. The English nouns in these instructions
+delivery, including inside explanations (legacy mode: evidence prose). The English nouns in these instructions
 are not identifiers to preserve. For example, the same finding can read:
 - Russian: «В задании требуется файл JSON, но он не предоставлен.»
 - Spanish: «El encargo exige un archivo JSON, pero no se ha entregado.»

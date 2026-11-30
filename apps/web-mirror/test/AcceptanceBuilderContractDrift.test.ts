@@ -68,6 +68,7 @@ describe("renderer_contract.yaml copy contract vs the web copy text", () => {
 
   it("specifies the Check reading order for findings, evidence, and all-match rationale", () => {
     expect(prose).toContain("show the verdict and distinct nonempty rationale lines in first-seen order before the scope note and collapsed recap");
+    expect(prose).toContain("When explanation is present, set raw evidence off with typographic quotation marks, followed by ordinary explanation prose.");
     expect(prose).toContain("Localized verdict label and status on one line (`Verdict: <status>.` in English), without a standalone title. Then distinct nonempty rationale lines as findings for partial or mismatch. Then all four localized per-delta labels/statuses with full evidence in schema order, followed by the ordinary rationale for all-match only.");
   });
 

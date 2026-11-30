@@ -146,6 +146,17 @@ describe("Acceptance Builder definitions", () => {
     });
   });
 
+  it("requires authored text in both Check fields without altering visible source text", () => {
+    const vectors = JSON.parse(readFileSync(resolve(FIXTURE_ROOT, "../../acceptance_builder_eval/authored_text.json"), "utf8")) as { blank: string[], text: string[] };
+    for (const value of vectors.blank) {
+      expect(checkDefinition.validate({ briefText: value, deliverableText: "PDF" }).briefText).toEqual({ code: "required" });
+      expect(checkDefinition.validate({ briefText: "PDF", deliverableText: value }).deliverableText).toEqual({ code: "required" });
+    }
+    const input = { briefText: "PDF\u200b", deliverableText: "\ufeffJSON" };
+    expect(checkDefinition.validate(input)).toEqual({});
+    expect(checkDefinition.toInput(input)).toEqual({ brief_text: input.briefText, deliverable_text: input.deliverableText });
+  });
+
   it("requires both texts in check mode", () => {
     expect(Object.keys(checkDefinition.validate({ briefText: "", deliverableText: "" })).sort()).toEqual([
       "briefText",
@@ -739,12 +750,12 @@ describe("Acceptance Builder page", () => {
 
   it("renders the negative verdict with the explicitly missing item", async () => {
     const output = checkOutput(".weak_input");
-    const deltas = output.comparison.deltas as { status: string; evidence: string }[];
-    deltas[0] = { ...deltas[0]!, status: "mismatch", evidence: "Required Figma sources were explicitly withheld." };
+    const deltas = output.comparison.deltas as { status: string; evidence: string; explanation?: string }[];
+    deltas[0] = { ...deltas[0]!, status: "mismatch", evidence: "Required Figma sources were explicitly withheld.", explanation: "This contradicts the required source file handoff." };
     await run("check", output);
     await screen.findByRole("button", { name: "Copy" });
     expect(resultText()).toContain("Verdict: does not meet expectations.");
-    expect(resultText()).toContain("Scope coverage: not met. Required Figma sources were explicitly withheld.");
+    expect(resultText()).toContain("Scope coverage: not met. “Required Figma sources were explicitly withheld.” This contradicts the required source file handoff.");
   });
 
   it("shows and counts an approval violation even if extraction finds no lists", async () => {

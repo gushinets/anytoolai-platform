@@ -2,7 +2,7 @@
 
 Model selection belongs to the stack's backend configuration. This collector never changes it.
 Each invocation creates a new directory; failures and previous series are never overwritten.
-The report requires a human decision for every authored field and semantic criterion.
+The report requires a human decision for every authored field, semantic criterion, and strict Check quote.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ import hashlib
 import json
 import re
 import time
+from enum import StrEnum
 from functools import cache
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -27,6 +28,7 @@ VERDICT_SUITE = "tests/fixtures/acceptance_verdict_eval/cases.json"
 SUITE_PATHS = {
     DEFAULT_SUITE: ROOT / DEFAULT_SUITE,
     VERDICT_SUITE: ROOT / VERDICT_SUITE,
+    "acceptance-coverage": ROOT / "tests/fixtures/acceptance_builder_eval/any-613-coverage.json",
     "task-presence": ROOT / "tests/fixtures/brief_decoder_eval/task_presence.json",
 }
 WORKER_PYTHON = "/app/apps/platform-worker/.venv/bin/python"
@@ -43,6 +45,62 @@ OUTPUT_SCHEMAS = {
 }
 SCENARIOS = tuple(OUTPUT_SCHEMAS)
 
+
+class EvidenceContract(StrEnum):
+    ANY761_ARCHIVE = "any761-archive"
+    EXPLANATORY_CHECK_V1 = "explanatory-check-v1"
+    VERBATIM_CHECK_V1 = "verbatim-check-v1"
+    VERBATIM_CHECK_V2 = "verbatim-check-v2"
+
+
+EVIDENCE_CONTRACT = EvidenceContract.VERBATIM_CHECK_V2
+# These suites measure a planned acceptance matrix, rather than a fail-fast diagnostic.
+COMPLETE_MATRIX_SUITES = frozenset({"acceptance-coverage", VERDICT_SUITE})
+# Pre-ANY-613 Check schema fingerprints: ANY-893 worker evidence and the versioned
+# collector releases (including CRLF checkouts).
+_LEGACY_CHECK_SCHEMA_HASHES = {
+    "ce14623df715d4d33b6030aad11afe202d0075180ec0c84728e7be5c233a6b30",
+    "9ec60dcc828cacd100cd3259821826e9c34934930d1ec2113073cfbf506b02ef",
+    "0d5b42354469f49328440262f1b44c161ed8aee80c90b29ec749c43d6803e2d5",
+    "d23b68014abb4dc4bf3abf6a43ad1602337a71857ce22a696cc66277ce0fb44e",
+    "87ed45a4e576fb0a25eb021a0b6a1b00e50be1c9a7d9e788427528f05c9c0e3c",
+}
+_CHECK_SCHEMA_PATH = (PRODUCTS / OUTPUT_SCHEMAS[CHECK]).relative_to(ROOT).as_posix()
+
+
+def _legacy_check_manifest(manifest: dict) -> bool:
+    hashes = manifest.get("snapshot", {}).get("source_sha256", {})
+    return (
+        manifest.get("evidence_contract") == "current"
+        and hashes.get(_CHECK_SCHEMA_PATH) in _LEGACY_CHECK_SCHEMA_HASHES
+        and "configs/kernel/schemas/compare_classify_output.schema.json" not in hashes
+    )
+
+
+def manifest_contract(
+    manifest: dict, *, historical_any761: bool = False
+) -> EvidenceContract:
+    if historical_any761:
+        cases = manifest.get("cases", [])
+        if "evidence_contract" in manifest or not cases or not all(
+            _is_any761_archive_case(case) for case in cases
+        ):
+            raise ValueError("--historical-any-761 requires an unversioned ANY-761 AB archive")
+        return EvidenceContract.ANY761_ARCHIVE
+    version = manifest.get("evidence_contract")
+    if version is None:
+        return EVIDENCE_CONTRACT
+    if version == "current":
+        return (
+            EvidenceContract.EXPLANATORY_CHECK_V1
+            if _legacy_check_manifest(manifest)
+            else EvidenceContract.VERBATIM_CHECK_V1
+        )
+    if version in (EvidenceContract.VERBATIM_CHECK_V1, EVIDENCE_CONTRACT):
+        return EvidenceContract(version)
+    raise ValueError("unknown evidence contract")
+
+
 # Read the running worker's files, not a potentially different host checkout. Never export keys.
 SNAPSHOT = """
 import hashlib, json
@@ -56,11 +114,12 @@ kernel = root / 'configs/kernel/schemas'
 files.extend(kernel / name for name in (
     'extract_input.schema.json', 'extract_output.schema.json', 'issue_detection_output.schema.json',
     'generate_questions_input.schema.json', 'generate_questions_output.schema.json',
+    'compare_classify_input.schema.json', 'compare_classify_output.schema.json',
 ))
 for name in ('brief_decoder', 'acceptance_builder'):
     files += sorted(p for p in (products / name).rglob('*') if p.is_file())
 hashes = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
-router = yaml.safe_load(files[0].read_text())
+router = yaml.safe_load(files[0].read_text(encoding="utf-8"))
 models = [{k: e['litellm_params'].get(k) for k in ('model', 'reasoning_effort')}
           | {'alias': e['model_name']} for e in router['model_list']]
 print(json.dumps({'source_sha256': hashes, 'configured_models': models}))
@@ -111,7 +170,7 @@ def write_json(path: Path, value: object) -> None:
 
 
 def authored_fields(output: dict) -> dict[str, str]:
-    """Enumerate prose, including mixed quotation/explanation fields, without guessing language."""
+    """Enumerate authored prose; legacy mixed evidence remains reviewable."""
     fields = {}
 
     def visit(value: object, path: str) -> None:
@@ -142,7 +201,8 @@ def authored_fields(output: dict) -> dict[str, str]:
     if "rationale" in comparison:
         visit(comparison["rationale"], "/comparison/rationale")
     for index, delta in enumerate(comparison.get("deltas", [])):
-        visit(delta["evidence"], f"/comparison/deltas/{index}/evidence")
+        name = "explanation" if "explanation" in delta else "evidence"
+        visit(delta[name], f"/comparison/deltas/{index}/{name}")
     document = output.get("document", {})
     if "summary" in document:
         visit(document["summary"], "/document/summary")
@@ -158,21 +218,36 @@ def _output_validator(scenario: str, *, historical: bool = False) -> Draft202012
     return Draft202012Validator(schema if historical else publication_schema(schema))
 
 
-def output_contract_error(record: dict, *, historical: bool = False) -> str | None:
+def output_contract_error(
+    record: dict, *, contract: EvidenceContract = EVIDENCE_CONTRACT
+) -> str | None:
     """Check the planned scenario before treating its output as reviewable evidence."""
     output = record.get("output")
     if output is None and not record.get("result_id"):
         return None
     scenario = record["case"]["scenario_id"]
+    historical = contract == EvidenceContract.ANY761_ARCHIVE
     if isinstance(output, dict):
         if historical and scenario.startswith("acceptance_builder.") and "document" in output:
             # The archived document shape predates the current stored-result schema.
             return None
         if scenario == DRAFT and not historical and not {"issues", "questions"} <= output.keys():
             return f"{scenario} output requires both issues and questions"
-    error = next(_output_validator(scenario, historical=historical).iter_errors(output), None)
+    legacy_check = contract == EvidenceContract.EXPLANATORY_CHECK_V1 and scenario == CHECK
+    error = next(
+        _output_validator(scenario, historical=historical or legacy_check).iter_errors(output), None
+    )
     if error is not None:
         return f"{scenario} output violates {error.validator} at {error.json_path}"
+    if legacy_check and any("explanation" in delta for delta in output["comparison"]["deltas"]):
+        return f"{scenario} legacy evidence does not allow explanation"
+    if scenario == CHECK and not historical and not legacy_check:
+        sources = record["case"]["input"]
+        for index, delta in enumerate(output["comparison"]["deltas"]):
+            if not any(
+                delta["evidence"] in sources[name] for name in ("brief_text", "deliverable_text")
+            ):
+                return f"{scenario} delta {index} evidence is not a verbatim source excerpt"
     if "issues" in output:
         issue_count = len(output["issues"])
         for index, question in enumerate(output["questions"]):
@@ -184,16 +259,37 @@ def output_contract_error(record: dict, *, historical: bool = False) -> str | No
     return None
 
 
-def review_template(record: dict, *, historical: bool = False) -> dict:
-    decision_field = DECISION_FIELDS.get(record["case"].get("family"))
+def review_decision_groups(
+    record: dict, *, contract: EvidenceContract = EVIDENCE_CONTRACT
+) -> dict[str, dict[str, bool | None]]:
+    """Build the mandatory review decisions for a particular evidence contract.
+
+    Each quote relevance decision asks whether that excerpt supports its own criterion,
+    status and explanation, independently of the language of the quoted source.
+    """
     output = record.get("output") or {}
-    fields = {} if output_contract_error(record, historical=historical) else authored_fields(output)
+    valid = not output_contract_error(record, contract=contract)
+    groups = {
+        "fields": dict.fromkeys(authored_fields(output) if valid else ()),
+        "criteria": dict.fromkeys(record["case"]["criteria"]),
+    }
+    if contract == EvidenceContract.VERBATIM_CHECK_V2 and record["case"]["scenario_id"] == CHECK:
+        groups["quote_relevance"] = dict.fromkeys(
+            f"/comparison/deltas/{index}/evidence"
+            for index, _ in enumerate(output.get("comparison", {}).get("deltas", []) if valid else ())
+        )
+    return groups
+
+
+def review_template(
+    record: dict, *, contract: EvidenceContract = EVIDENCE_CONTRACT
+) -> dict:
+    decision_field = DECISION_FIELDS.get(record["case"].get("family"))
     return {
         "evidence_sha256": digest(record),
         **({decision_field: None} if decision_field else {}),
         "reviewer": "",
-        "fields": dict.fromkeys(fields),
-        "criteria": {question: None for question in record["case"]["criteria"]},
+        **review_decision_groups(record, contract=contract),
         "notes": "",
     }
 
@@ -234,20 +330,24 @@ def task_presence_matches(case: dict, output: dict) -> bool:
     )
 
 
-def review_status(record: dict, review: dict, *, historical: bool = False) -> str:
+def review_status(
+    record: dict, review: dict, *, contract: EvidenceContract = EVIDENCE_CONTRACT
+) -> str:
     """Grade current evidence. Historical contracts require an explicit archive replay."""
     if review.get("evidence_sha256") != digest(record):
         raise ValueError("review does not belong to this evidence")
     if record.get("error") or record.get("evidence_error") or output_contract_error(
-        record, historical=historical
+        record, contract=contract
     ):
         return "FAIL"
-    expected = review_template(record, historical=historical)
+    expected = review_decision_groups(record, contract=contract)
     decisions = []
-    for group in ("fields", "criteria"):
-        if set(review.get(group, {})) != set(expected[group]):
+    for group, required in expected.items():
+        actual = review.get(group)
+        if not isinstance(actual, dict) or actual.keys() != required.keys():
             raise ValueError(f"incomplete or unexpected review {group}")
-        decisions += list(review[group].values())
+        decisions.extend(actual.values())
+    historical = contract == EvidenceContract.ANY761_ARCHIVE
     if any(value is not None and type(value) is not bool for value in decisions):
         raise ValueError("review decisions must be true, false or null")
     output = record.get("output")
@@ -452,6 +552,11 @@ def main() -> int:
     run.add_argument("--repeats", type=int, default=3)
     run.add_argument("--timeout", type=int, default=240)
     run.add_argument("--out", type=Path, required=True)
+    run.add_argument(
+        "--continue-on-error", action="store_true",
+        help="Collect the complete planned matrix even if individual attempts fail "
+             "(default for acceptance-coverage and acceptance verdict suites)",
+    )
     report = commands.add_parser("report")
     report.add_argument("--out", type=Path, required=True)
     report.add_argument(
@@ -462,13 +567,11 @@ def main() -> int:
     args = parser.parse_args()
     if args.command == "report":
         manifest = json.loads(evidence_path(args.out, "manifest.json").read_text(encoding="utf-8"))
-        historical = args.historical_any_761
-        if historical:
-            cases = manifest.get("cases", [])
-            if "evidence_contract" in manifest or not cases or not all(
-                _is_any761_archive_case(case) for case in cases
-            ):
-                report.error("--historical-any-761 requires an unversioned ANY-761 AB archive")
+        try:
+            contract = manifest_contract(manifest, historical_any761=args.historical_any_761)
+        except ValueError as exc:
+            report.error(str(exc))
+        manifest_version = manifest.get("evidence_contract")
         statuses = []
         for key in manifest["runs"]:
             reason = None
@@ -485,7 +588,13 @@ def main() -> int:
                     or record["snapshot"] != manifest["snapshot"]
                 ):
                     raise ValueError("run differs from the planned case/configuration")
-                reason = output_contract_error(record, historical=historical)
+                record_version = record.get("evidence_contract")
+                if (
+                    (manifest_version == EVIDENCE_CONTRACT or record_version is not None)
+                    and record_version != manifest_version
+                ):
+                    raise ValueError("run differs from the planned evidence contract")
+                reason = output_contract_error(record, contract=contract)
                 if reason or record.get("error") or record.get("evidence_error"):
                     status = "FAIL"
                 else:
@@ -494,7 +603,7 @@ def main() -> int:
                         review_status(
                             record,
                             json.loads(review_path.read_text(encoding="utf-8")),
-                            historical=historical,
+                            contract=contract,
                         )
                         if review_path.exists()
                         else "PENDING"
@@ -532,7 +641,11 @@ def main() -> int:
                 f"unknown family for {args.suite}/{args.scenario}; choose from {', '.join(families)}"
             )
         cases = [case for case in cases if case["family"] == args.family]
-    runs = [f"{case['id']}--{attempt}" for attempt in range(1, args.repeats + 1) for case in cases]
+    continue_on_error = args.continue_on_error or suite in COMPLETE_MATRIX_SUITES
+    planned = [(case, attempt) for attempt in range(1, args.repeats + 1) for case in cases]
+    runs = [f"{case['id']}--{attempt}" for case, attempt in planned]
+    if len(set(runs)) != len(runs):
+        parser.error("duplicate planned run IDs")
     for key in runs:
         evidence_path(args.out, f"{key}.json")
     snapshot = json.loads(_docker(args.project, "platform-worker", WORKER_PYTHON, "-c", SNAPSHOT))
@@ -544,23 +657,27 @@ def main() -> int:
             "runs": runs,
             "snapshot": snapshot,
             "source": _git_state(),
-            "evidence_contract": "current",
+            "evidence_contract": EVIDENCE_CONTRACT,
+            "collection_policy": "complete-matrix" if continue_on_error else "fail-fast",
         },
     )
-    for attempt in range(1, args.repeats + 1):
-        for case in cases:
-            key = f"{case['id']}--{attempt}"
-            record = collect(args, case, attempt, snapshot)
-            write_json(evidence_path(args.out, f"{key}.json"), record)
-            write_json(
-                evidence_path(args.out, f"{key}.review.json"), review_template(record)
-            )
-            error = record["error"] or record["evidence_error"]
-            if error:
-                print(f"{key}: ERROR ({error})", flush=True)
+    failed = False
+    for key, (case, attempt) in zip(runs, planned, strict=True):
+        record = collect(args, case, attempt, snapshot)
+        record["evidence_contract"] = EVIDENCE_CONTRACT
+        write_json(evidence_path(args.out, f"{key}.json"), record)
+        write_json(
+            evidence_path(args.out, f"{key}.review.json"), review_template(record)
+        )
+        error = record["error"] or record["evidence_error"]
+        if error:
+            print(f"{key}: ERROR ({error})", flush=True)
+            failed = True
+            if not continue_on_error:
                 return 1
+        else:
             print(f"{key}: collected; review pending", flush=True)
-    return 0
+    return int(failed)
 
 
 if __name__ == "__main__":

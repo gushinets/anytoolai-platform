@@ -58,9 +58,12 @@ def record(steps=("extract", "compare")):
 
 
 def completed_review(run, *, historical=False):
-    review = evaluation.review_template(run, historical=historical)
+    contract = (
+        evaluation.EvidenceContract.ANY761_ARCHIVE if historical else evaluation.EVIDENCE_CONTRACT
+    )
+    review = evaluation.review_template(run, contract=contract)
     review["reviewer"] = "test-reviewer"
-    for group in ("fields", "criteria"):
+    for group in evaluation.review_decision_groups(run, contract=contract):
         review[group] = dict.fromkeys(review[group], True)
     return review
 
@@ -68,7 +71,7 @@ def completed_review(run, *, historical=False):
 def test_every_authored_field_including_hidden_summary_is_reviewed():
     fields = evaluation.authored_fields(record()["output"])
     assert "/document/summary" not in fields
-    assert fields["/comparison/deltas/0/evidence"].startswith("Предоставлен")
+    assert fields["/comparison/deltas/0/explanation"].startswith("Предоставлен")
     assert "/comparison/rationale" in fields
     assert "/extracted/values/acceptance_criteria/0" in fields
     assert not any("/title" in path or "/verdict" in path or "/status" in path for path in fields)
@@ -298,10 +301,10 @@ def test_legacy_machine_only_weak_draft_has_no_prose_to_review():
     run["ledger"]["artifacts"][0]["content_json"] = run["output"]
     assert evaluation.authored_fields(run["output"]) == {}
     assert evaluation.review_status(run, completed_review(run)) == "FAIL"
-    template = evaluation.review_template(run, historical=True)
-    assert evaluation.review_status(run, template, historical=True) == "PENDING"
+    template = evaluation.review_template(run, contract=evaluation.EvidenceContract.ANY761_ARCHIVE)
+    assert evaluation.review_status(run, template, contract=evaluation.EvidenceContract.ANY761_ARCHIVE) == "PENDING"
     review = completed_review(run, historical=True)
-    assert evaluation.review_status(run, review, historical=True) == "PASS"
+    assert evaluation.review_status(run, review, contract=evaluation.EvidenceContract.ANY761_ARCHIVE) == "PASS"
 
 
 UNSAFE_KEYS = (
@@ -410,7 +413,7 @@ def test_legacy_document_requires_its_historical_ledger_step():
     run["output"]["document"] = {"summary": "Уточните требования.", "sections": []}
     assert evaluation.review_status(run, completed_review(run)) == "FAIL"
     review = completed_review(run, historical=True)
-    assert evaluation.review_status(run, review, historical=True) == "PENDING"
+    assert evaluation.review_status(run, review, contract=evaluation.EvidenceContract.ANY761_ARCHIVE) == "PENDING"
     run["ledger"]["actions"].append({
         **run["ledger"]["actions"][0], "id": "document", "step_id": "generate_document",
     })
@@ -418,10 +421,10 @@ def test_legacy_document_requires_its_historical_ledger_step():
         **run["ledger"]["calls"][0], "id": "document-call", "action_run_id": "document",
     })
     review = completed_review(run, historical=True)
-    assert evaluation.review_status(run, review, historical=True) == "PASS"
+    assert evaluation.review_status(run, review, contract=evaluation.EvidenceContract.ANY761_ARCHIVE) == "PASS"
     run["output"]["extracted"]["values"]["analysis_language"] = "en"
     review = completed_review(run, historical=True)
-    assert evaluation.review_status(run, review, historical=True) == "FAIL"
+    assert evaluation.review_status(run, review, contract=evaluation.EvidenceContract.ANY761_ARCHIVE) == "FAIL"
 
 
 @pytest.mark.parametrize(
@@ -510,7 +513,7 @@ def test_cli_run_and_review_report_round_trip_preserves_json_data(monkeypatch, t
     assert evaluation.main() == 0
     collector.assert_called_once()
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["evidence_contract"] == "current"
+    assert manifest["evidence_contract"] == evaluation.EVIDENCE_CONTRACT
     key = case["id"] + "--1"
     saved = json.loads((out / f"{key}.json").read_text(encoding="utf-8"))
     assert saved == run
@@ -787,6 +790,8 @@ def any761_archive_record(mode, *, document=False, document_step=True):
     steps = ["extract"]
     if mode == "C":
         output["comparison"] = deepcopy(canonical["comparison"])
+        for delta in output["comparison"]["deltas"]:
+            delta["evidence"] = delta.pop("explanation")
         steps.append("compare")
     if document:
         del output["extracted"]["values"]["analysis_language"]
@@ -1101,3 +1106,205 @@ def test_feasibility_report_requires_the_reviewed_linked_question(reviewed_draft
             altered["case"]["criteria"][0] += " Changed."
         with pytest.raises(ValueError, match="does not belong"):
             evaluation.review_status(altered, review)
+
+def test_check_review_rejects_invented_quote_before_semantic_review():
+    run = deepcopy(record())
+    fields = evaluation.authored_fields(run["output"])
+    assert "/comparison/deltas/0/evidence" not in fields
+    assert "/comparison/deltas/0/explanation" in fields
+    run["output"]["comparison"]["deltas"][0]["evidence"] = "Invented source excerpt."
+    assert "not a verbatim source excerpt" in evaluation.output_contract_error(run)
+    assert evaluation.review_status(run, completed_review(run)) == "FAIL"
+
+
+@pytest.mark.parametrize(
+    ("quote", "valid"),
+    [("\u200b", False), ("\ufeff", False), ("PDF\u200b\ufeff", True)],
+)
+def test_check_review_enforces_authored_verbatim_evidence(quote, valid):
+    run = deepcopy(record())
+    run["case"]["input"]["brief_text"] += f" {quote}."
+    run["output"]["comparison"]["deltas"][0]["evidence"] = quote
+    assert (evaluation.output_contract_error(run) is None) == valid
+    assert evaluation.review_status(run, completed_review(run)) == ("PASS" if valid else "FAIL")
+
+
+def test_coverage_suite_preserves_semantic_review_controls():
+    cases = json.loads(evaluation.SUITE_PATHS["acceptance-coverage"].read_text(encoding="utf-8"))["cases"]
+    assert len(cases) == 12
+    case = next(case for case in cases if case["id"] == "ANY613-DENTAL-RU-DRAFT")
+    run = ab_record("ANY761-AB-D-RU-basic")
+    run["case"] = case
+    values = run["output"]["extracted"]["values"]
+    values["acceptance_criteria"] = [
+        "Пациент может выбрать услугу и удобное время для записи.",
+        "Администратор подтверждает запись.",
+        "Бот отправляет напоминания.",
+        "Бот не даёт медицинские рекомендации.",
+    ]
+    values.pop("assumptions", None)
+    run["output"]["extracted"]["missing_fields"] = ["assumptions"]
+    run["output"]["extracted"].get("confidence", {}).pop("assumptions", None)
+    run["output"]["issues"] = []
+    run["output"]["questions"] = []
+    # These are explicit reviewer decisions, not a keyword-based semantic grader.
+    for deliverable, false_criteria in (
+        ("Telegram-бот для записи в стоматологию.", (0, 1)),
+        ("Бот для записи с желаемой синхронизацией расписания.", (1,)),
+        ("Бот с желаемой синхронизацией через выбранный Google Calendar.", (1,)),
+        ("Бот для записи; желательна синхронизация, система пока не определена.", ()),
+    ):
+        values["deliverables"] = [deliverable]
+        review = completed_review(run)
+        for index in false_criteria:
+            review["criteria"][case["criteria"][index]] = False
+        assert evaluation.review_status(run, review) == ("FAIL" if false_criteria else "PASS")
+
+
+@pytest.mark.parametrize(
+    ("version", "schema_hash", "new_snapshot", "expected"),
+    [
+        ("current", "ce14623df715d4d33b6030aad11afe202d0075180ec0c84728e7be5c233a6b30", False, 0),
+        ("current", "d23b68014abb4dc4bf3abf6a43ad1602337a71857ce22a696cc66277ce0fb44e", False, 0),
+        ("current", "unknown", False, 1),
+        ("current", "ce14623df715d4d33b6030aad11afe202d0075180ec0c84728e7be5c233a6b30", True, 1),
+        ("verbatim-check-v1", "ce14623df715d4d33b6030aad11afe202d0075180ec0c84728e7be5c233a6b30", False, 1),
+        ("verbatim-check-v2", "ce14623df715d4d33b6030aad11afe202d0075180ec0c84728e7be5c233a6b30", False, 1),
+    ],
+)
+def test_versioned_check_replay_uses_recorded_schema_provenance(
+    version, schema_hash, new_snapshot, expected, monkeypatch, tmp_path, capsys
+):
+    run = deepcopy(record())
+    hashes = {evaluation._CHECK_SCHEMA_PATH: schema_hash}
+    if new_snapshot:
+        hashes["configs/kernel/schemas/compare_classify_output.schema.json"] = "new"
+    run.update(attempt=1, snapshot={"source_sha256": hashes})
+    if version == "verbatim-check-v2":
+        run["evidence_contract"] = version
+    for delta in run["output"]["comparison"]["deltas"]:
+        delta["evidence"] = delta.pop("explanation")
+    key = run["case"]["id"] + "--1"
+    evaluation.write_json(tmp_path / "manifest.json", {
+        "cases": [run["case"]], "runs": [key], "snapshot": run["snapshot"], "evidence_contract": version
+    })
+    evaluation.write_json(tmp_path / (key + ".json"), run)
+    # Old reviewers evaluated explanatory evidence, not a separate explanation field.
+    review = evaluation.review_template(run, contract=evaluation.EvidenceContract.EXPLANATORY_CHECK_V1)
+    review["reviewer"] = "archive-reviewer"
+    review["fields"] = dict.fromkeys(review["fields"], True)
+    review["criteria"] = dict.fromkeys(review["criteria"], True)
+    evaluation.write_json(tmp_path / (key + ".review.json"), review)
+    monkeypatch.setattr(sys, "argv", cli_args("report", tmp_path))
+    assert evaluation.main() == expected
+    assert ("PASS" if expected == 0 else "FAIL") in capsys.readouterr().out
+
+
+def test_strict_check_review_requires_each_quote_relevance_decision():
+    run = deepcopy(record())
+    # Exact source membership alone does not establish whether this supports any criterion.
+    irrelevant = run["case"]["input"]["brief_text"][0]
+    for delta in run["output"]["comparison"]["deltas"]:
+        delta["evidence"] = irrelevant
+    assert evaluation.output_contract_error(run) is None
+    review = completed_review(run)
+    keys = [f"/comparison/deltas/{index}/evidence" for index in range(4)]
+    assert list(review["quote_relevance"]) == keys
+    assert not set(keys) & review["fields"].keys()
+    for key in keys:
+        review["quote_relevance"][key] = None
+        assert evaluation.review_status(run, review) == "PENDING"
+        review["quote_relevance"][key] = False
+        assert evaluation.review_status(run, review) == "FAIL"
+        review["quote_relevance"][key] = True
+    assert evaluation.review_status(run, review) == "PASS"
+    del review["quote_relevance"][keys[0]]
+    with pytest.raises(ValueError, match="quote_relevance"):
+        evaluation.review_status(run, review)
+    del review["quote_relevance"]
+    with pytest.raises(ValueError, match="quote_relevance"):
+        evaluation.review_status(run, review)
+
+
+@pytest.mark.parametrize("version", ["current", "verbatim-check-v1", "verbatim-check-v2"])
+def test_strict_check_report_versions_preserve_old_review_keys(version, monkeypatch, tmp_path, capsys):
+    run = deepcopy(record())
+    run.update(attempt=1, snapshot={})
+    if version == "verbatim-check-v2":
+        run["evidence_contract"] = version
+    key = run["case"]["id"] + "--1"
+    evaluation.write_json(tmp_path / "manifest.json", {
+        "cases": [run["case"]], "runs": [key], "snapshot": run["snapshot"],
+        "evidence_contract": version,
+    })
+    evaluation.write_json(tmp_path / (key + ".json"), run)
+    contract = evaluation.EvidenceContract.VERBATIM_CHECK_V1
+    review = evaluation.review_template(run, contract=contract)
+    review["reviewer"] = "archive-reviewer"
+    for group in evaluation.review_decision_groups(run, contract=contract):
+        review[group] = dict.fromkeys(review[group], True)
+    assert "quote_relevance" not in review
+    evaluation.write_json(tmp_path / (key + ".review.json"), review)
+    monkeypatch.setattr(sys, "argv", cli_args("report", tmp_path))
+    if version == "verbatim-check-v2":
+        with pytest.raises(ValueError, match="quote_relevance"):
+            evaluation.main()
+        path = tmp_path / "manifest.json"
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest["evidence_contract"] = "verbatim-check-v1"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        with pytest.raises(ValueError, match="run differs"):
+            evaluation.main()
+    else:
+        assert evaluation.main() == 0
+        assert f"{key}: PASS" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("suite", ["acceptance-coverage", evaluation.VERDICT_SUITE, evaluation.DEFAULT_SUITE])
+@pytest.mark.parametrize("error_field", ["error", "evidence_error"])
+def test_complete_matrix_keeps_failed_and_later_attempts(
+    suite, error_field, monkeypatch, tmp_path, capsys
+):
+    case = deepcopy(record()["case"])
+    other = {**case, "id": "second-case"}
+    fixture = tmp_path / "cases.json"
+    fixture.write_text(json.dumps({"cases": [case, other]}), encoding="utf-8")
+    monkeypatch.setitem(evaluation.SUITE_PATHS, suite, fixture)
+    monkeypatch.setattr(evaluation, "_docker", Mock(return_value="{}"))
+    monkeypatch.setattr(evaluation, "_git_state", lambda: {})
+    run_calls = []
+
+    def collect(args, case, attempt, snapshot):
+        run = deepcopy(record())
+        run.update(case=case, attempt=attempt, snapshot=snapshot, evidence_error=None)
+        run_calls.append((case["id"], attempt))
+        if len(run_calls) == 1:
+            run[error_field] = "failed attempt"
+        return run
+
+    monkeypatch.setattr(evaluation, "collect", collect)
+    out = tmp_path / "results"
+    args = cli_args("run", out) + ["--suite", suite]
+    args[args.index("--repeats") + 1] = "2"
+    if suite == evaluation.DEFAULT_SUITE:
+        args.append("--continue-on-error")
+    monkeypatch.setattr(sys, "argv", args)
+    assert evaluation.main() == 1
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["collection_policy"] == "complete-matrix"
+    assert run_calls == [(case["id"], 1), (other["id"], 1), (case["id"], 2), (other["id"], 2)]
+    for index, key in enumerate(manifest["runs"]):
+        saved = json.loads((out / f"{key}.json").read_text(encoding="utf-8"))
+        assert saved[error_field] == ("failed attempt" if index == 0 else None)
+        # Only completed successful generations have meaningful review decisions.
+        if index:
+            (out / f"{key}.review.json").write_text(
+                json.dumps(completed_review(saved)), encoding="utf-8"
+            )
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", cli_args("report", out))
+    assert evaluation.main() == 1
+    assert capsys.readouterr().out.splitlines() == [
+        f"{key}: {'FAIL' if index == 0 else 'PASS'}"
+        for index, key in enumerate(manifest["runs"])
+    ]

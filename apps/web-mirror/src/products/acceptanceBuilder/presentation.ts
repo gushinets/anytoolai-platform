@@ -98,7 +98,7 @@ export function composeDocument(result: StructuredResult): AcceptanceBuilderResu
     const { verdict, deltas, rationale } = result.comparison;
     summary = `${words.verdict}: ${words.verdicts[verdict]}.`;
     const evidence = deltas.map((delta) =>
-      `${words.criteria[delta.criterionId]}: ${words.statuses[delta.status]}. ${delta.evidence}`
+      `${words.criteria[delta.criterionId]}: ${words.statuses[delta.status]}. ${delta.explanation === undefined ? delta.evidence : `“${delta.evidence}” ${delta.explanation}`}`
     );
     const findings = verdict === "partially_meets" || verdict === "does_not_meet"
       ? [...new Set(rationale.split(/\r\n|[\n\r\u0085\u2028\u2029]/u).map((line) => line.trim()).filter(hasAuthoredText))]

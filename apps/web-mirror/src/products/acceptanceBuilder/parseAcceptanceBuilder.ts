@@ -36,7 +36,7 @@ export type Verdict = (typeof VERDICTS)[number];
 export type DeltaStatus = (typeof DELTA_STATUSES)[number];
 export type DeltaCriterion = (typeof DELTA_CRITERIA)[number];
 
-export type Delta = { criterionId: DeltaCriterion; status: DeltaStatus; evidence: string };
+export type Delta = { criterionId: DeltaCriterion; status: DeltaStatus; evidence: string; explanation?: string };
 export type Comparison = { verdict: Verdict; deltas: Delta[]; rationale: string };
 export type AcceptanceBuilderResult = {
   // A list the brief does not state is absent from `lists` and named in `missingFields`.
@@ -135,11 +135,12 @@ function toDeltas(items: unknown): Delta[] | null {
       !isRecord(item) ||
       item.criterion_id !== DELTA_CRITERIA[index] ||
       !isOneOf(DELTA_STATUSES, item.status) ||
-      typeof item.evidence !== "string"
+      typeof item.evidence !== "string" ||
+      (item.explanation !== undefined && (typeof item.explanation !== "string" || !hasAuthoredText(item.explanation)))
     ) {
       return null;
     }
-    deltas.push({ criterionId: DELTA_CRITERIA[index], status: item.status, evidence: item.evidence });
+    deltas.push({ criterionId: DELTA_CRITERIA[index], status: item.status, evidence: item.evidence, explanation: item.explanation });
   }
   return deltas;
 }

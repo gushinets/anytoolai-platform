@@ -17,8 +17,8 @@ workflows:
         acceptance_criteria. Keep every consistent agreed term, including named items, tests, quantities with units and qualifiers.
         Keep dates and amounts attached to the event or obligation they qualify.","required":false},{"name":"assumptions","type":"nonempty_text_list","description":"Explicit project premises such as who supplies materials or an external dependency.
         General background, wishes, and the mere existence of the client or their business are not project premises.
-        If none is stated, omit assumptions and list it in missing_fields.","required":false},{"name":"deliverables","type":"nonempty_text_list","description":"Concrete
-        deliverables the client expects.","required":false},{"name":"analysis_language","type":"language_tag","description":"Case-insensitive
+        If none is stated, omit assumptions and list it in missing_fields.","required":false},{"name":"deliverables","type":"nonempty_text_list","description":"Every distinct named output, including list components and outputs mentioned in dependency, budget or deadline clauses.
+        Preserve requested capabilities on their associated deliverable, including unresolved dependencies and degree of commitment.","required":false},{"name":"analysis_language","type":"language_tag","description":"Case-insensitive
         analysis language identifier using 2-3 ASCII letters, optionally followed by hyphen-separated 2-8-character alphanumeric
         subtags (ru, es-MX, zh-Hant-TW). Select it from the original brief by the prompt language rule. Always report it,
         even for a vague brief; it is presentation metadata, not a project requirement.","required":true}]
@@ -57,8 +57,8 @@ workflows:
       source_text: scenario.input.brief_text
       fields: literal:[{"name":"acceptance_criteria","type":"array_of_strings","description":"Conditions the brief says the
         finished work must satisfy.","required":false},{"name":"assumptions","type":"array_of_strings","description":"Things
-        the brief takes for granted or states as assumed.","required":false},{"name":"deliverables","type":"array_of_strings","description":"Concrete
-        deliverables the client expects.","required":false},{"name":"analysis_language","type":"string","description":"Case-insensitive
+        the brief takes for granted or states as assumed.","required":false},{"name":"deliverables","type":"array_of_strings","description":"Every distinct named output, including list components and outputs mentioned in dependency, budget or deadline clauses.
+        Preserve requested capabilities on their associated deliverable, including unresolved dependencies and degree of commitment.","required":false},{"name":"analysis_language","type":"string","description":"Case-insensitive
         analysis language identifier using 2-3 ASCII letters, optionally followed by hyphen-separated 2-8-character alphanumeric
         subtags (ru, es-MX, zh-Hant-TW). Select it from the original brief by the prompt language rule. Always report it,
         even for a vague brief; it is presentation metadata, not a project requirement.","required":true}]
@@ -68,6 +68,7 @@ workflows:
   - step_id: compare
     action_config_id: acceptance_builder.compare_v1
     input_mapping:
+      require_verbatim_evidence: literal:true
       subject_text: scenario.input.deliverable_text
       reference_text: scenario.input.brief_text
       categories: literal:["meets_expectations","partially_meets","does_not_meet","insufficient_brief"]

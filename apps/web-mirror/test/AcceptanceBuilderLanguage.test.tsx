@@ -167,3 +167,20 @@ it.each(Object.keys(WORDS))("supplies all Draft wording in %s", (language) => {
     expect(word.trim()).not.toBe("");
   }
 });
+
+it("preserves foreign multiline source quotes with authored explanation outside the quotes", () => {
+  const output = structuredClone(fixtures["ANY761-AB-C-RU-basic"]!) as {
+    comparison: { deltas: { evidence: string; explanation?: string }[] };
+  };
+  const delta = output.comparison.deltas[0]!;
+  delta.evidence = 'PDF "Ready"\nJSON missing';
+  delta.explanation = "Файл JSON не предоставлен.";
+  const result = extractCheckResult(output)!;
+  const line = '“PDF "Ready"\nJSON missing” Файл JSON не предоставлен.';
+  expect(result.document.check!.evidence[0]).toContain(line);
+  expect(composeCopyText(result)).toContain(line);
+  delete delta.explanation;
+  expect(composeCopyText(extractCheckResult(output)!)).not.toContain('“PDF');
+  delta.explanation = "\u200b";
+  expect(extractCheckResult(output)).toBeNull();
+});
