@@ -165,6 +165,14 @@ Because PostgreSQL workers execute workflows inside a long-lived workflow transa
   job failure, scenario failure, and reservation release, only that job's still-`running` ledger
   rows are closed to `status = 'failed'`, `failure_kind = 'outcome_unknown'`,
   `error_code = 'worker_lease_lost'`, preserving all earlier completed rows byte-for-byte.
+- To prevent a stale worker's independent durable start from racing with lease recovery or any other
+  terminalization, both `DurableProviderCallLedger.create()` and
+  `close_and_replay_job_provider_calls()` acquire a domain-separated per-job transaction-scoped
+  advisory lock (`pg_advisory_xact_lock`, independent of `platform.jobs` row locks so live workflow
+  transactions never self-deadlock). Under that lock, `create()` checks the committed job status
+  and rejects non-`running` jobs before inserting or dispatching; any in-flight start that acquired
+  the lock first commits before terminalization's close `UPDATE` runs, so no `running` row can be
+  stranded after a terminal job commit.
 
 Querying ambiguous or interrupted attempts:
 

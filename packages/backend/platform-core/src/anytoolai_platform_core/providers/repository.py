@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import math
+import struct
 from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime
@@ -10,12 +12,34 @@ from sqlalchemy.orm import Session
 
 from anytoolai_platform_core.common.time import utc_now
 from anytoolai_platform_core.providers.models import ProviderCallRecord, ProviderCallStatus
-from anytoolai_platform_core.storage.db import provider_calls_table
+from anytoolai_platform_core.storage.db import jobs_table, provider_calls_table
 from anytoolai_platform_core.storage.transactions import transaction_boundary
+from anytoolai_platform_core.workflows.models import JobStatus
 
 
 class ProviderCallLedgerConflictError(RuntimeError):
-    """Raised when a durable finish observes a missing or conflicting terminal row."""
+    """Raised when a durable ledger write observes a missing or conflicting state."""
+
+
+def _provider_ledger_job_lock_key(job_id: str) -> int:
+    digest = hashlib.sha256(f"provider_ledger:{job_id}".encode()).digest()[:8]
+    return struct.unpack(">q", digest)[0]
+
+
+def acquire_provider_ledger_job_xact_lock(session: Session, job_id: str) -> None:
+    """Serialize durable provider-call starts with job terminalization on PostgreSQL.
+
+    Uses a domain-separated 64-bit transaction-scoped advisory lock (`pg_advisory_xact_lock`)
+    distinct from `AdvisoryJobLease` and independent of `platform.jobs` row locks, so an
+    independent ledger connection never self-deadlocks against the caller's workflow transaction.
+    """
+    bind = session.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return
+    session.execute(
+        sa.text("SELECT pg_advisory_xact_lock(:key)"),
+        {"key": _provider_ledger_job_lock_key(job_id)},
+    )
 
 
 def _require_stored_provider_call(
@@ -196,6 +220,14 @@ class DurableProviderCallLedger:
 
     def create(self, record: ProviderCallRecord) -> ProviderCallRecord:
         with transaction_boundary(self._session_factory) as session:
+            acquire_provider_ledger_job_xact_lock(session, record.job_id)
+            job_status = session.execute(
+                sa.select(jobs_table.c.status).where(jobs_table.c.id == record.job_id)
+            ).scalar_one_or_none()
+            if job_status is not None and job_status is not JobStatus.running:
+                raise ProviderCallLedgerConflictError(
+                    f"job {record.job_id} is not running (stored status={job_status.value})"
+                )
             return ProviderCallRepository(session).create(record)
 
     def get(self, provider_call_id: str) -> ProviderCallRecord | None:

@@ -16,7 +16,10 @@ from anytoolai_platform_core.events.replay import (
 from anytoolai_platform_core.events.repository import EventLogRepository
 from anytoolai_platform_core.providers.gateway.errors import ProviderCallLedgerError
 from anytoolai_platform_core.providers.models import ProviderCallRecord, ProviderCallStatus
-from anytoolai_platform_core.providers.repository import ProviderCallRepository
+from anytoolai_platform_core.providers.repository import (
+    ProviderCallRepository,
+    acquire_provider_ledger_job_xact_lock,
+)
 from anytoolai_platform_core.storage.transactions import transaction_boundary
 
 _SESSION_LEDGER_ERROR_KEY = "provider_call_ledger_error"
@@ -98,8 +101,12 @@ def close_and_replay_job_provider_calls(
 
     Must be called under the job row lock inside the transaction committing job failure,
     cancellation, or already-terminal replay so neither running durable rows nor missing
-    provider events can be orphaned by a crash between recovery phases.
+    provider events can be orphaned by a crash between recovery phases. Acquires the
+    per-job ledger advisory transaction lock first so concurrent independent durable starts
+    either commit before our close UPDATE or wait until after our commit and reject the
+    now-terminal job.
     """
+    acquire_provider_ledger_job_xact_lock(session, job_id)
     provider_call_repository = ProviderCallRepository(session)
     closed = 0
     if ledger_error is not None:

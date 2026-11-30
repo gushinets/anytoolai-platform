@@ -1614,3 +1614,222 @@ def test_handler_cancellation_fallback_preserves_ledger_error_when_rollback_reco
     assert provider_events[1]["properties"]["failure_kind"] == "outcome_unknown"
 
 
+def _terminate_worker_and_lease_backends(
+    factory: SessionFactory,
+    worker: Any,
+    *,
+    job_id: str,
+    workflow_pid: int,
+) -> None:
+    lease_conn = worker._workflow_handler._lease._connections[job_id]
+    lease_pid = lease_conn.execute(sa.text("SELECT pg_backend_pid()")).scalar_one()
+    with transaction_boundary(factory) as killer:
+        for pid in (workflow_pid, lease_pid):
+            terminated = killer.execute(
+                sa.text("SELECT pg_terminate_backend(:pid, 5000)"),
+                {"pid": pid},
+            ).scalar_one()
+            assert terminated is True
+
+
+def test_durable_start_after_connection_loss_and_lease_recovery_rejects_without_dispatch(
+    runtime, monkeypatch
+):
+    factory, _, registry = runtime
+    acceptance = accepted(runtime)
+    dispatch_count = 0
+    workflow_pid: int | None = None
+    reconciled_counts: list[int] = []
+    delegate = FakeProviderAdapter(FIXTURE_ROOT)
+
+    class _CountingAdapter:
+        async def complete(self, request):
+            nonlocal dispatch_count
+            dispatch_count += 1
+            return await delegate.complete(request)
+
+    original_request = ProviderGateway.request
+    original_create = DurableProviderCallLedger.create
+
+    async def _capture_workflow_pid(self, request, *, session=None):
+        nonlocal workflow_pid
+        if session is not None and workflow_pid is None:
+            workflow_pid = session.execute(sa.text("SELECT pg_backend_pid()")).scalar_one()
+        return await original_request(self, request, session=session)
+
+    worker = build_worker(
+        session_factory=factory,
+        config_registry=registry,
+        provider_adapters={"fake": _CountingAdapter()},
+    )
+    sweeper = worker_for(runtime)
+
+    def _disconnect_sweep_then_create(self, record):
+        assert workflow_pid is not None
+        _terminate_worker_and_lease_backends(
+            factory, worker, job_id=acceptance.job_id, workflow_pid=workflow_pid
+        )
+        reconciled_counts.append(sweeper._reconciler.reconcile_once())
+        return original_create(self, record)
+
+    monkeypatch.setattr(ProviderGateway, "request", _capture_workflow_pid)
+    monkeypatch.setattr(DurableProviderCallLedger, "create", _disconnect_sweep_then_create)
+
+    try:
+        result = asyncio.run(worker.process_job(acceptance.job_id))
+    finally:
+        worker.dispose()
+        sweeper.dispose()
+
+    assert reconciled_counts == [1]
+    assert dispatch_count == 0
+    assert result is not None
+    assert result.status is JobStatus.failed
+    assert result.error_code == "worker_lease_lost"
+    assert rows(factory, provider_calls_table) == []
+    assert rows(factory, scenario_sessions_table)[0]["status"] is ScenarioSessionStatus.failed
+    assert_meter(runtime, acceptance, ReservationState.released, 0, 0)
+    assert not [
+        ev for ev in rows(factory, event_log_table) if ev["event_type"].startswith("provider.")
+    ]
+
+
+def test_uncommitted_durable_start_serializes_with_lease_recovery_without_stranding_running_row(
+    runtime, monkeypatch
+):
+    factory, _, registry = runtime
+    acceptance = accepted(runtime)
+    workflow_pid: int | None = None
+    reconciled_counts: list[int] = []
+    sweeper_errors: list[BaseException] = []
+    sweeper_thread: threading.Thread | None = None
+    post_sweep_snapshot: dict[str, Any] = {}
+    delegate = FakeProviderAdapter(FIXTURE_ROOT)
+
+    class _SnapshotAfterSweepAdapter:
+        async def complete(self, request):
+            assert sweeper_thread is not None
+            sweeper_thread.join(timeout=5.0)
+            assert not sweeper_thread.is_alive()
+            # Snapshot DB state while the worker is still inside the adapter (before any
+            # finish/rollback/handler code runs), proving the first sweep alone closed the row.
+            post_sweep_snapshot["jobs"] = [dict(r) for r in rows(factory, jobs_table)]
+            post_sweep_snapshot["calls"] = [dict(r) for r in rows(factory, provider_calls_table)]
+            post_sweep_snapshot["events"] = [dict(r) for r in rows(factory, event_log_table)]
+            post_sweep_snapshot["second_sweep"] = sweeper._reconciler.reconcile_once()
+            # Even if the stale worker then receives a response and attempts durable finish,
+            # the closed worker_lease_lost row and released reservation must stay intact.
+            return await delegate.complete(request)
+
+    original_request = ProviderGateway.request
+    original_repo_create = ProviderCallRepository.create
+    interleaved = False
+
+    async def _capture_workflow_pid(self, request, *, session=None):
+        nonlocal workflow_pid
+        if session is not None and workflow_pid is None:
+            workflow_pid = session.execute(sa.text("SELECT pg_backend_pid()")).scalar_one()
+        return await original_request(self, request, session=session)
+
+    worker = build_worker(
+        session_factory=factory,
+        config_registry=registry,
+        provider_adapters={"fake": _SnapshotAfterSweepAdapter()},
+    )
+    sweeper = worker_for(runtime)
+
+    def _pause_uncommitted_insert_until_sweeper_blocks(self, record):
+        nonlocal interleaved, sweeper_thread
+        stored = original_repo_create(self, record)
+        if interleaved or record.job_id != acceptance.job_id:
+            return stored
+        interleaved = True
+        assert workflow_pid is not None
+        _terminate_worker_and_lease_backends(
+            factory, worker, job_id=acceptance.job_id, workflow_pid=workflow_pid
+        )
+
+        def _run_sweep() -> None:
+            try:
+                reconciled_counts.append(sweeper._reconciler.reconcile_once())
+            except BaseException as exc:  # pragma: no cover - defensive capture
+                sweeper_errors.append(exc)
+
+        sweeper_thread = threading.Thread(target=_run_sweep, daemon=True)
+        sweeper_thread.start()
+        deadline = time.monotonic() + 5.0
+        waiting_on_advisory = False
+        while time.monotonic() < deadline:
+            with transaction_boundary(factory) as probe:
+                waiting_on_advisory = bool(
+                    probe.execute(
+                        sa.text(
+                            "SELECT EXISTS ("
+                            "SELECT 1 FROM pg_locks "
+                            "WHERE locktype = 'advisory' AND NOT granted"
+                            ")"
+                        )
+                    ).scalar_one()
+                )
+            if waiting_on_advisory:
+                break
+            time.sleep(0.02)
+        assert waiting_on_advisory is True
+        assert sweeper_thread.is_alive()
+        return stored
+
+    monkeypatch.setattr(ProviderGateway, "request", _capture_workflow_pid)
+    monkeypatch.setattr(
+        ProviderCallRepository, "create", _pause_uncommitted_insert_until_sweeper_blocks
+    )
+
+    try:
+        result = asyncio.run(worker.process_job(acceptance.job_id))
+    finally:
+        worker.dispose()
+        sweeper.dispose()
+
+    assert sweeper_errors == []
+    assert reconciled_counts == [1]
+    assert post_sweep_snapshot["second_sweep"] == 0
+
+    for label_jobs, label_calls, label_events in (
+        (
+            post_sweep_snapshot["jobs"],
+            post_sweep_snapshot["calls"],
+            post_sweep_snapshot["events"],
+        ),
+        (
+            rows(factory, jobs_table),
+            rows(factory, provider_calls_table),
+            rows(factory, event_log_table),
+        ),
+    ):
+        assert len(label_jobs) == 1
+        assert label_jobs[0]["status"] is JobStatus.failed
+        assert label_jobs[0]["error_code"] == "worker_lease_lost"
+        assert len(label_calls) == 1
+        call = label_calls[0]
+        assert call["status"] is ProviderCallStatus.failed
+        assert call["failure_kind"] == "outcome_unknown"
+        assert call["error_code"] == "worker_lease_lost"
+        assert (
+            call["error_message_safe"]
+            == "Worker stopped before the provider outcome was recorded."
+        )
+        assert call["completed_at"] is not None
+        provider_events = [ev for ev in label_events if ev["provider_call_id"] == call["id"]]
+        assert [ev["event_type"] for ev in provider_events] == [
+            "provider.request_started",
+            "provider.request_failed",
+        ]
+        assert provider_events[1]["properties"]["error_code"] == "worker_lease_lost"
+        assert provider_events[1]["properties"]["failure_kind"] == "outcome_unknown"
+
+    assert result is not None
+    assert result.status is JobStatus.failed
+    assert result.error_code == "worker_lease_lost"
+    assert rows(factory, scenario_sessions_table)[0]["status"] is ScenarioSessionStatus.failed
+    assert_meter(runtime, acceptance, ReservationState.released, 0, 0)
+
+
