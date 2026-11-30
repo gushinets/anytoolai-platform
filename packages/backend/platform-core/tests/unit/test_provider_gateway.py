@@ -1562,3 +1562,102 @@ def test_durable_ledger_rollback_skips_row_overwrite_and_replays_events_and_hand
     assert timeout_call is not None
     assert timeout_call.status is ProviderCallStatus.timed_out
     assert timeout_call.failure_kind == "timeout"
+
+
+def test_durable_start_event_failure_makes_zero_adapter_calls_and_strands_no_running_row(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    ledger = DurableProviderCallLedger(session_factory)
+
+    class _FailFirstStartEventEmitter(EventEmitter):
+        def __init__(self, repository: EventLogRepository) -> None:
+            super().__init__(repository)
+            self.failed_once = False
+
+        def emit(self, event_type: str, *args: Any, **kwargs: Any) -> Any:
+            if event_type == "provider.request_started" and not self.failed_once:
+                self.failed_once = True
+                raise RuntimeError("start event write failed")
+            return super().emit(event_type, *args, **kwargs)
+
+    # 1) One-shot start-event failure on primary with fallback: 0 primary adapter calls,
+    #    no stranded primary running row, and fallback succeeds cleanly.
+    primary = _CountingFakeAdapter()
+    fallback = _CountingFakeAdapter()
+    with transaction_boundary(session_factory) as session:
+        scenario_session, job, action_run = seed_runtime_chain(session)
+        gateway = ProviderGateway(
+            {"primary_fake": primary, "fallback_fake": fallback},
+            policy_resolver=_durable_retry_and_fallback_policies(),
+            durable_ledger=ledger,
+            event_emitter=_FailFirstStartEventEmitter(EventLogRepository(session)),
+        )
+        response = asyncio.run(
+            gateway.request(
+                build_request(
+                    scenario_session,
+                    job,
+                    action_run,
+                    provider_policy_ref="durable_primary_v1",
+                ),
+                session=session,
+            )
+        )
+
+    assert response.status is ProviderCallStatus.succeeded
+    assert len(primary.calls) == 0
+    assert len(fallback.calls) == 1
+    with transaction_boundary(session_factory) as session:
+        calls = ProviderCallRepository(session).list_for_job(job.id)
+    assert len(calls) == 1
+    assert calls[0].provider == "fallback_fake"
+    assert calls[0].status is ProviderCallStatus.succeeded
+    assert all(call.status is not ProviderCallStatus.running for call in calls)
+
+    # 2) One-shot start-event failure on single-attempt policy without fallback: 0 adapter calls,
+    #    rollback/terminalization leaves 0 rows and 0 running rows.
+    single_adapter = _CountingFakeAdapter()
+    single_policy = ProviderPolicy(
+        provider_policy_ref="durable_single_no_fallback_v1",
+        provider="single_fake",
+        model="fake-single",
+        timeout_seconds=1,
+        retry_policy=ProviderRetryPolicy(
+            transport=ProviderTransportRetryPolicy(max_attempts=1),
+            hard_limits=ProviderRetryHardLimits(max_physical_provider_calls_per_action=1),
+        ),
+    )
+    with pytest.raises(ProviderGatewayExecutionError):
+        with transaction_boundary(session_factory) as session:
+            scenario_session2, job2, action_run2 = seed_runtime_chain(session)
+            gateway2 = ProviderGateway(
+                {"single_fake": single_adapter},
+                policy_resolver=build_policy_resolver(single_policy),
+                durable_ledger=ledger,
+                event_emitter=_FailFirstStartEventEmitter(EventLogRepository(session)),
+            )
+            asyncio.run(
+                gateway2.request(
+                    build_request(
+                        scenario_session2,
+                        job2,
+                        action_run2,
+                        provider_policy_ref="durable_single_no_fallback_v1",
+                    ),
+                    session=session,
+                )
+            )
+
+    assert len(single_adapter.calls) == 0
+    with transaction_boundary(session_factory) as session:
+        rows_for_job2 = ProviderCallRepository(session).list_for_job(job2.id)
+        running_rows = list(
+            session.execute(
+                sa.select(provider_calls_table).where(
+                    provider_calls_table.c.status == ProviderCallStatus.running
+                )
+            ).mappings()
+        )
+    assert rows_for_job2 == []
+    assert running_rows == []
+

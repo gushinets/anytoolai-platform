@@ -35,6 +35,9 @@ from anytoolai_platform_core.providers.gateway import (
     ProviderGatewayExecutionError,
     ProviderLedgerErrorCode,
 )
+from anytoolai_platform_core.providers.gateway.recovery import (
+    recover_provider_call_events_after_rollback,
+)
 from anytoolai_platform_core.providers.models import (
     ProviderCallRecord,
     ProviderCallStatus,
@@ -59,6 +62,7 @@ from anytoolai_platform_core.storage.transactions import (
     transaction_boundary,
 )
 from anytoolai_platform_core.structured_output.errors import StructuredOutputValidationError
+from anytoolai_platform_core.workflows import runner as runner_module
 from anytoolai_platform_core.workflows.errors import (
     WorkflowConditionEvaluationError,
     WorkflowMappingResolutionError,
@@ -2319,3 +2323,137 @@ def test_ledger_error_closure_handles_replay_branch_and_propagates_db_failure_at
     assert persisted_job.status is JobStatus.running
     assert persisted_call is not None
     assert persisted_call.status is ProviderCallStatus.running
+
+
+def test_ledger_error_rollback_commits_provider_events_atomically_in_phase_40(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+    config_registry: ConfigRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _SimulatedCrashAfterPhase40(BaseException):
+        pass
+
+    adapter = _CountingFakeProviderAdapter()
+    ledger = _InjectedFaultDurableLedger(
+        session_factory,
+        fail_finish=RuntimeError("durable finish lost"),
+    )
+    context = _base_context()
+    with transaction_boundary(session_factory) as session:
+        _seed_context_scenario(session, context)
+        claimed_job = _create_claimed_extract_job(session)
+
+    phase_70_calls = 0
+    original_phase_40 = runner_module._recover_failed_workflow_row_after_rollback
+
+    def _crash_right_after_phase_40(*args: Any, **kwargs: Any) -> None:
+        original_phase_40(*args, **kwargs)
+        raise _SimulatedCrashAfterPhase40("SIGKILL after phase-40 commit")
+
+    def _unexpected_phase_70(*args: Any, **kwargs: Any) -> None:
+        nonlocal phase_70_calls
+        del args, kwargs
+        phase_70_calls += 1
+
+    monkeypatch.setattr(
+        runner_module,
+        "_recover_failed_workflow_row_after_rollback",
+        _crash_right_after_phase_40,
+    )
+    monkeypatch.setattr(
+        "anytoolai_platform_core.providers.gateway.core.recover_provider_call_events_after_rollback",
+        _unexpected_phase_70,
+    )
+
+    with pytest.raises(_SimulatedCrashAfterPhase40):
+        with transaction_boundary(session_factory) as session:
+            runner = _build_structured_workflow_runner(
+                session,
+                adapter=adapter,
+                durable_ledger=ledger,
+                registry=config_registry,
+            )
+            _run_claimed_extract(runner, claimed_job, context)
+
+    assert adapter.call_count == 1
+    assert phase_70_calls == 0
+
+    with transaction_boundary(session_factory) as session:
+        job = JobRepository(session).get(claimed_job.id)
+        calls = ProviderCallRepository(session).list_for_job(claimed_job.id)
+        events = _event_rows(session)
+
+    assert job is not None
+    assert job.status is JobStatus.failed
+    assert job.error_code == "provider_ledger_finish_failed"
+    assert len(calls) == 1
+    call = calls[0]
+    assert call.status is ProviderCallStatus.failed
+    assert call.failure_kind == "outcome_unknown"
+    assert call.error_code == "provider_ledger_finish_failed"
+
+    provider_events = [ev for ev in events if ev["provider_call_id"] == call.id]
+    assert [ev["event_type"] for ev in provider_events] == [
+        "provider.request_started",
+        "provider.request_failed",
+    ]
+    assert provider_events[1]["properties"]["failure_kind"] == "outcome_unknown"
+
+    # Simulated restart / repeat replay (phase 70 + phase 40 already-failed replay)
+    # must keep provider events at exactly one started + one failed.
+    monkeypatch.undo()
+    recover_provider_call_events_after_rollback(session_factory, call.id)
+    _recover_failed_workflow_row_after_rollback(
+        session_factory,
+        job,
+        failed_step=None,
+        ledger_error=ProviderCallLedgerError(
+            error_code=ProviderLedgerErrorCode.finish_failed,
+            provider_call_id=call.id,
+        ),
+    )
+
+    with transaction_boundary(session_factory) as session:
+        events_after_restart = [
+            ev for ev in _event_rows(session) if ev["provider_call_id"] == call.id
+        ]
+    assert [ev["event_type"] for ev in events_after_restart] == [
+        "provider.request_started",
+        "provider.request_failed",
+    ]
+
+    # Also verify already-failed branch in phase 40 emits events atomically without phase 70.
+    with transaction_boundary(session_factory) as session:
+        replay_call = ProviderCallRepository(session).create(
+            replace(
+                call,
+                id="provider_call_already_failed_phase40",
+                status=ProviderCallStatus.running,
+                failure_kind=None,
+                error_code=None,
+                error_message_safe=None,
+                completed_at=None,
+            )
+        )
+    _recover_failed_workflow_row_after_rollback(
+        session_factory,
+        job,
+        failed_step=None,
+        ledger_error=ProviderCallLedgerError(
+            error_code=ProviderLedgerErrorCode.finish_failed,
+            provider_call_id=replay_call.id,
+        ),
+    )
+    with transaction_boundary(session_factory) as session:
+        replay_stored = ProviderCallRepository(session).get(replay_call.id)
+        replay_events = [
+            ev for ev in _event_rows(session) if ev["provider_call_id"] == replay_call.id
+        ]
+    assert replay_stored is not None
+    assert replay_stored.status is ProviderCallStatus.failed
+    assert replay_stored.failure_kind == "outcome_unknown"
+    assert [ev["event_type"] for ev in replay_events] == [
+        "provider.request_started",
+        "provider.request_failed",
+    ]
+

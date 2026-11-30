@@ -103,12 +103,15 @@ scopes backed by a small dedicated engine pool (`pool_size=2, max_overflow=0`, d
 shutdown so ledger commits cannot deadlock or starve the workflow ORM pool):
 
 1. resolve `ProviderPolicy`
-2. commit one `platform.provider_calls` row (`status=running`) on an independent connection and
+2. emit `provider.request_started` on the workflow session before inserting the durable row, so a
+   start-event failure never creates or strands a `running` row
+3. commit one `platform.provider_calls` row (`status=running`) on an independent connection and
    release that connection before invoking the adapter
-3. invoke exactly one physical adapter call
-4. conditionally commit the terminal outcome (`WHERE id = :id AND status = 'running'`) on an
+4. invoke exactly one physical adapter call
+5. conditionally commit the terminal outcome (`WHERE id = :id AND status = 'running'`) on an
    independent connection before returning, retrying a transport failure, or raising
-5. emit provider events with deterministic correlation columns/properties on the workflow session
+6. emit the terminal provider event with deterministic correlation columns/properties on the
+   workflow session
 
 SQLite single-writer fixtures and direct callers with an injected `ProviderCallRepository` retain
 caller-transactional persistence on the caller's session.
@@ -147,9 +150,12 @@ Because PostgreSQL workers execute workflows inside a long-lived workflow transa
   successful and returns the original response once without retrying.
 - Independent ledger-write failures raise `ProviderCallLedgerError` (`provider_ledger_start_failed`
   or `provider_ledger_finish_failed`), kept outside adapter exception classification and bypassing
-  transport retry, policy fallback, and workflow step retry. When the job fails for that error, the
-  implicated running row is closed atomically under the job row lock in the same transaction as job
-  failure and reservation release:
+  transport retry, policy fallback, and workflow step retry. The ledger error is also recorded on
+  the workflow session so a broken DB connection raising a `SQLAlchemyError` during unwinding
+  cannot mask the ledger failure identity. When the job fails (including rollback recovery and
+  fresh-connection handler terminalization), the implicated running row — plus any remaining
+  still-`running` rows for that job — is closed and its provider events are replayed atomically
+  under the job row lock in the same transaction as job failure and reservation release:
   - `failure_kind = 'not_dispatched'`, `error_code = 'provider_ledger_start_failed'` when an
     ambiguous start commit occurred before dispatch was prevented;
   - `failure_kind = 'outcome_unknown'`, `error_code = 'provider_ledger_finish_failed'` when the

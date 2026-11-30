@@ -19,6 +19,42 @@ from anytoolai_platform_core.providers.models import ProviderCallRecord, Provide
 from anytoolai_platform_core.providers.repository import ProviderCallRepository
 from anytoolai_platform_core.storage.transactions import transaction_boundary
 
+_SESSION_LEDGER_ERROR_KEY = "provider_call_ledger_error"
+WORKER_LEASE_LOST_PROVIDER_MESSAGE = "Worker stopped before the provider outcome was recorded."
+UNRECORDED_PROVIDER_OUTCOME_MESSAGE = "Provider call outcome could not be durably recorded."
+
+
+def record_session_ledger_error(
+    session: Session | None,
+    ledger_error: ProviderCallLedgerError,
+) -> None:
+    if session is not None:
+        session.info[_SESSION_LEDGER_ERROR_KEY] = ledger_error
+
+
+def clear_session_ledger_error(session: Session | None) -> None:
+    if session is not None:
+        session.info.pop(_SESSION_LEDGER_ERROR_KEY, None)
+
+
+def extract_ledger_error(
+    exc: BaseException | None,
+    *,
+    session: Session | None = None,
+) -> ProviderCallLedgerError | None:
+    seen: set[int] = set()
+    current = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, ProviderCallLedgerError):
+            return current
+        current = current.__cause__ if current.__cause__ is not None else current.__context__
+    if session is not None:
+        stored = session.info.get(_SESSION_LEDGER_ERROR_KEY)
+        if isinstance(stored, ProviderCallLedgerError):
+            return stored
+    return None
+
 
 def close_ledger_error_provider_call(
     session: Session,
@@ -35,6 +71,45 @@ def close_ledger_error_provider_call(
         completed_at=completed_at,
         provider_call_id=ledger_error.provider_call_id,
     )
+
+
+def close_and_replay_job_provider_calls(
+    session: Session,
+    *,
+    job_id: str,
+    completed_at: datetime | None,
+    ledger_error: ProviderCallLedgerError | None = None,
+    fallback_error_code: str = "workflow_execution_failed",
+    fallback_error_message_safe: str = UNRECORDED_PROVIDER_OUTCOME_MESSAGE,
+    replay_all_job_calls: bool = False,
+) -> int:
+    """Close stranded running provider calls for `job_id` and replay events in the same transaction.
+
+    Must be called under the job row lock inside the transaction committing job failure or
+    already-failed replay so neither running durable rows nor missing provider events can
+    be orphaned by a crash between recovery phases.
+    """
+    provider_call_repository = ProviderCallRepository(session)
+    event_log_repository = EventLogRepository(session)
+    closed = 0
+    if ledger_error is not None:
+        closed += close_ledger_error_provider_call(
+            session,
+            job_id=job_id,
+            ledger_error=ledger_error,
+            completed_at=completed_at,
+        )
+    closed += provider_call_repository.close_running_for_job(
+        job_id,
+        failure_kind="outcome_unknown",
+        error_code=fallback_error_code,
+        error_message_safe=fallback_error_message_safe,
+        completed_at=completed_at,
+    )
+    if replay_all_job_calls or closed > 0 or ledger_error is not None:
+        for call in provider_call_repository.list_for_job(job_id):
+            emit_recovered_provider_events(event_log_repository, call)
+    return closed
 
 
 def recover_provider_call_row_after_rollback(

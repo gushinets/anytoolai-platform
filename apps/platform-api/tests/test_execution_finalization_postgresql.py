@@ -32,6 +32,7 @@ from anytoolai_platform_core.events.emitter import EventEmitter
 from anytoolai_platform_core.events.repository import EventLogRepository
 from anytoolai_platform_core.handoffs.models import AcceptHandoffCommand
 from anytoolai_platform_core.providers.adapters.fake import FakeProviderAdapter
+from anytoolai_platform_core.providers.gateway import ProviderCallLedgerError, ProviderGateway
 from anytoolai_platform_core.providers.models import ProviderCallRecord, ProviderCallStatus
 from anytoolai_platform_core.providers.repository import DurableProviderCallLedger
 from anytoolai_platform_core.quotas.execution_repository import ExecutionReservationRepository
@@ -77,6 +78,7 @@ from anytoolai_platform_core.workflows.runner import (
     _recover_succeeded_workflow_row_after_rollback,
 )
 from anytoolai_platform_worker.composition import build_worker
+from anytoolai_platform_worker.handlers.run_workflow import RunWorkflowHandler
 from anytoolai_platform_worker.lease import AdvisoryJobLease
 from fastapi import FastAPI
 from test_execution_admission_postgresql import allowance, rows, start, without_scenario_config
@@ -1262,3 +1264,100 @@ def test_expiry_winning_success_recovery_preserves_causal_step_history(runtime, 
         "workflow.failed",
     ):
         assert sum(e["event_type"] == event_type for e in events) == 1
+
+
+def test_durable_finish_failure_with_invalidated_workflow_connection_closes_row_as_outcome_unknown(
+    runtime, monkeypatch
+):
+    factory, _, registry = runtime
+    acceptance = accepted(runtime)
+
+    dispatch_count = 0
+    delegate = FakeProviderAdapter(FIXTURE_ROOT)
+
+    class _CountingAdapter:
+        async def complete(self, request):
+            nonlocal dispatch_count
+            dispatch_count += 1
+            return await delegate.complete(request)
+
+    workflow_pid: int | None = None
+    original_request = ProviderGateway.request
+
+    async def _capture_workflow_pid(self, request, *, session=None):
+        nonlocal workflow_pid
+        if session is not None and workflow_pid is None:
+            workflow_pid = session.execute(sa.text("SELECT pg_backend_pid()")).scalar_one()
+        return await original_request(self, request, session=session)
+
+    def _fail_finish_and_break_workflow_connection(self, record):
+        del self, record
+        assert workflow_pid is not None
+        with transaction_boundary(factory) as killer:
+            terminated = killer.execute(
+                sa.text("SELECT pg_terminate_backend(:pid, 5000)"),
+                {"pid": workflow_pid},
+            ).scalar_one()
+        assert terminated is True
+        raise sa.exc.OperationalError(
+            "UPDATE platform.provider_calls",
+            {},
+            RuntimeError("connection lost during durable finish/readback"),
+        )
+
+    observed_handler_failures: list[tuple[Exception, ProviderCallLedgerError | None]] = []
+    original_persist_handler_failure = RunWorkflowHandler._persist_handler_failure
+
+    def _spy_persist_handler_failure(self, job_id, exc, *, ledger_error=None):
+        observed_handler_failures.append((exc, ledger_error))
+        return original_persist_handler_failure(self, job_id, exc, ledger_error=ledger_error)
+
+    monkeypatch.setattr(ProviderGateway, "request", _capture_workflow_pid)
+    monkeypatch.setattr(
+        DurableProviderCallLedger, "finish", _fail_finish_and_break_workflow_connection
+    )
+    monkeypatch.setattr(
+        RunWorkflowHandler, "_persist_handler_failure", _spy_persist_handler_failure
+    )
+
+    worker = build_worker(
+        session_factory=factory,
+        config_registry=registry,
+        provider_adapters={"fake": _CountingAdapter()},
+    )
+    try:
+        result = asyncio.run(worker.process_job(acceptance.job_id))
+    finally:
+        worker.dispose()
+
+    assert dispatch_count == 1
+    assert len(observed_handler_failures) == 1
+    handler_exc, preserved_ledger_error = observed_handler_failures[0]
+    assert isinstance(handler_exc, sa.exc.SQLAlchemyError)
+    assert not isinstance(handler_exc, ProviderCallLedgerError)
+    assert preserved_ledger_error is not None
+    assert preserved_ledger_error.code == "provider_ledger_finish_failed"
+
+    assert result is not None
+    assert result.status is JobStatus.failed
+    assert result.error_code == "provider_ledger_finish_failed"
+    assert_meter(runtime, acceptance, ReservationState.released, 0, 0)
+
+    provider_calls = rows(factory, provider_calls_table)
+    assert len(provider_calls) == 1
+    call = provider_calls[0]
+    assert call["id"] == preserved_ledger_error.provider_call_id
+    assert call["status"] is ProviderCallStatus.failed
+    assert call["failure_kind"] == "outcome_unknown"
+    assert call["error_code"] == "provider_ledger_finish_failed"
+    assert call["completed_at"] is not None
+
+    provider_events = [
+        ev for ev in rows(factory, event_log_table) if ev["provider_call_id"] == call["id"]
+    ]
+    assert [ev["event_type"] for ev in provider_events] == [
+        "provider.request_started",
+        "provider.request_failed",
+    ]
+    assert provider_events[1]["properties"]["failure_kind"] == "outcome_unknown"
+

@@ -37,8 +37,11 @@ from anytoolai_platform_core.providers.gateway import (
     ProviderGatewayExecutionError,
 )
 from anytoolai_platform_core.providers.gateway.recovery import (
-    close_ledger_error_provider_call,
-    emit_recovered_provider_events,
+    UNRECORDED_PROVIDER_OUTCOME_MESSAGE,
+    WORKER_LEASE_LOST_PROVIDER_MESSAGE,
+    clear_session_ledger_error,
+    close_and_replay_job_provider_calls,
+    extract_ledger_error,
 )
 from anytoolai_platform_core.providers.repository import ProviderCallRepository
 from anytoolai_platform_core.quotas.exhaustion import enqueue_exhaustion
@@ -160,15 +163,25 @@ class WorkflowJobService:
     ) -> JobRecord:
         replay = self._metered_terminal_replay(record, expected=JobStatus.running)
         if replay is not None:
-            if (
-                ledger_error is not None
-                and replay.status is JobStatus.failed
-                and replay.error_code == ledger_error.code
-            ):
-                self._close_ledger_error_row(
-                    replay.id,
-                    ledger_error=ledger_error,
+            if replay.status is JobStatus.failed:
+                matching_ledger_error = (
+                    ledger_error
+                    if ledger_error is not None and replay.error_code == ledger_error.code
+                    else None
+                )
+                replay_error_code = replay.error_code or error_code
+                close_and_replay_job_provider_calls(
+                    self._repository.session,
+                    job_id=replay.id,
                     completed_at=replay.completed_at or record.completed_at,
+                    ledger_error=matching_ledger_error,
+                    fallback_error_code=replay_error_code,
+                    fallback_error_message_safe=(
+                        WORKER_LEASE_LOST_PROVIDER_MESSAGE
+                        if replay_error_code == "worker_lease_lost"
+                        else UNRECORDED_PROVIDER_OUTCOME_MESSAGE
+                    ),
+                    replay_all_job_calls=matching_ledger_error is not None,
                 )
             return replay
 
@@ -179,10 +192,13 @@ class WorkflowJobService:
                 and current.status is JobStatus.failed
                 and current.error_code == ledger_error.code
             ):
-                self._close_ledger_error_row(
-                    current.id,
-                    ledger_error=ledger_error,
+                close_and_replay_job_provider_calls(
+                    self._repository.session,
+                    job_id=current.id,
                     completed_at=current.completed_at or record.completed_at,
+                    ledger_error=ledger_error,
+                    fallback_error_code=current.error_code or error_code,
+                    replay_all_job_calls=True,
                 )
                 return current
 
@@ -194,12 +210,21 @@ class WorkflowJobService:
             completed_at=record.completed_at or utc_now(),
         )
         updated = self._repository.mark_failed(failed_record)
-        if ledger_error is not None:
-            self._close_ledger_error_row(
-                updated.id,
-                ledger_error=ledger_error,
-                completed_at=updated.completed_at,
-            )
+        close_and_replay_job_provider_calls(
+            self._repository.session,
+            job_id=updated.id,
+            completed_at=updated.completed_at,
+            ledger_error=ledger_error,
+            fallback_error_code=error_code,
+            fallback_error_message_safe=(
+                WORKER_LEASE_LOST_PROVIDER_MESSAGE
+                if error_code == "worker_lease_lost"
+                else UNRECORDED_PROVIDER_OUTCOME_MESSAGE
+            ),
+            replay_all_job_calls=(
+                error_code == "worker_lease_lost" or ledger_error is not None
+            ),
+        )
         if updated.consumption_mode is JobConsumptionMode.reserved:
             release_execution(self._repository.session, updated.id)
         self._event_emitter.emit(
@@ -212,29 +237,6 @@ class WorkflowJobService:
             },
         )
         return updated
-
-    def _close_ledger_error_row(
-        self,
-        job_id: str,
-        *,
-        ledger_error: ProviderCallLedgerError,
-        completed_at: Any,
-    ) -> None:
-        closed = close_ledger_error_provider_call(
-            self._repository.session,
-            job_id=job_id,
-            ledger_error=ledger_error,
-            completed_at=completed_at,
-        )
-        if closed > 0:
-            stored = ProviderCallRepository(self._repository.session).get(
-                ledger_error.provider_call_id
-            )
-            if stored is not None:
-                emit_recovered_provider_events(
-                    EventLogRepository(self._repository.session),
-                    stored,
-                )
 
     def mark_failed_from_created(self, record: JobRecord, *, error_code: str) -> JobRecord:
         replay = self._metered_terminal_replay(record, expected=JobStatus.created)
@@ -446,6 +448,7 @@ class SequentialWorkflowRunner:
             context={},
             step_state={},
         )
+        clear_session_ledger_error(self._session)
         success_recovery_registered = False
         try:
             self._validate_workflow_input(
@@ -520,13 +523,14 @@ class SequentialWorkflowRunner:
         except Exception as exc:
             if success_recovery_registered:
                 raise
-            error_code = self._error_code_for_exception(exc)
-            ledger_error = exc if isinstance(exc, ProviderCallLedgerError) else None
+            ledger_error = extract_ledger_error(exc, session=self._session)
+            effective_exc = ledger_error if ledger_error is not None else exc
+            error_code = self._error_code_for_exception(effective_exc)
             failed_job = self._build_failed_job_record(
                 job,
                 state,
                 error_code=error_code,
-                error_message_safe=self._safe_error_message_for_exception(exc),
+                error_message_safe=self._safe_error_message_for_exception(effective_exc),
             )
             self._register_failure_recovery(
                 failed_job,
@@ -716,6 +720,9 @@ class SequentialWorkflowRunner:
                 )
                 raise
             except Exception as exc:
+                ledger_error = extract_ledger_error(exc, session=self._session)
+                effective_exc = ledger_error if ledger_error is not None else exc
+                error_code = self._error_code_for_exception(effective_exc)
                 last_action_run_id = self._latest_action_run_id(job.id, step.step_id)
                 state.step_state[step.step_id] = self._build_step_state(
                     step=step,
@@ -726,12 +733,10 @@ class SequentialWorkflowRunner:
                     last_action_run_id=last_action_run_id,
                     output_artifact_id=None,
                     skip_reason=None,
-                    error_code=self._error_code_for_exception(exc),
+                    error_code=error_code,
                 )
                 job = self._persist_job_state(job, state)
-                if attempt_index <= step.retry_count and not isinstance(
-                    exc, ProviderCallLedgerError
-                ):
+                if attempt_index <= step.retry_count and ledger_error is None:
                     continue
 
                 self._remember_failed_step(
@@ -739,7 +744,7 @@ class SequentialWorkflowRunner:
                     step=step,
                     action_type=action_config.action_type,
                     attempt_count=attempt_index,
-                    error_code=self._error_code_for_exception(exc),
+                    error_code=error_code,
                     action_run_id=last_action_run_id,
                     started_event_emitted=True,
                 )
@@ -747,7 +752,7 @@ class SequentialWorkflowRunner:
                     step_event_context,
                     step=step,
                     attempt_count=attempt_index,
-                    error_code=self._error_code_for_exception(exc),
+                    error_code=error_code,
                     action_run_id=last_action_run_id,
                 )
                 raise
@@ -1306,17 +1311,25 @@ def _recover_failed_workflow_row_after_rollback(
 
         existing = repository.get(record.id, for_update=True)
         if _release_terminal_recovery_reservation(recovery_session, record, existing):
-            if (
-                ledger_error is not None
-                and existing is not None
-                and existing.status is JobStatus.failed
-                and existing.error_code == ledger_error.code
-            ):
-                close_ledger_error_provider_call(
+            if existing is not None and existing.status is JobStatus.failed:
+                matching_ledger_error = (
+                    ledger_error
+                    if ledger_error is not None and existing.error_code == ledger_error.code
+                    else None
+                )
+                replay_error_code = existing.error_code or "workflow_execution_failed"
+                close_and_replay_job_provider_calls(
                     recovery_session,
                     job_id=record.id,
-                    ledger_error=ledger_error,
                     completed_at=existing.completed_at or record.completed_at,
+                    ledger_error=matching_ledger_error,
+                    fallback_error_code=replay_error_code,
+                    fallback_error_message_safe=(
+                        WORKER_LEASE_LOST_PROVIDER_MESSAGE
+                        if replay_error_code == "worker_lease_lost"
+                        else UNRECORDED_PROVIDER_OUTCOME_MESSAGE
+                    ),
+                    replay_all_job_calls=matching_ledger_error is not None,
                 )
             return
         recovered_record = _rebuild_failed_workflow_record_for_recovery(
@@ -1336,17 +1349,33 @@ def _recover_failed_workflow_row_after_rollback(
                 f"job {record.id} cannot recover failed workflow from {existing.status.value}"
             )
 
-        if ledger_error is not None and (
-            existing is None
-            or existing.status is JobStatus.running
-            or (existing.status is JobStatus.failed and existing.error_code == ledger_error.code)
-        ):
-            close_ledger_error_provider_call(
-                recovery_session,
-                job_id=record.id,
-                ledger_error=ledger_error,
-                completed_at=recovered_record.completed_at,
+        matching_ledger_error = (
+            ledger_error
+            if ledger_error is not None
+            and (
+                existing is None
+                or existing.status is JobStatus.running
+                or (
+                    existing.status is JobStatus.failed
+                    and existing.error_code == ledger_error.code
+                )
             )
+            else None
+        )
+        recovered_error_code = recovered_record.error_code or "workflow_execution_failed"
+        close_and_replay_job_provider_calls(
+            recovery_session,
+            job_id=record.id,
+            completed_at=recovered_record.completed_at,
+            ledger_error=matching_ledger_error,
+            fallback_error_code=recovered_error_code,
+            fallback_error_message_safe=(
+                WORKER_LEASE_LOST_PROVIDER_MESSAGE
+                if recovered_error_code == "worker_lease_lost"
+                else UNRECORDED_PROVIDER_OUTCOME_MESSAGE
+            ),
+            replay_all_job_calls=matching_ledger_error is not None,
+        )
 
         if record.consumption_mode is JobConsumptionMode.reserved:
             release_execution(recovery_session, record.id)

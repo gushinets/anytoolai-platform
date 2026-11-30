@@ -26,6 +26,8 @@ from anytoolai_platform_core.providers.gateway.events import (
 )
 from anytoolai_platform_core.providers.gateway.metadata import build_provider_call_metadata
 from anytoolai_platform_core.providers.gateway.recovery import (
+    clear_session_ledger_error,
+    record_session_ledger_error,
     recover_provider_call_events_after_rollback,
     recover_provider_call_row_after_rollback,
 )
@@ -119,6 +121,7 @@ class ProviderGateway:
             if self._durable_ledger is not None
             else self._resolve_provider_call_repository(session)
         )
+        clear_session_ledger_error(session)
         call_budget = self._call_budgets.setdefault(request.action_run_id, ProviderCallBudget())
         gateway_state = _GatewayAttemptState(
             repository=repository,
@@ -326,42 +329,37 @@ class ProviderGateway:
         context: Any,
         gateway_state: _GatewayAttemptState,
     ) -> tuple[ProviderCallRecord | None, dict[str, ProviderCallRecord] | None]:
-        stored: ProviderCallRecord | None = None
-        recovery_state: dict[str, ProviderCallRecord] | None = None
-        if gateway_state.durable_ledger is not None:
-            if gateway_state.should_persist:
-                self._register_provider_call_event_recovery(
-                    session=gateway_state.recovery_session,
-                    provider_call_id=provider_call.id,
-                    emit_events=self._event_emitter is not None,
-                )
-                try:
-                    stored = gateway_state.durable_ledger.create(provider_call)
-                except Exception as exc:
-                    raise ProviderCallLedgerError(
-                        error_code=ProviderLedgerErrorCode.start_failed,
-                        provider_call_id=provider_call.id,
-                    ) from exc
-            emit_provider_started(
-                self._event_emitter,
-                context,
-                provider_call=provider_call,
-            )
-            return stored, recovery_state
-
         emit_provider_started(
             self._event_emitter,
             context,
             provider_call=provider_call,
         )
-        if gateway_state.should_persist:
-            stored = gateway_state.repository.create(provider_call)
-            recovery_state = {"record": stored}
-            self._register_provider_call_recovery(
+        if not gateway_state.should_persist:
+            return None, None
+        if gateway_state.durable_ledger is not None:
+            self._register_provider_call_event_recovery(
                 session=gateway_state.recovery_session,
-                recovery_state=recovery_state,
+                provider_call_id=provider_call.id,
                 emit_events=self._event_emitter is not None,
             )
+            try:
+                stored = gateway_state.durable_ledger.create(provider_call)
+            except Exception as exc:
+                ledger_error = ProviderCallLedgerError(
+                    error_code=ProviderLedgerErrorCode.start_failed,
+                    provider_call_id=provider_call.id,
+                )
+                record_session_ledger_error(gateway_state.recovery_session, ledger_error)
+                raise ledger_error from exc
+            return stored, None
+
+        stored = gateway_state.repository.create(provider_call)
+        recovery_state = {"record": stored}
+        self._register_provider_call_recovery(
+            session=gateway_state.recovery_session,
+            recovery_state=recovery_state,
+            emit_events=self._event_emitter is not None,
+        )
         return stored, recovery_state
 
     async def _dispatch_adapter_attempt(
@@ -492,10 +490,12 @@ class ProviderGateway:
             try:
                 return gateway_state.durable_ledger.finish(target)
             except Exception as exc:
-                raise ProviderCallLedgerError(
+                ledger_error = ProviderCallLedgerError(
                     error_code=ProviderLedgerErrorCode.finish_failed,
                     provider_call_id=stored.id,
-                ) from exc
+                )
+                record_session_ledger_error(gateway_state.recovery_session, ledger_error)
+                raise ledger_error from exc
         return gateway_state.repository.update(target)
 
     def _update_provider_call_failure(
@@ -535,10 +535,12 @@ class ProviderGateway:
             try:
                 return gateway_state.durable_ledger.finish(target)
             except Exception as exc:
-                raise ProviderCallLedgerError(
+                ledger_error = ProviderCallLedgerError(
                     error_code=ProviderLedgerErrorCode.finish_failed,
                     provider_call_id=stored.id,
-                ) from exc
+                )
+                record_session_ledger_error(gateway_state.recovery_session, ledger_error)
+                raise ledger_error from exc
         return gateway_state.repository.update(target)
 
     def _resolved_request_from_policy(

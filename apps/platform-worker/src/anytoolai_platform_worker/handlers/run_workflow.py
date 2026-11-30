@@ -27,10 +27,11 @@ from anytoolai_platform_core.providers.gateway import (
     ProviderGatewayExecutionError,
 )
 from anytoolai_platform_core.providers.gateway.recovery import (
-    close_ledger_error_provider_call,
-    emit_recovered_provider_events,
+    UNRECORDED_PROVIDER_OUTCOME_MESSAGE,
+    WORKER_LEASE_LOST_PROVIDER_MESSAGE,
+    close_and_replay_job_provider_calls,
+    extract_ledger_error,
 )
-from anytoolai_platform_core.providers.repository import ProviderCallRepository
 from anytoolai_platform_core.quotas.finalization import SCENARIO_TERMINAL_ERROR
 from anytoolai_platform_core.scenarios.correlation import (
     build_scenario_identity_metadata,
@@ -129,8 +130,10 @@ class RunWorkflowHandler:
             self._sync_atom_lab_runtime_ids(job_id)
             return self._get(job_id)
 
+        active_session: Session | None = None
         try:
             with transaction_boundary(self._session_factory) as session:
+                active_session = session
                 job = JobRepository(session).get(job_id)
                 if job is None:
                     raise LookupError(f"job not found after claim: {job_id}")
@@ -164,7 +167,11 @@ class RunWorkflowHandler:
             self._persist_handler_cancellation(job_id)
             raise
         except Exception as exc:
-            self._persist_handler_failure(job_id, exc)
+            self._persist_handler_failure(
+                job_id,
+                exc,
+                ledger_error=extract_ledger_error(exc, session=active_session),
+            )
         finally:
             self._lease.release(job_id)
             self._sync_atom_lab_runtime_ids(job_id)
@@ -437,12 +444,20 @@ class RunWorkflowHandler:
             run_local_action_settings=run_local_settings,
         )
 
-    def _persist_handler_failure(self, job_id: str, exc: Exception) -> None:
+    def _persist_handler_failure(
+        self,
+        job_id: str,
+        exc: Exception,
+        *,
+        ledger_error: ProviderCallLedgerError | None = None,
+    ) -> None:
+        effective_ledger_error = ledger_error or extract_ledger_error(exc)
+        effective_exc = effective_ledger_error if effective_ledger_error is not None else exc
         self._persist_running_failure(
             job_id,
-            error_code=_safe_error_code(exc),
-            error_message_safe=_safe_error_message(exc),
-            ledger_error=exc if isinstance(exc, ProviderCallLedgerError) else None,
+            error_code=_safe_error_code(effective_exc),
+            error_message_safe=_safe_error_message(effective_exc),
+            ledger_error=effective_ledger_error,
         )
 
     def _persist_running_failure(
@@ -479,16 +494,34 @@ class RunWorkflowHandler:
                     error_code=error_code,
                     ledger_error=ledger_error,
                 )
-                if error_code == "worker_lease_lost":
-                    self._close_provider_calls_for_lease_loss(session, job)
                 scenario_error_code = error_code
             elif job.status is JobStatus.succeeded:
                 reconcile_succeeded_job = True
             elif job.status is not JobStatus.failed:
                 return
             else:
-                if ledger_error is not None and job.error_code == ledger_error.code:
-                    self._close_ledger_error_row_on_replay(session, job, ledger_error)
+                matching_ledger_error = (
+                    ledger_error
+                    if ledger_error is not None and job.error_code == ledger_error.code
+                    else None
+                )
+                replay_error_code = job.error_code or error_code
+                close_and_replay_job_provider_calls(
+                    session,
+                    job_id=job.id,
+                    completed_at=job.completed_at,
+                    ledger_error=matching_ledger_error,
+                    fallback_error_code=replay_error_code,
+                    fallback_error_message_safe=(
+                        WORKER_LEASE_LOST_PROVIDER_MESSAGE
+                        if replay_error_code == "worker_lease_lost"
+                        else UNRECORDED_PROVIDER_OUTCOME_MESSAGE
+                    ),
+                    replay_all_job_calls=(
+                        matching_ledger_error is not None
+                        or replay_error_code == "worker_lease_lost"
+                    ),
+                )
                 # A different error_code than what's already stored means this call
                 # didn't come from a repeat `terminate_orphaned_job` on the same
                 # orphan -- execution kept running past its lease being reclaimed and
@@ -535,37 +568,6 @@ class RunWorkflowHandler:
 
         if reconcile_succeeded_job:
             self._try_reconcile_succeeded_job_scenario(job_id)
-
-    @staticmethod
-    def _close_provider_calls_for_lease_loss(session: Session, job: JobRecord) -> None:
-        provider_call_repository = ProviderCallRepository(session)
-        provider_call_repository.close_running_for_job(
-            job.id,
-            failure_kind="outcome_unknown",
-            error_code="worker_lease_lost",
-            error_message_safe=_WORKER_LEASE_LOST_PROVIDER_MESSAGE,
-            completed_at=job.completed_at or utc_now(),
-        )
-        event_log_repository = EventLogRepository(session)
-        for call in provider_call_repository.list_for_job(job.id):
-            emit_recovered_provider_events(event_log_repository, call)
-
-    @staticmethod
-    def _close_ledger_error_row_on_replay(
-        session: Session,
-        job: JobRecord,
-        ledger_error: ProviderCallLedgerError,
-    ) -> None:
-        closed = close_ledger_error_provider_call(
-            session,
-            job_id=job.id,
-            ledger_error=ledger_error,
-            completed_at=job.completed_at,
-        )
-        if closed > 0:
-            stored = ProviderCallRepository(session).get(ledger_error.provider_call_id)
-            if stored is not None:
-                emit_recovered_provider_events(EventLogRepository(session), stored)
 
     def _complete_scenario_if_still_running(
         self,
@@ -710,9 +712,6 @@ def _redact(message: str) -> str:
     return normalized[:_MAX_SAFE_ERROR_MESSAGE_LENGTH]
 
 
-_WORKER_LEASE_LOST_PROVIDER_MESSAGE = (
-    "Worker stopped before the provider outcome was recorded."
-)
 _MAX_SAFE_ERROR_MESSAGE_LENGTH = 256
 _SECRET_KEYS = frozenset(
     {
