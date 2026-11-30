@@ -544,5 +544,5 @@ def test_check_quote_mode_and_extraction_coverage_contract() -> None:
         deliverables = next(field for field in fields if field["name"] == "deliverables")
         assert "Every distinct named output" in deliverables["description"]
         assert "unresolved dependencies" in deliverables["description"]
-    prompt = (PRODUCT_DIR / "prompts/compare.v1.md").read_text()
+    prompt = (PRODUCT_DIR / "prompts/compare.v1.md").read_text(encoding="utf-8")
     assert "When the flag is absent or false, omit `explanation`" in prompt

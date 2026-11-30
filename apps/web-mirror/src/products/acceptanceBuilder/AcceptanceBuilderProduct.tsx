@@ -10,6 +10,7 @@ import {
 import type { AttachProps } from "../runtime/attachSession";
 import type { ProductDefinition, ProductFieldsProps, ProductRunEvent } from "../runtime/productDefinition";
 import { MultiModeProduct } from "../shared/MultiModeProduct";
+import { hasAuthoredText } from "../shared/authoredText";
 import { TextAreaField } from "../shared/TextAreaField";
 import { AcceptanceBuilderResultView } from "./AcceptanceBuilderResult";
 import { extractCheckResult, extractDraftResult, hasCriteria, type AcceptanceBuilderResult } from "./parseAcceptanceBuilder";
@@ -82,6 +83,12 @@ function normalizeCheckValues(values: CheckValues): CheckValues {
   };
 }
 
+function checkTextError(value: string) {
+  return hasAuthoredText(value)
+    ? requiredBackendTrimmedFieldError(value, TEXT_MAX_LENGTH)
+    : { code: "required" as const };
+}
+
 export const checkDefinition: ProductDefinition<CheckValues, AcceptanceBuilderResult> = {
   productId: "acceptance_builder",
   scenarioId: "acceptance_builder.check_v1",
@@ -91,8 +98,8 @@ export const checkDefinition: ProductDefinition<CheckValues, AcceptanceBuilderRe
   emptyValues: { briefText: "", deliverableText: "" },
   validate: (values) =>
     collectFieldErrors<CheckValues>([
-      ["briefText", briefError(values)],
-      ["deliverableText", requiredBackendTrimmedFieldError(values.deliverableText, TEXT_MAX_LENGTH)],
+      ["briefText", checkTextError(values.briefText)],
+      ["deliverableText", checkTextError(values.deliverableText)],
     ]),
   normalizeValues: normalizeCheckValues,
   toInput: (values) => {

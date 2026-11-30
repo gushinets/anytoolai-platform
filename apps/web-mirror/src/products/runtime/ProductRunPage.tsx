@@ -395,6 +395,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // replay, its own independent, un-aborted controller.
   const controllerRef = useRef<AbortController | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
+  const pendingErrorFocusRef = useRef<(() => boolean) | null>(null);
   const resultHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const lastFocusedResultRef = useRef<string | null>(null);
   const activeInputRef = useRef<V | null>(null);
@@ -559,6 +560,12 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // run). Kept apart from `busy`, which alone drives the shell's "a run is in progress" warning: neither a
   // booting attach nor a handoff request is a run on screen yet.
   const locked = busy || attachBooting || handoffLocked;
+  useIsomorphicLayoutEffect(() => {
+    if (locked || !pendingErrorFocusRef.current) return;
+    const shouldFocus = pendingErrorFocusRef.current;
+    pendingErrorFocusRef.current = null;
+    if (shouldFocus()) formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [fieldErrors, locked]);
   // Always-current, same reasoning as `onEventRef` above -- `onLockedChange` itself is not a
   // dependency of the effect below (a new identity every render must not re-fire it).
   const onLockedChangeRef = useLatest(onLockedChange);
@@ -1071,13 +1078,10 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       setPendingStart(null);
       setDisplayedResult(null);
       setHandoffStatus("idle");
+      pendingErrorFocusRef.current = () =>
+        !controller?.signal.aborted && activeScenarioSessionIdRef.current === scenarioSessionId;
       setFieldErrors(currentErrors);
       setPhase({ kind: "idle" });
-      requestAnimationFrame(() => {
-        if (!controller?.signal.aborted && activeScenarioSessionIdRef.current === scenarioSessionId) {
-          formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
-        }
-      });
       return;
     }
     rejectedInputRef.current = null;
@@ -1170,13 +1174,10 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     for (const field in errors) {
       liveValidationFieldsRef.current.add(field);
     }
+    const hasErrors = Object.keys(errors).length > 0;
+    pendingErrorFocusRef.current = hasErrors ? () => true : null;
     setFieldErrors(errors);
-    if (Object.keys(errors).length > 0) {
-      requestAnimationFrame(() => {
-        formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
-      });
-      return;
-    }
+    if (hasErrors) return;
     const reuseExisting = reusesStart;
     if (quotaBlocksSubmit()) return;
     if (!reuseExisting && pendingStart) {

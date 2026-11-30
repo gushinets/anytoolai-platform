@@ -591,6 +591,30 @@ class TestCompareAndClassifyInputValidator:
                 }
             )
 
+    @pytest.mark.parametrize("strict", [False, True])
+    @pytest.mark.parametrize(
+        ("subject", "reference", "has_source"),
+        [
+            ("\u200b", "\ufeff", False),
+            ("\u200b", "PDF\ufeff", True),
+            ("PDF\u200b", "\ufeff", True),
+        ],
+    )
+    def test_requires_possible_authored_quote_only_in_strict_mode(
+        self, strict, subject, reference, has_source
+    ) -> None:
+        payload = {
+            "subject_text": subject,
+            "reference_text": reference,
+            "require_verbatim_evidence": strict,
+            "criteria": [{"id": "tone", "description": "d"}],
+        }
+        if strict and not has_source:
+            with pytest.raises(ActionInputValidationError, match="authored source text"):
+                self.validator.validate(input_payload=payload)
+        else:
+            self.validator.validate(input_payload=payload)
+
     def test_ignores_non_list_criteria_payload(self) -> None:
         self.validator.validate(input_payload={"criteria": "not-a-list"})
 

@@ -14,10 +14,16 @@ from ._shared import (
 
 
 class CompareAndClassifyInputValidator:
-    """Rejects A11 input.criteria with duplicate ids before any provider call is made -
-    a duplicate id would make the output.deltas full-coverage check ambiguous."""
+    """Rejects impossible strict evidence inputs and ambiguous duplicate criterion IDs."""
 
     def validate(self, *, input_payload: Mapping[str, Any]) -> None:
+        if input_payload.get("require_verbatim_evidence") is True and not any(
+            isinstance(value, str) and has_authored_text(value)
+            for value in (input_payload.get("subject_text"), input_payload.get("reference_text"))
+        ):
+            raise ActionInputValidationError(
+                "Action input validation failed: strict evidence requires authored source text."
+            )
         criteria = input_payload.get("criteria")
         if not isinstance(criteria, list):
             return

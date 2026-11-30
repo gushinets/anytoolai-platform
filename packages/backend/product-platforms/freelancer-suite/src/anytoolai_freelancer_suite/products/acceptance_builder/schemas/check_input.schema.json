@@ -5,18 +5,34 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 8000,
-      "pattern": "^\\S([\\s\\S]*\\S)?(?!\\n)$"
+      "pattern": "^\\S([\\s\\S]*\\S)?(?!\\n)$",
+      "allOf": [
+        {
+          "$ref": "#/$defs/authoredText"
+        }
+      ]
     },
     "deliverable_text": {
       "type": "string",
       "minLength": 1,
       "maxLength": 8000,
-      "pattern": "^\\S([\\s\\S]*\\S)?(?!\\n)$"
+      "pattern": "^\\S([\\s\\S]*\\S)?(?!\\n)$",
+      "allOf": [
+        {
+          "$ref": "#/$defs/authoredText"
+        }
+      ]
     }
   },
   "required": [
     "brief_text",
     "deliverable_text"
   ],
-  "additionalProperties": false
+  "additionalProperties": false,
+  "$defs": {
+    "authoredText": {
+      "type": "string",
+      "pattern": "[^\\u0000-\\u0020\\u007f-\\u00a0\\u00ad\\u034f\\u0600-\\u0605\\u061c\\u06dd\\u070f\\u0890-\\u0891\\u08e2\\u115f-\\u1160\\u1680\\u17b4-\\u17b5\\u180b-\\u180f\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u3000\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\ufff0-\\ufffb𑂽𑃍𓐰-𓐿𛲠-𛲣𝅳-𝅺󠀀-󠿿]"
+    }
+  }
 }

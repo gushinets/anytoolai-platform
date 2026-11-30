@@ -510,7 +510,7 @@ def test_cli_run_and_review_report_round_trip_preserves_json_data(monkeypatch, t
     assert evaluation.main() == 0
     collector.assert_called_once()
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["evidence_contract"] == "current"
+    assert manifest["evidence_contract"] == evaluation.EVIDENCE_CONTRACT
     key = case["id"] + "--1"
     saved = json.loads((out / f"{key}.json").read_text(encoding="utf-8"))
     assert saved == run
@@ -1127,7 +1127,7 @@ def test_check_review_enforces_authored_verbatim_evidence(quote, valid):
 
 
 def test_coverage_suite_preserves_semantic_review_controls():
-    cases = json.loads(evaluation.SUITE_PATHS["acceptance-coverage"].read_text())["cases"]
+    cases = json.loads(evaluation.SUITE_PATHS["acceptance-coverage"].read_text(encoding="utf-8"))["cases"]
     assert len(cases) == 12
     case = next(case for case in cases if case["id"] == "ANY613-DENTAL-RU-DRAFT")
     run = ab_record("ANY761-AB-D-RU-basic")
@@ -1156,3 +1156,39 @@ def test_coverage_suite_preserves_semantic_review_controls():
         for index in false_criteria:
             review["criteria"][case["criteria"][index]] = False
         assert evaluation.review_status(run, review) == ("FAIL" if false_criteria else "PASS")
+
+
+@pytest.mark.parametrize(
+    ("version", "schema_hash", "new_snapshot", "expected"),
+    [
+        ("current", "ce14623df715d4d33b6030aad11afe202d0075180ec0c84728e7be5c233a6b30", False, 0),
+        ("current", "d23b68014abb4dc4bf3abf6a43ad1602337a71857ce22a696cc66277ce0fb44e", False, 0),
+        ("current", "unknown", False, 1),
+        ("current", "ce14623df715d4d33b6030aad11afe202d0075180ec0c84728e7be5c233a6b30", True, 1),
+        ("verbatim-check-v1", "ce14623df715d4d33b6030aad11afe202d0075180ec0c84728e7be5c233a6b30", False, 1),
+    ],
+)
+def test_versioned_check_replay_uses_recorded_schema_provenance(
+    version, schema_hash, new_snapshot, expected, monkeypatch, tmp_path, capsys
+):
+    run = deepcopy(record())
+    hashes = {evaluation._CHECK_SCHEMA_PATH: schema_hash}
+    if new_snapshot:
+        hashes["configs/kernel/schemas/compare_classify_output.schema.json"] = "new"
+    run.update(attempt=1, snapshot={"source_sha256": hashes})
+    for delta in run["output"]["comparison"]["deltas"]:
+        delta["evidence"] = delta.pop("explanation")
+    key = run["case"]["id"] + "--1"
+    evaluation.write_json(tmp_path / "manifest.json", {
+        "cases": [run["case"]], "runs": [key], "snapshot": run["snapshot"], "evidence_contract": version
+    })
+    evaluation.write_json(tmp_path / (key + ".json"), run)
+    # Old reviewers evaluated explanatory evidence, not a separate explanation field.
+    review = evaluation.review_template(run, legacy_check=True)
+    review["reviewer"] = "archive-reviewer"
+    review["fields"] = dict.fromkeys(review["fields"], True)
+    review["criteria"] = dict.fromkeys(review["criteria"], True)
+    evaluation.write_json(tmp_path / (key + ".review.json"), review)
+    monkeypatch.setattr(sys, "argv", cli_args("report", tmp_path))
+    assert evaluation.main() == expected
+    assert ("PASS" if expected == 0 else "FAIL") in capsys.readouterr().out

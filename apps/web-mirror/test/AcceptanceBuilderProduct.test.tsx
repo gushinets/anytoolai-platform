@@ -146,6 +146,17 @@ describe("Acceptance Builder definitions", () => {
     });
   });
 
+  it("requires authored text in both Check fields without altering visible source text", () => {
+    const vectors = JSON.parse(readFileSync(resolve(FIXTURE_ROOT, "../../acceptance_builder_eval/authored_text.json"), "utf8")) as { blank: string[], text: string[] };
+    for (const value of vectors.blank) {
+      expect(checkDefinition.validate({ briefText: value, deliverableText: "PDF" }).briefText).toEqual({ code: "required" });
+      expect(checkDefinition.validate({ briefText: "PDF", deliverableText: value }).deliverableText).toEqual({ code: "required" });
+    }
+    const input = { briefText: "PDF\u200b", deliverableText: "\ufeffJSON" };
+    expect(checkDefinition.validate(input)).toEqual({});
+    expect(checkDefinition.toInput(input)).toEqual({ brief_text: input.briefText, deliverable_text: input.deliverableText });
+  });
+
   it("requires both texts in check mode", () => {
     expect(Object.keys(checkDefinition.validate({ briefText: "", deliverableText: "" })).sort()).toEqual([
       "briefText",

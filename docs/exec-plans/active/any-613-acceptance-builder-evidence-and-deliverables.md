@@ -5,8 +5,8 @@
 - State: active
 - Owner: agent
 - Created: 2026-11-28
-- Last updated: 2026-11-29
-- Review date: 2026-11-29
+- Last updated: 2026-11-30
+- Review date: 2026-11-30
 - Next action: review and accept the local ANY-613 implementation; multilingual live acceptance is deferred to [ANY-614](https://linear.app/paveldik/issue/ANY-614).
 - Blocker: none for the local implementation; the full-check environment failures remain recorded below.
 
@@ -52,3 +52,7 @@ Publish only verbatim comparison evidence with separate explanations and preserv
 
 - Review round 2: verify and address the strict evidence Unicode boundary. Reuse the existing authored-text predicate in the shared validator and publication schema; the evaluator inherits the publication check. Preserve original source text and historical read contracts. Run focused validator, publication and evaluator regressions.
 - Review round 2: reproduced the invisible-only source-excerpt acceptance (four regression failures before the fix); fixed strict validation and publication using the existing authored-text boundary, without changing legacy reads or normalizing quotes. All five new/expanded checks passed after the fix. Focused backend/product/eval regression suite exited 0: 1,202 passed, 6 conditional skips. Doctor, config/docs validation and generated-document drift checks passed. Live acceptance remains in ANY-614.
+
+- Review round 3 plan: reject impossible strict inputs before work, require authored text in both Check form/API fields, version Check evidence replay using recorded schema provenance, and address Windows UTF-8 and frontend focus timing failures. Preserve legacy reads and non-Check validation; verify targeted and shared runtime regressions.
+- Review round 3: both P2 findings fixed. Check requires authored text in each field at the API and form boundaries; shared strict A11 rejects impossible quote inputs before calling a provider. Legacy A11 is unchanged. The collector now emits `verbatim-check-v1`; old `current` Check manifests use explanatory evidence only when their recorded schema fingerprint matches a known pre-ANY-613 worker/collector version, never based on the response shape. Unknown/current strict snapshots remain strict.
+- CI review: previous Linux full-check and all product smokes passed remotely. Windows baseline failed on implicit encoding of the multilingual fixture; explicit UTF-8 was added on the changed reads. Frontend failed on a Brief Decoder focus race; shared runtime now focuses invalid fields after the React commit and unlock, with a regression that fires the animation frame synchronously. Local focused Python suite: 1,216 passed, 6 skipped; additional final replay/encoding checks: 7 passed under a non-UTF-8 default; input/schema boundary checks: 18 passed. Web Mirror: 1,215 passed, final deterministic focus checks: 2 passed. Typecheck, lint, config/docs and generated-doc checks passed. Remote CI needs a new run after push; no live calls made.

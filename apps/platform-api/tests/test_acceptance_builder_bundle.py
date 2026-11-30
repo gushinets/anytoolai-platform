@@ -179,6 +179,9 @@ def test_acceptance_builder_loads_through_the_real_default_bundle_set() -> None:
         (CHECK, {"brief_text": BRIEF_TEXT}),
         (CHECK, {"deliverable_text": DELIVERABLE_TEXT}),
         (CHECK, {"brief_text": BRIEF_TEXT, "deliverable_text": ""}),
+        (CHECK, {"brief_text": "\u200b", "deliverable_text": "\ufeff"}),
+        (CHECK, {"brief_text": "\ufeff", "deliverable_text": DELIVERABLE_TEXT}),
+        (CHECK, {"brief_text": BRIEF_TEXT, "deliverable_text": "\u200b"}),
         (CHECK, {"brief_text": BRIEF_TEXT, "deliverable_text": " padded "}),
         (CHECK, {"brief_text": BRIEF_TEXT, "deliverable_text": "y" * 8001}),
         (CHECK, {"brief_text": BRIEF_TEXT, "deliverable_text": DELIVERABLE_TEXT, "tone": "warm"}),
@@ -200,6 +203,7 @@ def test_input_schemas_accept_legitimate_edge_cases() -> None:
 
     jsonschema.validate({"brief_text": "x" * 8000, "deliverable_text": "y" * 8000}, schema)
     jsonschema.validate({"brief_text": "Line one.\nLine two.", "deliverable_text": "a\nb"}, schema)
+    jsonschema.validate({"brief_text": "PDF\u200b", "deliverable_text": "\ufeffJSON"}, schema)
 
 
 def _mutated(valid: dict[str, Any], mutate: Any) -> dict[str, Any]:
@@ -821,8 +825,12 @@ def test_check_retries_ungrounded_evidence(app, request_platform_api, session_fa
         (DRAFT, {"brief_text": BRIEF_TEXT, "deliverable_text": DELIVERABLE_TEXT}),
         (CHECK, {"brief_text": BRIEF_TEXT}),
         (CHECK, {"brief_text": BRIEF_TEXT, "deliverable_text": ""}),
+        (CHECK, {"brief_text": "\u200b", "deliverable_text": "\ufeff"}),
+        (CHECK, {"brief_text": "\ufeff", "deliverable_text": DELIVERABLE_TEXT}),
+        (CHECK, {"brief_text": BRIEF_TEXT, "deliverable_text": "\u200b"}),
     ],
-    ids=["draft_empty", "draft_untrimmed", "draft_extra_field", "check_missing", "check_empty"],
+    ids=["draft_empty", "draft_untrimmed", "draft_extra_field", "check_missing", "check_empty",
+         "check_both_invisible", "check_brief_invisible", "check_delivery_invisible"],
 )
 def test_invalid_input_is_rejected_at_start_before_any_job_or_provider_call(
     app: Any,
@@ -895,6 +903,8 @@ def test_output_rejects_independent_contradictory_recap(language, scenario):
 def test_python_and_published_authored_text_match_for_every_code_point():
     schema = _schema(OUTPUT_SCHEMA_REFS[DRAFT])
     pattern = re.compile(schema["$defs"]["authoredText"]["pattern"])
+    for ref in (INPUT_SCHEMA_REFS[CHECK], OUTPUT_SCHEMA_REFS[CHECK]):
+        assert _schema(ref)["$defs"]["authoredText"] == schema["$defs"]["authoredText"]
     for code in range(0x110000):
         character = chr(code)
         assert has_authored_text(character) == bool(pattern.search(character)), hex(code)
