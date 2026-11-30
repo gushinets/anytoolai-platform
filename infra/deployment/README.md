@@ -261,7 +261,13 @@ for the same key:
   2. Copy `infra/compose/.env.example` to `infra/compose/.env.prod` and fill in real values.
      `.env.prod` is gitignored (`.gitignore`'s `.env.*` rule) and picked up by `prod-up` via
      `--env-file`; `prod-fake-up` reads port overrides but replaces credentials and product selection
-     with disposable fake-smoke values before Compose. Dev commands never read it. `prod-status` and
+     with disposable fake-smoke values before Compose. It also removes the Portal service tokens
+     (`ANYTOOLAI_PORTAL_SERVICE_TOKEN`, `ANYTOOLAI_PORTAL_SERVICE_TOKEN_PREVIOUS`,
+     `ANYTOOLAI_PORTAL_ACCESS_SERVICE_TOKEN`) and `ANYTOOLAI_PORTAL_BASE_URL`, forces the
+     usage-read, access-invalidation and exhaustion-delivery flags to `false`, clears
+     `NEXT_PUBLIC_PORTAL_AUTHORIZE_URL`, and passes the committed empty
+     `infra/compose/prod-fake.env` so Compose never implicitly loads `infra/compose/.env`. Dev
+     commands never read it. `prod-status` and
      `prod-down` use safe render-only values so they still work if `.env.prod` is missing or
      damaged. Best for a persistent local/server setup where re-exporting every shell session
      is annoying.
