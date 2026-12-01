@@ -333,6 +333,11 @@ describe("translation resources", () => {
     expect(translate("quotaRemaining", { remaining: 5, limit: 10 })).toBe("Осталось 5 предложений из 10.");
   });
 
+  it("quotes the Portal account section title in the Portuguese paid-access hint", () => {
+    const translate = createTranslator({ locale: "pt", messages: { host: HOST_MESSAGES.pt }, namespace: "host" });
+    expect(translate("errors.paidAccessAccountHint")).toContain("«Meus produtos»");
+  });
+
   it("show each locale under its own untranslated name in the selector", () => {
     expect(LOCALE_NAMES).toEqual({
       en: "English",
