@@ -3,6 +3,7 @@
 // editing this file).
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import type { ReactNode } from "react";
 import { createTranslator } from "use-intl";
 import {
   forEachChild,
@@ -284,7 +285,7 @@ describe("translation resources", () => {
   });
 
   it("format without an ICU syntax error in every locale (e.g. a stray apostrophe before a placeholder)", () => {
-    const args = { product: "Product", field: "Field", remaining: 2, available: 1, reserved: 1, limit: 5, maxLength: 3, max: 4000, count: 2, text: "Text", time: "0:17", section: "My products" };
+    const args = { product: "Product", field: "Field", remaining: 2, available: 1, reserved: 1, limit: 5, maxLength: 3, max: 4000, count: 2, text: "Text", time: "0:17", section: "My products", portalSection: (chunks: ReactNode) => chunks };
     for (const bundle of bundles()) {
       for (const locale of LOCALES) {
         const messages = { [bundle.namespace]: bundle.byLocale[locale] };
@@ -296,7 +297,7 @@ describe("translation resources", () => {
             throw error;
           },
         });
-        const format = translate as unknown as (key: string, values: typeof args) => string;
+        const format = translate.rich as unknown as (key: string, values: typeof args) => ReactNode;
         for (const key of flatten(bundle.byLocale[locale]).keys()) {
           expect(() => format(key, args), `${bundle.name}/${locale}/${key}`).not.toThrow();
         }

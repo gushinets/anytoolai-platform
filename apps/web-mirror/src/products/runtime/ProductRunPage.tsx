@@ -1547,7 +1547,10 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     case "paid-access-denied": {
       const destination = portalPaidDenialDestination(productId);
       const accountHint = destination
-        ? th("errors.paidAccessAccountHint", { section: PORTAL_ACCOUNT_PRODUCTS_TITLES[destination.locale] })
+        ? th.rich("errors.paidAccessAccountHint", {
+          section: PORTAL_ACCOUNT_PRODUCTS_TITLES[destination.locale],
+          portalSection: (chunks) => <span lang={destination.locale}>{chunks}</span>,
+        })
         : th("errors.paidAccessAccountHintGeneric");
       error = (
         <ErrorState message={th("errors.paidAccessDenied")} embedded>

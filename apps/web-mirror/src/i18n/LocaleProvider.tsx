@@ -130,9 +130,16 @@ export function useLocale(): LocaleContextValue {
  * `use-intl`. Keys are dotted paths inside the namespace. */
 export type Translate = (key: string, values?: Record<string, string | number>) => string;
 
+type HostTranslate = Translate & {
+  rich(
+    key: string,
+    values: Record<string, string | number | ((chunks: ReactNode) => ReactNode)>,
+  ): ReactNode;
+};
+
 /** Generic runtime/result/error/validation messages owned by the shared host -- product vocabulary
  * such as tone labels belongs in each product's own namespace. */
-export function useHostT(): Translate {
+export function useHostT(): HostTranslate {
   return useTranslations("host");
 }
 

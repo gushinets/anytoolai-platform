@@ -41,7 +41,7 @@
     "quotaCapacityReserved": "La capacidad está ocupada temporalmente. Inténtalo de nuevo en un momento.",
     "paidAccessDenied": "No hay acceso de pago disponible para esta ejecución.",
     "openPortalProduct": "Abrir el producto en Portal",
-    "paidAccessAccountHint": "Si ya has pagado, comprueba tu acceso en la sección «{section}» de tu cuenta de Portal.",
+    "paidAccessAccountHint": "Si ya has pagado, comprueba tu acceso en la sección «<portalSection>{section}</portalSection>» de tu cuenta de Portal.",
     "paidAccessAccountHintGeneric": "Si ya has pagado, comprueba tu acceso en tu cuenta de Portal.",
     "paidAccessUnavailable": "Ahora mismo no se ha podido comprobar el acceso de pago. Inténtalo de nuevo.",
     "startFailed": "No se pudo iniciar {product}. Inténtelo de nuevo.",

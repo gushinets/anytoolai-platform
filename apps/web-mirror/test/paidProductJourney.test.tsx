@@ -109,6 +109,7 @@ it.each([
     portalLocale: "fr",
     message: "Paid access is not available for this run.",
     action: "Open product in Portal",
+    section: "Mes produits",
     hint: "If you have already paid, check your access under Mes produits in your Portal account.",
     retry: "Try again",
   },
@@ -118,6 +119,7 @@ it.each([
     portalLocale: "ru",
     message: "Paid access is not available for this run.",
     action: "Open product in Portal",
+    section: "Мои продукты",
     hint: "If you have already paid, check your access under Мои продукты in your Portal account.",
     retry: "Try again",
   },
@@ -127,11 +129,12 @@ it.each([
     portalLocale: "pt",
     message: "O acesso pago não está disponível para esta execução.",
     action: "Abrir o produto no Portal",
+    section: "Meus produtos",
     hint: "Se já pagou, verifique o acesso na secção «Meus produtos» da sua conta do Portal.",
     retry: "Tentar novamente",
   },
 ])("explains a definite paid denial for $scenarioId ($kernelLocale → $portalLocale)", async ({
-  scenarioId, kernelLocale, portalLocale, message, action, hint, retry,
+  scenarioId, kernelLocale, portalLocale, message, action, section, hint, retry,
 }) => {
   const productId = scenarioId.split(".")[0];
   window.localStorage.setItem(LOCALE_STORAGE_KEY, kernelLocale);
@@ -143,7 +146,10 @@ it.each([
   expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Test result" }));
   expect(screen.getByRole("link", { name: action }).getAttribute("href"))
     .toBe(`https://portal.invalid:8443/${portalLocale}/products/${productId}?from=paid-start-denied`);
-  expect(screen.getByText(hint)).toBeTruthy();
+  const sectionLabel = screen.getByText(section, { selector: "[lang]" });
+  expect(sectionLabel.getAttribute("lang")).toBe(portalLocale);
+  expect(sectionLabel.parentElement?.textContent).toBe(hint);
+  expect(sectionLabel.parentElement?.closest("[lang]")?.getAttribute("lang")).toBe(kernelLocale);
   expect(screen.queryByRole("button", { name: retry })).toBeNull();
   expect((screen.getByLabelText("Text") as HTMLTextAreaElement).value).toBe("Original input");
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Run" }).disabled).toBe(false);
