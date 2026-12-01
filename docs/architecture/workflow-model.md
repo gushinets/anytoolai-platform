@@ -235,8 +235,12 @@ Instead, the shared rollback executor runs explicit recovery phases:
 For reserved jobs, final artifact publication, job/scenario success and consumption recover through
 one critical `finalize_success` transaction using the retained immutable candidate. The final result
 has no independent artifact-only recovery commit. Recovery reads durable terminal state first;
-consumed/released decisions cannot be reversed. Action/provider/debug artifact recovery remains
-separate. Legacy/unmetered jobs retain their earlier row-recovery path. See [quota model](quota-model.md).
+consumed/released decisions cannot be reversed. Action and debug-artifact recovery (as well as
+caller-transactional `provider_calls` row recovery) remain separate; in durable PostgreSQL worker
+mode, `platform.provider_calls` rows commit independently through `DurableProviderCallLedger` while
+missing provider events are backfilled atomically inside that terminalization / `finalize_success`
+recovery transaction. Legacy/unmetered jobs retain their earlier row-recovery path. See
+[quota model](quota-model.md).
 
 For a failed workflow, the ordered replay contract is:
 

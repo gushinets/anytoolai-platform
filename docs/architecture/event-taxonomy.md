@@ -151,7 +151,9 @@ and workflow commit can therefore leave a committed `provider_calls` row tempora
 without its corresponding event until recovery runs. Rollback recovery and worker lease recovery
 idempotently backfill all missing `provider.request_started` and terminal provider events from
 those committed rows atomically in the same transaction as job terminalization and reservation
-release (see [provider gateway](provider-gateway.md) and [runtime storage](runtime-storage.md)).
+finalization, where applicable (consumption on successful canonical publication; release without
+debit on failure, cancellation, or lease loss; preserving any already-terminal idempotent
+decision) (see [provider gateway](provider-gateway.md) and [runtime storage](runtime-storage.md)).
 
 Escaped rollback recovery is part of this durability contract, not a best-effort convenience. When
 runtime code reconstructs durable history after a transaction rollback, the recovered event set must

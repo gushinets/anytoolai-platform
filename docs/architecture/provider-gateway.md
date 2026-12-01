@@ -156,7 +156,9 @@ Because PostgreSQL workers execute workflows inside a long-lived workflow transa
   cancellation, or rollback recovery for failure/cancellation/success), any remaining
   still-`running` rows for that job are closed (on failure/cancellation) and all missing
   started/terminal provider events for the job's provider calls are replayed atomically under the
-  job row lock in the same transaction as terminalization and reservation release:
+  job row lock in the same transaction as job terminalization and reservation finalization, where
+  applicable (consumption on successful canonical publication; release without debit on failure,
+  cancellation, or lease loss; preserving any already-terminal idempotent decision):
   - `failure_kind = 'not_dispatched'`, `error_code = 'provider_ledger_start_failed'` when an
     ambiguous start commit occurred before dispatch was prevented;
   - `failure_kind = 'outcome_unknown'`, `error_code = 'provider_ledger_finish_failed'` when the
