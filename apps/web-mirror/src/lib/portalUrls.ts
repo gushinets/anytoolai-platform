@@ -1,4 +1,6 @@
-export function configuredPortalAuthorizationUrl(): URL | null {
+import { isLocale, type Locale } from "../i18n";
+
+export function configuredPortalAuthorization(): { url: URL; locale: Locale } | null {
   const configured = process.env.NEXT_PUBLIC_PORTAL_AUTHORIZE_URL;
   if (!configured) return null;
 
@@ -9,16 +11,18 @@ export function configuredPortalAuthorizationUrl(): URL | null {
     if (error instanceof TypeError) return null;
     throw error;
   }
+  const locale = /^\/([^/]+)\/backend\/authorize$/.exec(url.pathname)?.[1];
   if ((url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) ||
-    url.username || url.password || url.search || url.hash || !/^\/(en|fr|it|de|es|ru|pt)\/backend\/authorize$/.test(url.pathname)) return null;
-  return url;
+    url.username || url.password || url.search || url.hash || locale === undefined || !isLocale(locale)) return null;
+  return { url, locale };
 }
 
-export function portalPaidDenialUrl(productId: string): string | null {
-  const url = configuredPortalAuthorizationUrl();
-  if (url === null) return null;
-  const locale = url.pathname.split("/")[1];
+export function portalPaidDenialDestination(productId: string): { href: string; locale: Locale } | null {
+  const authorization = configuredPortalAuthorization();
+  if (authorization === null) return null;
+
+  const { url, locale } = authorization;
   url.pathname = `/${locale}/products/${encodeURIComponent(productId)}`;
   url.searchParams.set("from", "paid-start-denied");
-  return url.href;
+  return { href: url.href, locale };
 }

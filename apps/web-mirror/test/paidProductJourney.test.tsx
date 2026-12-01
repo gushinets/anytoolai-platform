@@ -6,6 +6,7 @@ import { ProductRunPage } from "../src/products/runtime/ProductRunPage";
 import { MultiModeProduct } from "../src/products/shared/MultiModeProduct";
 import { createPlatformApiClient, getPlatformApiClient } from "../src/lib/apiClient";
 import { getPaidPersistence, getPortalIdentity, installPortalSession, requirePortalAuthorization, synchronizePortalIdentity, tabStorage } from "../src/lib/portalSession";
+import { LOCALE_STORAGE_KEY } from "../src/i18n/localeStorage";
 import { beginPortalAuthorization, completePortalAuthorization, readPortalContinuation } from "../src/lib/portalAuthorization";
 import { PortalIdentityBoundary } from "../src/components/PortalIdentityBoundary";
 import { PortalSessionFlow } from "../src/components/PortalSessionFlow";
@@ -102,33 +103,68 @@ async function submitPaidStart(scenarioId = ids.scenarioId) {
 }
 
 it.each([
-  ["proposal_ai.generate_v1", "fr", "proposal_ai"],
-  ["brief_decoder.decode_v1", "ru", "brief_decoder"],
-])("explains a definite paid denial for %s and links to the Portal product", async (scenarioId, locale, productId) => {
-  vi.stubEnv("NEXT_PUBLIC_PORTAL_AUTHORIZE_URL", `https://portal.invalid:8443/${locale}/backend/authorize`);
+  {
+    scenarioId: "proposal_ai.generate_v1",
+    kernelLocale: "en",
+    portalLocale: "fr",
+    message: "Paid access is not available for this run.",
+    action: "Open product in Portal",
+    hint: "If you have already paid, check your access under Mes produits in your Portal account.",
+    retry: "Try again",
+  },
+  {
+    scenarioId: "brief_decoder.decode_v1",
+    kernelLocale: "en",
+    portalLocale: "ru",
+    message: "Paid access is not available for this run.",
+    action: "Open product in Portal",
+    hint: "If you have already paid, check your access under Мои продукты in your Portal account.",
+    retry: "Try again",
+  },
+  {
+    scenarioId: "brief_decoder.decode_v1",
+    kernelLocale: "pt",
+    portalLocale: "pt",
+    message: "O acesso pago não está disponível para esta execução.",
+    action: "Abrir o produto no Portal",
+    hint: "Se já pagou, verifique o acesso na secção «Meus produtos» da sua conta do Portal.",
+    retry: "Tentar novamente",
+  },
+])("explains a definite paid denial for $scenarioId ($kernelLocale → $portalLocale)", async ({
+  scenarioId, kernelLocale, portalLocale, message, action, hint, retry,
+}) => {
+  const productId = scenarioId.split(".")[0];
+  window.localStorage.setItem(LOCALE_STORAGE_KEY, kernelLocale);
+  vi.stubEnv("NEXT_PUBLIC_PORTAL_AUTHORIZE_URL", `https://portal.invalid:8443/${portalLocale}/backend/authorize`);
   routeFetch(scenarioId, () => errorResponse(403, "paid_access_denied"));
   const client = await submitPaidStart(scenarioId);
 
-  await screen.findByText("Paid access is not available for this run.");
+  await screen.findByText(message);
   expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Test result" }));
-  expect(screen.getByRole("link", { name: "Open product in Portal" }).getAttribute("href"))
-    .toBe(`https://portal.invalid:8443/${locale}/products/${productId}?from=paid-start-denied`);
-  expect(screen.getByText("If you have already paid, check your access under My products in your Portal account.")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  expect(screen.getByRole("link", { name: action }).getAttribute("href"))
+    .toBe(`https://portal.invalid:8443/${portalLocale}/products/${productId}?from=paid-start-denied`);
+  expect(screen.getByText(hint)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: retry })).toBeNull();
   expect((screen.getByLabelText("Text") as HTMLTextAreaElement).value).toBe("Original input");
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Run" }).disabled).toBe(false);
   expect(readPaidStartRecovery(getPaidPersistence(client)!, productId)).toBeNull();
   expect(starts).toHaveLength(1);
 });
 
-it.each([undefined, "not a URL", "https://portal.invalid/ru/backend/authorize?unexpected=1"])(
-  "explains a paid denial without a product link when the Portal URL is invalid or missing (%s)",
+it.each([
+  undefined,
+  "not a URL",
+  "https://portal.invalid/ru/backend/authorize?unexpected=1",
+  "https://portal.invalid/xx/backend/authorize",
+])(
+  "explains a paid denial with a generic account hint when the Portal URL is invalid or missing (%s)",
   async (authorizeUrl) => {
     vi.stubEnv("NEXT_PUBLIC_PORTAL_AUTHORIZE_URL", authorizeUrl);
     routeFetch(ids.scenarioId, () => errorResponse(403, "paid_access_denied"));
     await submitPaidStart();
     await screen.findByText("Paid access is not available for this run.");
     expect(screen.queryByRole("link", { name: "Open product in Portal" })).toBeNull();
+    expect(screen.getByText("If you have already paid, check your access in your Portal account.")).toBeTruthy();
   },
 );
 

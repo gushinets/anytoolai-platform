@@ -284,7 +284,7 @@ describe("translation resources", () => {
   });
 
   it("format without an ICU syntax error in every locale (e.g. a stray apostrophe before a placeholder)", () => {
-    const args = { product: "Product", field: "Field", remaining: 2, available: 1, reserved: 1, limit: 5, maxLength: 3, max: 4000, count: 2, text: "Text", time: "0:17" };
+    const args = { product: "Product", field: "Field", remaining: 2, available: 1, reserved: 1, limit: 5, maxLength: 3, max: 4000, count: 2, text: "Text", time: "0:17", section: "My products" };
     for (const bundle of bundles()) {
       for (const locale of LOCALES) {
         const messages = { [bundle.namespace]: bundle.byLocale[locale] };
@@ -331,11 +331,6 @@ describe("translation resources", () => {
     expect(translate("quotaRemaining", { remaining: 1, limit: 10 })).toBe("Осталось 1 предложение из 10.");
     expect(translate("quotaRemaining", { remaining: 2, limit: 10 })).toBe("Осталось 2 предложения из 10.");
     expect(translate("quotaRemaining", { remaining: 5, limit: 10 })).toBe("Осталось 5 предложений из 10.");
-  });
-
-  it("quotes the Portal account section title in the Portuguese paid-access hint", () => {
-    const translate = createTranslator({ locale: "pt", messages: { host: HOST_MESSAGES.pt }, namespace: "host" });
-    expect(translate("errors.paidAccessAccountHint")).toContain("«Meus produtos»");
   });
 
   it("show each locale under its own untranslated name in the selector", () => {

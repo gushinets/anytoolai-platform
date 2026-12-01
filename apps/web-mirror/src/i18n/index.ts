@@ -9,4 +9,5 @@ export {
   type Translate,
 } from "./LocaleProvider";
 export { LOCALES, LOCALE_NAMES, isLocale, type Locale } from "./locales";
+export { PORTAL_ACCOUNT_PRODUCTS_TITLES } from "./portalAccount";
 export type { Shape } from "./messageTypes";

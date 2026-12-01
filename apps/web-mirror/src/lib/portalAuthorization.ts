@@ -1,5 +1,5 @@
 import { portalConsumerId } from "./portalConsumer";
-import { configuredPortalAuthorizationUrl } from "./portalUrls";
+import { configuredPortalAuthorization } from "./portalUrls";
 import { consumePortalCallback, exchangePortalSession, PlatformApiClient, preparePortalAuthorization, validatePortalReturnTarget } from "@anytoolai/ce-kit";
 import { getRegisteredProduct } from "../products/registry";
 import { installPortalSession, requirePortalAuthorization, synchronizePortalIdentity, tabStorage } from "./portalSession";
@@ -22,8 +22,9 @@ export function rememberPortalContinuation(target: string): void {
 
 export async function beginPortalAuthorization(target: string): Promise<string> {
   const returnTarget = validateReturnTarget(target);
-  const url = configuredPortalAuthorizationUrl();
-  if (!returnTarget || url === null) throw new Error("portal_authorization_invalid");
+  const authorization = configuredPortalAuthorization();
+  if (!returnTarget || authorization === null) throw new Error("portal_authorization_invalid");
+  const { url } = authorization;
   synchronizePortalIdentity();
   if (!requirePortalAuthorization()) throw new Error("portal_storage_unavailable");
   const identity = synchronizePortalIdentity();

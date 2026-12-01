@@ -32,7 +32,7 @@ import {
 } from "@anytoolai/ce-kit";
 import { ErrorState } from "../../components/ErrorState";
 import { DataProcessingNotice, DATA_NOTICE_ID } from "../../components/DataProcessingNotice";
-import { LanguageSwitcher, useHostT, useProductT } from "../../i18n";
+import { LanguageSwitcher, PORTAL_ACCOUNT_PRODUCTS_TITLES, useHostT, useProductT } from "../../i18n";
 import { getClientStorage } from "./clientStorage";
 import { webBaseUrlFromProductLocation } from "../../lib/hostUrls";
 import { forgetChosenAttachSession, preferSavedOwnRun, type AttachProps } from "./attachSession";
@@ -41,7 +41,7 @@ import { callSafely } from "./callSafely";
 import { ProductSelectionStatus, useProductSelection, type ProductSelection } from "./useProductSelection";
 import { isProductEnabled } from "./enabledProducts";
 import { useLatest } from "./useLatest";
-import { portalPaidDenialUrl } from "../../lib/portalUrls";
+import { portalPaidDenialDestination } from "../../lib/portalUrls";
 import { getPaidPersistence } from "../../lib/portalSession";
 import type { FieldError } from "./fieldValidation";
 import { ProductQuotaStore, UNKNOWN_QUOTA, type QuotaAdmission } from "./quotaAdmission";
@@ -1545,11 +1545,14 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     case "quota-exhausted":
       break;
     case "paid-access-denied": {
-      const href = portalPaidDenialUrl(productId);
+      const destination = portalPaidDenialDestination(productId);
+      const accountHint = destination
+        ? th("errors.paidAccessAccountHint", { section: PORTAL_ACCOUNT_PRODUCTS_TITLES[destination.locale] })
+        : th("errors.paidAccessAccountHintGeneric");
       error = (
         <ErrorState message={th("errors.paidAccessDenied")} embedded>
-          {href ? <a href={href} referrerPolicy="no-referrer">{th("errors.openPortalProduct")}</a> : null}
-          <p>{th("errors.paidAccessAccountHint")}</p>
+          {destination ? <a href={destination.href} referrerPolicy="no-referrer">{th("errors.openPortalProduct")}</a> : null}
+          <p>{accountHint}</p>
         </ErrorState>
       );
       break;
