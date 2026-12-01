@@ -4,7 +4,12 @@ Event log is a core runtime contract.
 
 It is not an optional analytics afterthought, and runtime-owned execution code is responsible for
 emitting platform events as durable history inside the same transaction boundary as the state
-changes that produced them.
+changes that produced them — with one narrow, explicit exception for durable PostgreSQL worker
+`platform.provider_calls` rows (see below and [provider gateway](provider-gateway.md)), where
+events stay workflow-transactional on the normal path and missing provider events are replayed
+atomically with terminalization during rollback or lease recovery. Caller-transactional provider
+mode, job/quota state transitions, and all other runtime events retain the strict same-transaction
+guarantee.
 
 ## Required dimensions where applicable
 
@@ -136,6 +141,17 @@ For provider events, the event log must persist deterministic correlation to
 `physical_call_index`, and auxiliary `pydantic_run_id` / `litellm_response_id` when present.
 These domain events are emitted by runtime-owned execution flow and do not depend on LiteLLM
 callbacks or PydanticAI tracing.
+
+In caller-transactional mode (`ProviderCallRepository`), provider events commit in the same
+transaction as their `platform.provider_calls` row. In durable PostgreSQL worker mode
+(`DurableProviderCallLedger`), `platform.provider_calls` start and terminal states commit on an
+independent ledger connection so attempts survive abrupt worker kills (`SIGKILL`) while provider
+events remain workflow-transactional on the normal path; a crash between a durable ledger commit
+and workflow commit can therefore leave a committed `provider_calls` row temporarily visible
+without its corresponding event until recovery runs. Rollback recovery and worker lease recovery
+idempotently backfill all missing `provider.request_started` and terminal provider events from
+those committed rows atomically in the same transaction as job terminalization and reservation
+release (see [provider gateway](provider-gateway.md) and [runtime storage](runtime-storage.md)).
 
 Escaped rollback recovery is part of this durability contract, not a best-effort convenience. When
 runtime code reconstructs durable history after a transaction rollback, the recovered event set must

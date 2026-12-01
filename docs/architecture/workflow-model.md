@@ -217,13 +217,19 @@ Real action executions still emit their normal action/provider/artifact events t
 
 ## Escaped rollback recovery
 
-MVP-A still uses simple sequential execution inside one caller-owned `transaction_boundary()`.
-When a workflow exception escapes that boundary after some rows or events were already flushed,
-runtime code does not rely on ad hoc callback registration order to repair durable history.
+MVP-A still uses simple sequential execution inside one caller-owned `transaction_boundary()`,
+with the explicit exception that PostgreSQL workers commit `platform.provider_calls` start and
+terminal state independently through `DurableProviderCallLedger` so in-flight and earlier provider
+attempts survive abrupt worker kills (`SIGKILL`) and workflow rollbacks (see
+[provider gateway](provider-gateway.md) and [runtime storage](runtime-storage.md)). When a
+workflow exception escapes that boundary after some rows or events were already flushed, runtime
+code does not rely on ad hoc callback registration order to repair durable history.
 
 Instead, the shared rollback executor runs explicit recovery phases:
 
-1. recover durable runtime rows and terminal decisions;
+1. recover durable runtime rows and terminal decisions (in durable PostgreSQL mode, closing any
+   stranded `running` provider calls and replaying missing provider events atomically with job
+   terminalization rather than overwriting committed ledger rows);
 2. replay only the missing lifecycle events in causal order.
 
 For reserved jobs, final artifact publication, job/scenario success and consumption recover through
