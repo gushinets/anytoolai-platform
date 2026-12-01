@@ -1905,3 +1905,223 @@ def test_caller_transactional_caught_cancellation_repairs_missing_terminal_event
     ]
     assert events[1]["properties"]["failure_kind"] == "cancelled"
     assert events[1]["properties"]["error_code"] == "provider_request_cancelled"
+
+    # 2) Persistent terminal-event rejection inside a still-usable caller transaction:
+    #    repair also fails, so the session is marked rollback-only and commit fails closed
+    #    instead of committing an incomplete row/event pair.
+    class _PersistentRejectEventLogRepository(EventLogRepository):
+        def create(
+            self,
+            record: Any,
+            *,
+            allow_existing_event_id: bool = False,
+        ) -> Any:
+            if record.event_type == "provider.request_failed":
+                raise RuntimeError("persistent provider.request_failed rejection")
+            return super().create(record, allow_existing_event_id=allow_existing_event_id)
+
+    primary2 = _CancelPrimaryAdapter()
+    fallback2 = _CountingFakeAdapter()
+    job_id_2 = ""
+    with pytest.raises(ProviderCallEventError) as event_commit_exc:
+        with transaction_boundary(session_factory) as session:
+            scenario_session2, job2, action_run2 = seed_runtime_chain(session)
+            job_id_2 = job2.id
+            gateway2 = ProviderGateway(
+                {"primary_fake": primary2, "fallback_fake": fallback2},
+                policy_resolver=_durable_retry_and_fallback_policies(),
+                provider_call_repository=ProviderCallRepository(session),
+                event_emitter=EventEmitter(_PersistentRejectEventLogRepository(session)),
+            )
+            with pytest.raises(asyncio.CancelledError):
+                asyncio.run(
+                    gateway2.request(
+                        build_request(
+                            scenario_session2,
+                            job2,
+                            action_run2,
+                            provider_policy_ref="durable_primary_v1",
+                        ),
+                        session=session,
+                    )
+                )
+    assert event_commit_exc.value.code == "provider_event_emit_failed"
+    assert len(primary2.calls) == 1
+    assert len(fallback2.calls) == 0
+    with transaction_boundary(session_factory) as session:
+        calls2 = ProviderCallRepository(session).list_for_job(job_id_2)
+        assert len(calls2) == 1
+        assert calls2[0].status is ProviderCallStatus.failed
+        assert calls2[0].failure_kind == "cancelled"
+        assert calls2[0].error_code == "provider_request_cancelled"
+        events2 = list(
+            session.execute(
+                sa.select(event_log_table)
+                .where(event_log_table.c.provider_call_id == calls2[0].id)
+                .order_by(event_log_table.c.timestamp, event_log_table.c.event_id)
+            ).mappings()
+        )
+    assert [row["event_type"] for row in events2] == [
+        "provider.request_started",
+        "provider.request_failed",
+    ]
+    assert events2[1]["properties"]["failure_kind"] == "cancelled"
+    assert events2[1]["properties"]["error_code"] == "provider_request_cancelled"
+
+    # 2b) Real SQLite statement-level RAISE(ABORT) trigger rejecting provider.request_failed
+    #     (outer transaction stays committable in SQLite, nested savepoint rolls back only
+    #     the INSERT): injected-repository caller without rollback recovery must still fail
+    #     closed at commit and leave zero incomplete call/event rows committed.
+    sqlite_engine = sa.create_engine(
+        "sqlite:///:memory:",
+        future=True,
+        execution_options={"schema_translate_map": {"platform": None}},
+    )
+    try:
+        event_log_table.metadata.create_all(sqlite_engine)
+        with sqlite_engine.begin() as conn:
+            conn.execute(
+                sa.text(
+                    "CREATE TRIGGER reject_provider_failed "
+                    "BEFORE INSERT ON event_log "
+                    "WHEN NEW.event_type = 'provider.request_failed' "
+                    "BEGIN "
+                    "SELECT RAISE(ABORT, 'reject terminal provider event'); "
+                    "END;"
+                )
+            )
+        sqlite_factory = build_session_factory(sqlite_engine)
+        primary_sqlite = _CancelPrimaryAdapter()
+        fallback_sqlite = _CountingFakeAdapter()
+        sqlite_job_id = ""
+        with pytest.raises(ProviderCallEventError) as sqlite_commit_exc:
+            with transaction_boundary(sqlite_factory) as session:
+                scenario_s, job_s, action_s = seed_runtime_chain(session)
+                sqlite_job_id = job_s.id
+                gateway_s = ProviderGateway(
+                    {"primary_fake": primary_sqlite, "fallback_fake": fallback_sqlite},
+                    policy_resolver=_durable_retry_and_fallback_policies(),
+                    provider_call_repository=ProviderCallRepository(session),
+                    event_emitter=EventEmitter(EventLogRepository(session)),
+                )
+                with pytest.raises(asyncio.CancelledError):
+                    asyncio.run(
+                        gateway_s.request(
+                            build_request(
+                                scenario_s,
+                                job_s,
+                                action_s,
+                                provider_policy_ref="durable_primary_v1",
+                            ),
+                        )
+                    )
+        assert sqlite_commit_exc.value.code == "provider_event_emit_failed"
+        assert len(primary_sqlite.calls) == 1
+        assert len(fallback_sqlite.calls) == 0
+        with transaction_boundary(sqlite_factory) as session:
+            assert ProviderCallRepository(session).list_for_job(sqlite_job_id) == []
+            sqlite_events = list(
+                session.execute(
+                    sa.select(event_log_table).where(event_log_table.c.job_id == sqlite_job_id)
+                ).mappings()
+            )
+        assert sqlite_events == []
+    finally:
+        sqlite_engine.dispose()
+
+    # 3) Recoverable caller-mode row-update failure during cancellation (session stays usable
+    #    while the DB row is still `running`): caught cancellation must fail closed at commit
+    #    rather than committing a still-`running` row.
+    class _FailUpdateProviderCallRepository(ProviderCallRepository):
+        def update(self, record: ProviderCallRecord) -> ProviderCallRecord:
+            raise RuntimeError("recoverable caller-mode row update failure")
+
+    # 3a) Injected-repository caller without rollback recovery: commit fails closed and rolls
+    #     back cleanly with zero rows committed (no `running` row committed).
+    primary3 = _CancelPrimaryAdapter()
+    fallback3 = _CountingFakeAdapter()
+    job_id_3 = ""
+    with pytest.raises(ProviderCallLedgerError) as update_commit_exc:
+        with transaction_boundary(session_factory) as session:
+            scenario_session3, job3, action_run3 = seed_runtime_chain(session)
+            job_id_3 = job3.id
+            gateway3 = ProviderGateway(
+                {"primary_fake": primary3, "fallback_fake": fallback3},
+                policy_resolver=_durable_retry_and_fallback_policies(),
+                provider_call_repository=_FailUpdateProviderCallRepository(session),
+                event_emitter=EventEmitter(EventLogRepository(session)),
+            )
+            with pytest.raises(asyncio.CancelledError):
+                asyncio.run(
+                    gateway3.request(
+                        build_request(
+                            scenario_session3,
+                            job3,
+                            action_run3,
+                            provider_policy_ref="durable_primary_v1",
+                        ),
+                    )
+                )
+    assert update_commit_exc.value.code == "provider_ledger_finish_failed"
+    assert len(primary3.calls) == 1
+    assert len(fallback3.calls) == 0
+    with transaction_boundary(session_factory) as session:
+        assert ProviderCallRepository(session).list_for_job(job_id_3) == []
+        events3 = list(
+            session.execute(
+                sa.select(event_log_table).where(event_log_table.c.job_id == job_id_3)
+            ).mappings()
+        )
+    assert events3 == []
+
+    # 3b) Caller with `session=` rollback recovery: commit still fails closed, and rollback
+    #     recovery persists the completed `failed`/`cancelled` snapshot + both events (never
+    #     the uncommitted `running` row).
+    with transaction_boundary(session_factory) as session:
+        scenario_session4, job4, action_run4 = seed_runtime_chain(session)
+        job_id_4 = job4.id
+
+    primary4 = _CancelPrimaryAdapter()
+    fallback4 = _CountingFakeAdapter()
+    with pytest.raises(ProviderCallLedgerError) as update_commit_exc4:
+        with transaction_boundary(session_factory) as session:
+            gateway4 = ProviderGateway(
+                {"primary_fake": primary4, "fallback_fake": fallback4},
+                policy_resolver=_durable_retry_and_fallback_policies(),
+                provider_call_repository=_FailUpdateProviderCallRepository(session),
+                event_emitter=EventEmitter(EventLogRepository(session)),
+            )
+            with pytest.raises(asyncio.CancelledError):
+                asyncio.run(
+                    gateway4.request(
+                        build_request(
+                            scenario_session4,
+                            job4,
+                            action_run4,
+                            provider_policy_ref="durable_primary_v1",
+                        ),
+                        session=session,
+                    )
+                )
+    assert update_commit_exc4.value.code == "provider_ledger_finish_failed"
+    assert len(primary4.calls) == 1
+    assert len(fallback4.calls) == 0
+    with transaction_boundary(session_factory) as session:
+        calls4 = ProviderCallRepository(session).list_for_job(job_id_4)
+        assert len(calls4) == 1
+        assert calls4[0].status is ProviderCallStatus.failed
+        assert calls4[0].failure_kind == "cancelled"
+        assert calls4[0].error_code == "provider_request_cancelled"
+        events4 = list(
+            session.execute(
+                sa.select(event_log_table)
+                .where(event_log_table.c.provider_call_id == calls4[0].id)
+                .order_by(event_log_table.c.timestamp, event_log_table.c.event_id)
+            ).mappings()
+        )
+    assert [row["event_type"] for row in events4] == [
+        "provider.request_started",
+        "provider.request_failed",
+    ]
+    assert events4[1]["properties"]["failure_kind"] == "cancelled"
+    assert events4[1]["properties"]["error_code"] == "provider_request_cancelled"

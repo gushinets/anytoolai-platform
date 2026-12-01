@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import inspect
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -54,6 +53,7 @@ from anytoolai_platform_core.providers.repository import (
 )
 from anytoolai_platform_core.storage.transactions import (
     RollbackRecoveryPhase,
+    mark_session_rollback_only,
     register_rollback_recovery_callback,
 )
 
@@ -463,6 +463,16 @@ class ProviderGateway:
                             latency_ms=latency_ms,
                         ),
                     )
+                if gateway_state.durable_ledger is None and stored is not None:
+                    update_error = ProviderCallLedgerError(
+                        error_code=ProviderLedgerErrorCode.finish_failed,
+                        provider_call_id=stored.id,
+                    )
+                    update_error.__cause__ = exc
+                    mark_session_rollback_only(
+                        self._caller_transactional_session(gateway_state),
+                        update_error,
+                    )
                 cancelled_exc.add_note(
                     "provider call cancellation update failed: "
                     f"{type(exc).__name__}: {exc}"
@@ -478,26 +488,36 @@ class ProviderGateway:
                     provider_call=provider_call,
                     error=cancelled_error,
                 )
-            except Exception:
+            except Exception as emit_exc:
                 # In caller-transactional mode, a caller may catch CancelledError
                 # inside a still-usable transaction and commit without triggering
-                # rollback recovery; repair the missing terminal event idempotently
-                # on that session before re-raising cancellation.
+                # rollback recovery. Attempt an idempotent repair on that session;
+                # if repair cannot complete, taint the caller session rollback-only
+                # so commit fails closed instead of persisting an incomplete pair.
                 if (
                     gateway_state.durable_ledger is None
                     and self._event_emitter is not None
                     and updated is not None
                 ):
-                    event_log_repository: EventLogRepository | None = None
-                    if gateway_state.recovery_session is not None:
-                        event_log_repository = EventLogRepository(gateway_state.recovery_session)
-                    else:
-                        candidate_repository = getattr(self._event_emitter, "_repository", None)
-                        if isinstance(candidate_repository, EventLogRepository):
-                            event_log_repository = candidate_repository
+                    event_log_repository = self._caller_event_log_repository(gateway_state)
+                    repaired = False
+                    repair_error: Exception = emit_exc
                     if event_log_repository is not None:
-                        with contextlib.suppress(Exception):
+                        try:
                             emit_recovered_provider_events(event_log_repository, updated)
+                            repaired = True
+                        except Exception as exc:
+                            repair_error = exc
+                    if not repaired:
+                        event_error = ProviderCallEventError(provider_call_id=provider_call.id)
+                        event_error.__cause__ = repair_error
+                        mark_session_rollback_only(
+                            self._caller_transactional_session(
+                                gateway_state,
+                                event_log_repository=event_log_repository,
+                            ),
+                            event_error,
+                        )
             raise
         except TimeoutError:
             return None, ProviderGatewayExecutionError(
@@ -695,6 +715,34 @@ class ProviderGateway:
                 "provider_call_repository is not injected"
             )
         return ProviderCallRepository(session)
+
+    def _caller_event_log_repository(
+        self,
+        gateway_state: _GatewayAttemptState,
+    ) -> EventLogRepository | None:
+        candidate_repository = getattr(self._event_emitter, "_repository", None)
+        if isinstance(candidate_repository, EventLogRepository):
+            return candidate_repository
+        caller_session = self._caller_transactional_session(gateway_state)
+        if caller_session is not None:
+            return EventLogRepository(caller_session)
+        return None
+
+    def _caller_transactional_session(
+        self,
+        gateway_state: _GatewayAttemptState,
+        *,
+        event_log_repository: EventLogRepository | None = None,
+    ) -> Session | None:
+        for candidate in (
+            gateway_state.recovery_session,
+            getattr(gateway_state.repository, "_session", None),
+            getattr(event_log_repository, "_session", None),
+            getattr(getattr(self._event_emitter, "_repository", None), "_session", None),
+        ):
+            if isinstance(candidate, Session):
+                return candidate
+        return None
 
     def _register_provider_call_recovery(
         self,

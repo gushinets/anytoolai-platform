@@ -4,7 +4,9 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import IntEnum
+from typing import Any
 
+from sqlalchemy import event as sa_event
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -15,6 +17,8 @@ _ROLLBACK_CALLBACKS_KEY = "rollback_recovery_callbacks"
 _ROLLBACK_CALLBACK_ORDER_KEY = "rollback_recovery_callback_order"
 _CLEANUP_CALLBACKS_KEY = "transaction_cleanup_callbacks"
 _CLEANUP_CALLBACK_ORDER_KEY = "transaction_cleanup_callback_order"
+_ROLLBACK_ONLY_ERROR_KEY = "transaction_rollback_only_error"
+_ROLLBACK_ONLY_LISTENERS_KEY = "transaction_rollback_only_listeners_installed"
 
 
 class RollbackRecoveryPhase(IntEnum):
@@ -85,6 +89,34 @@ def register_transaction_cleanup_callback(
             critical=critical,
         )
     )
+
+
+def mark_session_rollback_only(session: Session | None, error: Exception) -> None:
+    """Prevent the session's active transaction from committing cleanly.
+
+    Any attempt to commit the tainted transaction (exiting `transaction_boundary()` /
+    `session.begin()` normally or calling `session.commit()`) raises `error` before
+    COMMIT is sent to the database and forces a rollback. Nested savepoint rollbacks
+    preserve the taint; rolling back the outer transaction clears it automatically.
+    """
+    if not isinstance(session, Session):
+        return
+    session.info.setdefault(_ROLLBACK_ONLY_ERROR_KEY, error)
+    if not session.info.get(_ROLLBACK_ONLY_LISTENERS_KEY):
+        sa_event.listen(session, "before_commit", _enforce_session_rollback_only)
+        sa_event.listen(session, "after_soft_rollback", _clear_session_rollback_only)
+        session.info[_ROLLBACK_ONLY_LISTENERS_KEY] = True
+
+
+def _enforce_session_rollback_only(session: Session) -> None:
+    error = session.info.get(_ROLLBACK_ONLY_ERROR_KEY)
+    if isinstance(error, Exception):
+        raise error
+
+
+def _clear_session_rollback_only(session: Session, previous_transaction: Any) -> None:
+    if not getattr(previous_transaction, "nested", False):
+        session.info.pop(_ROLLBACK_ONLY_ERROR_KEY, None)
 
 
 @contextmanager

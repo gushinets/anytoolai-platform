@@ -229,10 +229,15 @@ of work, `ProviderGateway` still preserves each already-executed physical attemp
 final `platform.provider_calls` row snapshot in the shared row-recovery phase (`provider_rows`),
 followed by event backfill (`provider_events`). If a caller catches `asyncio.CancelledError` inside
 an active, still-usable transaction after a `provider.request_failed` emission failure, the gateway
-idempotently repairs the missing terminal event on that session from the updated canceled row
-before re-raising `asyncio.CancelledError` (while leaving broken-session cases to rollback
-recovery). This keeps the ledger and event-completeness contracts intact without swallowing the
-original exception or cancellation.
+attempts an idempotent repair of the missing terminal event on that session from the updated
+canceled row before re-raising `asyncio.CancelledError`. If either that terminal-event repair or
+the caller-mode canceled row update cannot complete on the caller session, the gateway marks the
+caller transaction rollback-only before re-raising `asyncio.CancelledError`: normal escaped
+cancellation rolls back and runs rollback recovery unchanged, while any attempt by a caller that
+swallowed `asyncio.CancelledError` to commit the tainted transaction fails closed
+(`ProviderCallEventError` or `ProviderCallLedgerError`) and rolls back instead of committing a
+still-`running` row or an incomplete row/event pair. This keeps the ledger and event-completeness
+contracts intact without swallowing the original exception or cancellation.
 
 Escaped rollback recovery and lease recovery both enforce an event-completeness contract. Every
 persisted `platform.provider_calls` row with `status=failed` or `status=timed_out` must have a
