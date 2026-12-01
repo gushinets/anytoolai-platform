@@ -565,9 +565,20 @@ Additional safe operational details such as timeout metadata, retry metadata, re
 ids, fixture selection, and response annotations may be stored in the row `metadata` JSON. Raw
 prompt bodies, secrets, and unsafe payloads should not be persisted there.
 
-Provider-call persistence is gateway-owned. The gateway may receive an explicit
-`provider_call_repository` dependency or may construct `ProviderCallRepository(session)` from a
-caller-owned session, but it must not own commits.
+Provider-call persistence is gateway-owned and supports two mutually exclusive persistence modes:
+
+- **Caller-transactional mode (default / injected `ProviderCallRepository`):** the gateway receives
+  an explicit `provider_call_repository` or constructs `ProviderCallRepository(session)` from the
+  caller-owned session and must not own commits (matching the repository-level rule above).
+- **Durable PostgreSQL worker mode (`DurableProviderCallLedger`):** PostgreSQL workers compose
+  `ProviderGateway` with an explicit `DurableProviderCallLedger` backed by a dedicated small
+  connection pool. This is an intentional exception to the caller-owned workflow transaction so
+  attempt start (`running`) commits before upstream dispatch and terminal outcomes commit on an
+  independent connection immediately after observation — surviving abrupt worker crashes (`SIGKILL`)
+  and workflow-transaction rollbacks. In durable mode, `ProviderCallRepository` itself still never
+  commits; `DurableProviderCallLedger` owns the two short `transaction_boundary` commits and
+  serializes starts with job terminalization via per-job `pg_advisory_xact_lock` (see
+  `docs/architecture/provider-gateway.md`).
 
 Retry ownership stays split across runtime layers:
 
