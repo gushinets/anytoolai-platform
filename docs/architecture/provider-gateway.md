@@ -160,8 +160,12 @@ Because PostgreSQL workers execute workflows inside a long-lived workflow transa
   terminal-event emission failures similarly raise `ProviderCallEventError`
   (`provider_event_emit_failed`), recorded on the workflow session and bypassing transport retry,
   policy fallback, and workflow step retry so a bookkeeping failure never overwrites a committed
-  durable outcome or triggers an extra provider dispatch (during cooperative cancellation, a
-  terminal-event emission error does not mask `asyncio.CancelledError`). When any job commits
+  durable outcome or triggers an extra provider dispatch (during cooperative cancellation,
+  cancellation intent is recorded on the workflow session before fallible SQL cleanup so a ledger,
+  repository, or terminal-event DB failure — including an aborted workflow transaction or lost
+  PostgreSQL connection — never masks `asyncio.CancelledError` through rollback and fresh-session
+  handler recovery, while preserving any recorded ledger finish error and never overriding an
+  already-committed terminal decision). When any job commits
   terminal state (normal success, failure, or cancellation, as well as rollback recovery for
   success, failure, or cancellation), any remaining still-`running` rows for that job are closed (on
   failure/cancellation) and all missing started/terminal provider events for the job's provider

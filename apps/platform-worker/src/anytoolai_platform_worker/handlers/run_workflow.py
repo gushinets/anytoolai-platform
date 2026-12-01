@@ -32,6 +32,8 @@ from anytoolai_platform_core.providers.gateway.recovery import (
     close_and_replay_job_provider_calls,
     extract_ledger_error,
     extract_provider_event_error,
+    extract_session_cancellation,
+    replay_job_provider_events,
 )
 from anytoolai_platform_core.quotas.finalization import SCENARIO_TERMINAL_ERROR
 from anytoolai_platform_core.scenarios.correlation import (
@@ -172,6 +174,13 @@ class RunWorkflowHandler:
             raise
         except Exception as exc:
             ledger_error = extract_ledger_error(exc, session=active_session)
+            cancelled = extract_session_cancellation(exc, session=active_session)
+            if cancelled is not None:
+                self._persist_handler_cancellation(
+                    job_id,
+                    ledger_error=ledger_error,
+                )
+                raise cancelled from exc
             provider_event_error = (
                 None
                 if ledger_error is not None
@@ -692,6 +701,29 @@ class RunWorkflowHandler:
                     ledger_error=ledger_error,
                     fallback_error_code="workflow_execution_cancelled",
                 )
+            elif job.status is JobStatus.failed:
+                matching_ledger_error = (
+                    ledger_error
+                    if ledger_error is not None and job.error_code == ledger_error.code
+                    else None
+                )
+                replay_error_code = job.error_code or "workflow_execution_failed"
+                close_and_replay_job_provider_calls(
+                    session,
+                    job_id=job.id,
+                    completed_at=job.completed_at,
+                    ledger_error=matching_ledger_error,
+                    fallback_error_code=replay_error_code,
+                    fallback_error_message_safe=(
+                        WORKER_LEASE_LOST_PROVIDER_MESSAGE
+                        if replay_error_code == "worker_lease_lost"
+                        else UNRECORDED_PROVIDER_OUTCOME_MESSAGE
+                    ),
+                )
+                return
+            elif job.status is JobStatus.succeeded:
+                replay_job_provider_events(session, job_id=job.id)
+                return
             else:
                 return
             if job.consumption_mode is JobConsumptionMode.reserved:

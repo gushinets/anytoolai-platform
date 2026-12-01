@@ -28,8 +28,10 @@ from anytoolai_platform_core.providers.gateway.events import (
 )
 from anytoolai_platform_core.providers.gateway.metadata import build_provider_call_metadata
 from anytoolai_platform_core.providers.gateway.recovery import (
+    clear_session_cancellation,
     clear_session_ledger_error,
     clear_session_provider_event_error,
+    record_session_cancellation,
     record_session_ledger_error,
     record_session_provider_event_error,
     recover_provider_call_events_after_rollback,
@@ -127,6 +129,7 @@ class ProviderGateway:
         )
         clear_session_ledger_error(session)
         clear_session_provider_event_error(session)
+        clear_session_cancellation(session)
         call_budget = self._call_budgets.setdefault(request.action_run_id, ProviderCallBudget())
         gateway_state = _GatewayAttemptState(
             repository=repository,
@@ -419,7 +422,8 @@ class ProviderGateway:
                 failure_kind=response.failure_kind
                 or self._failure_kind_for_status(response.status),
             )
-        except asyncio.CancelledError:
+        except asyncio.CancelledError as cancelled_exc:
+            record_session_cancellation(gateway_state.recovery_session, cancelled_exc)
             latency_ms = self._latency_ms(started)
             cancelled_error = ProviderGatewayExecutionError(
                 provider_policy_ref=attempt_request.provider_policy_ref,
@@ -431,14 +435,37 @@ class ProviderGateway:
                 resolved_request=attempt_request,
                 failure_kind="cancelled",
             )
-            updated = self._update_provider_call_failure(
-                stored=stored,
-                provider_call=provider_call,
-                request=attempt_request,
-                gateway_state=gateway_state,
-                error=cancelled_error,
-                latency_ms=latency_ms,
-            )
+            try:
+                updated = self._update_provider_call_failure(
+                    stored=stored,
+                    provider_call=provider_call,
+                    request=attempt_request,
+                    gateway_state=gateway_state,
+                    error=cancelled_error,
+                    latency_ms=latency_ms,
+                )
+            except ProviderCallLedgerError as ledger_error:
+                # `record_session_ledger_error()` already recorded `ledger_error` on
+                # `recovery_session`. Re-raise the original cancellation chained from
+                # `ledger_error` so rollback and handler cancellation recovery preserve
+                # both cancellation intent and the specific ledger failure code.
+                raise cancelled_exc from ledger_error
+            except Exception as exc:
+                if recovery_state is not None and stored is not None:
+                    self._update_recovery_state(
+                        recovery_state,
+                        self._build_failed_provider_call_record(
+                            stored=stored,
+                            request=attempt_request,
+                            error=cancelled_error,
+                            latency_ms=latency_ms,
+                        ),
+                    )
+                cancelled_exc.add_note(
+                    "provider call cancellation update failed: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+                raise cancelled_exc from exc
             self._update_recovery_state(recovery_state, updated)
             # Preserve asyncio.CancelledError so rollback / cancellation recovery
             # marks the job canceled and replays the missing provider event.
@@ -522,19 +549,15 @@ class ProviderGateway:
                 raise ledger_error from exc
         return gateway_state.repository.update(target)
 
-    def _update_provider_call_failure(
+    def _build_failed_provider_call_record(
         self,
         *,
-        stored: ProviderCallRecord | None,
-        provider_call: ProviderCallRecord,
+        stored: ProviderCallRecord,
         request: ResolvedProviderRequest,
-        gateway_state: _GatewayAttemptState,
         error: ProviderGatewayExecutionError,
         latency_ms: int,
-    ) -> ProviderCallRecord | None:
-        if not gateway_state.should_persist or stored is None:
-            return None
-        target = replace(
+    ) -> ProviderCallRecord:
+        return replace(
             stored,
             status=(
                 ProviderCallStatus.timed_out
@@ -554,6 +577,25 @@ class ProviderGateway:
                 error_message_safe=error.message,
                 failure_kind=error.failure_kind,
             ),
+        )
+
+    def _update_provider_call_failure(
+        self,
+        *,
+        stored: ProviderCallRecord | None,
+        provider_call: ProviderCallRecord,
+        request: ResolvedProviderRequest,
+        gateway_state: _GatewayAttemptState,
+        error: ProviderGatewayExecutionError,
+        latency_ms: int,
+    ) -> ProviderCallRecord | None:
+        if not gateway_state.should_persist or stored is None:
+            return None
+        target = self._build_failed_provider_call_record(
+            stored=stored,
+            request=request,
+            error=error,
+            latency_ms=latency_ms,
         )
         if gateway_state.durable_ledger is not None:
             try:

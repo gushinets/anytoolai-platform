@@ -1833,3 +1833,295 @@ def test_uncommitted_durable_start_serializes_with_lease_recovery_without_strand
     assert_meter(runtime, acceptance, ReservationState.released, 0, 0)
 
 
+def test_cancellation_terminated_workflow_conn_before_terminal_event_preserves_canceled_job(
+    runtime, monkeypatch
+):
+    factory, _, _ = runtime
+    acceptance = accepted(runtime)
+
+    workflow_pid: int | None = None
+    original_request = ProviderGateway.request
+    original_finish = DurableProviderCallLedger.finish
+    original_persist_failure = RunWorkflowHandler._persist_handler_failure
+    original_persist_cancellation = RunWorkflowHandler._persist_handler_cancellation
+    handler_failures: list[Exception] = []
+    handler_cancellations: list[ProviderCallLedgerError | None] = []
+
+    async def _capture_workflow_pid(self, request, *, session=None):
+        nonlocal workflow_pid
+        if session is not None and workflow_pid is None:
+            workflow_pid = session.execute(sa.text("SELECT pg_backend_pid()")).scalar_one()
+        return await original_request(self, request, session=session)
+
+    def _finish_then_terminate_workflow_backend(self, record):
+        finished = original_finish(self, record)
+        assert workflow_pid is not None
+        with transaction_boundary(factory) as killer:
+            terminated = killer.execute(
+                sa.text("SELECT pg_terminate_backend(:pid, 5000)"),
+                {"pid": workflow_pid},
+            ).scalar_one()
+        assert terminated is True
+        return finished
+
+    def _spy_persist_failure(self, job_id, exc, *, ledger_error=None):
+        handler_failures.append(exc)
+        return original_persist_failure(self, job_id, exc, ledger_error=ledger_error)
+
+    def _spy_persist_cancellation(self, job_id, *, ledger_error=None):
+        handler_cancellations.append(ledger_error)
+        return original_persist_cancellation(self, job_id, ledger_error=ledger_error)
+
+    monkeypatch.setattr(ProviderGateway, "request", _capture_workflow_pid)
+    monkeypatch.setattr(
+        DurableProviderCallLedger, "finish", _finish_then_terminate_workflow_backend
+    )
+    monkeypatch.setattr(RunWorkflowHandler, "_persist_handler_failure", _spy_persist_failure)
+    monkeypatch.setattr(
+        RunWorkflowHandler, "_persist_handler_cancellation", _spy_persist_cancellation
+    )
+
+    dispatch_count = _cancel_blocked_worker_job(runtime, acceptance.job_id)
+
+    assert dispatch_count == 1
+    assert handler_failures == []
+    assert handler_cancellations == [None]
+
+    job_rows = rows(factory, jobs_table)
+    assert len(job_rows) == 1
+    assert job_rows[0]["status"] is JobStatus.canceled
+    assert job_rows[0]["error_code"] is None
+    assert job_rows[0]["completed_at"] is not None
+    assert rows(factory, scenario_sessions_table)[0]["status"] is ScenarioSessionStatus.failed
+    assert_meter(runtime, acceptance, ReservationState.released, 0, 0)
+
+    provider_calls = rows(factory, provider_calls_table)
+    assert len(provider_calls) == 1
+    call = provider_calls[0]
+    assert call["status"] is ProviderCallStatus.failed
+    assert call["failure_kind"] == "cancelled"
+    assert call["error_code"] == "provider_request_cancelled"
+    assert call["completed_at"] is not None
+
+    all_events = rows(factory, event_log_table)
+    provider_events = [ev for ev in all_events if ev["provider_call_id"] == call["id"]]
+    assert [ev["event_type"] for ev in provider_events] == [
+        "provider.request_started",
+        "provider.request_failed",
+    ]
+    assert provider_events[1]["properties"]["failure_kind"] == "cancelled"
+    assert provider_events[1]["properties"]["error_code"] == "provider_request_cancelled"
+    assert any(ev["event_type"] == "workflow.canceled" for ev in all_events)
+    assert not any(ev["event_type"] == "workflow.failed" for ev in all_events)
+
+
+def test_cancellation_aborted_workflow_tx_on_terminal_event_preserves_canceled_job(
+    runtime, monkeypatch
+):
+    factory, _, _ = runtime
+    acceptance = accepted(runtime)
+
+    original_create = EventLogRepository.create
+    aborted_once = False
+
+    def _abort_tx_on_first_provider_failed(
+        self, record, *, allow_existing_event_id: bool = False
+    ):
+        nonlocal aborted_once
+        if not aborted_once and record.event_type == "provider.request_failed":
+            aborted_once = True
+            # Abort the live PostgreSQL transaction (25P02 on subsequent SQL) without
+            # killing the connection so rollback recovery runs on the same connection.
+            self._session.execute(sa.text("SELECT 1 / 0"))
+        return original_create(self, record, allow_existing_event_id=allow_existing_event_id)
+
+    monkeypatch.setattr(EventLogRepository, "create", _abort_tx_on_first_provider_failed)
+
+    dispatch_count = _cancel_blocked_worker_job(runtime, acceptance.job_id)
+
+    assert aborted_once is True
+    assert dispatch_count == 1
+    job_rows = rows(factory, jobs_table)
+    assert len(job_rows) == 1
+    assert job_rows[0]["status"] is JobStatus.canceled
+    assert job_rows[0]["error_code"] is None
+    assert rows(factory, scenario_sessions_table)[0]["status"] is ScenarioSessionStatus.failed
+    assert_meter(runtime, acceptance, ReservationState.released, 0, 0)
+
+    provider_calls = rows(factory, provider_calls_table)
+    assert len(provider_calls) == 1
+    call = provider_calls[0]
+    assert call["status"] is ProviderCallStatus.failed
+    assert call["failure_kind"] == "cancelled"
+    assert call["error_code"] == "provider_request_cancelled"
+
+    provider_events = [
+        ev for ev in rows(factory, event_log_table) if ev["provider_call_id"] == call["id"]
+    ]
+    assert [ev["event_type"] for ev in provider_events] == [
+        "provider.request_started",
+        "provider.request_failed",
+    ]
+    assert provider_events[1]["properties"]["failure_kind"] == "cancelled"
+    assert provider_events[1]["properties"]["error_code"] == "provider_request_cancelled"
+
+
+def test_cancellation_durable_finish_failure_and_terminated_workflow_conn_preserves_both(
+    runtime, monkeypatch
+):
+    factory, _, _ = runtime
+    acceptance = accepted(runtime)
+
+    workflow_pid: int | None = None
+    implicated_call_id: str | None = None
+    original_request = ProviderGateway.request
+    original_persist_failure = RunWorkflowHandler._persist_handler_failure
+    original_persist_cancellation = RunWorkflowHandler._persist_handler_cancellation
+    handler_failures: list[Exception] = []
+    handler_cancellations: list[ProviderCallLedgerError | None] = []
+
+    async def _capture_workflow_pid(self, request, *, session=None):
+        nonlocal workflow_pid
+        if session is not None and workflow_pid is None:
+            workflow_pid = session.execute(sa.text("SELECT pg_backend_pid()")).scalar_one()
+        return await original_request(self, request, session=session)
+
+    def _fail_finish_and_terminate_workflow_backend(self, record):
+        nonlocal implicated_call_id
+        del self
+        implicated_call_id = record.id
+        assert workflow_pid is not None
+        with transaction_boundary(factory) as killer:
+            terminated = killer.execute(
+                sa.text("SELECT pg_terminate_backend(:pid, 5000)"),
+                {"pid": workflow_pid},
+            ).scalar_one()
+        assert terminated is True
+        raise sa.exc.OperationalError(
+            "UPDATE platform.provider_calls",
+            {},
+            RuntimeError("durable finish failed and workflow connection terminated"),
+        )
+
+    def _spy_persist_failure(self, job_id, exc, *, ledger_error=None):
+        handler_failures.append(exc)
+        return original_persist_failure(self, job_id, exc, ledger_error=ledger_error)
+
+    def _spy_persist_cancellation(self, job_id, *, ledger_error=None):
+        handler_cancellations.append(ledger_error)
+        return original_persist_cancellation(self, job_id, ledger_error=ledger_error)
+
+    monkeypatch.setattr(ProviderGateway, "request", _capture_workflow_pid)
+    monkeypatch.setattr(
+        DurableProviderCallLedger, "finish", _fail_finish_and_terminate_workflow_backend
+    )
+    monkeypatch.setattr(RunWorkflowHandler, "_persist_handler_failure", _spy_persist_failure)
+    monkeypatch.setattr(
+        RunWorkflowHandler, "_persist_handler_cancellation", _spy_persist_cancellation
+    )
+
+    dispatch_count = _cancel_blocked_worker_job(runtime, acceptance.job_id)
+
+    assert dispatch_count == 1
+    assert implicated_call_id is not None
+    assert handler_failures == []
+    assert len(handler_cancellations) == 1
+    assert handler_cancellations[0] is not None
+    assert handler_cancellations[0].code == "provider_ledger_finish_failed"
+    assert handler_cancellations[0].provider_call_id == implicated_call_id
+
+    job_rows = rows(factory, jobs_table)
+    assert len(job_rows) == 1
+    assert job_rows[0]["status"] is JobStatus.canceled
+    assert job_rows[0]["error_code"] is None
+    assert rows(factory, scenario_sessions_table)[0]["status"] is ScenarioSessionStatus.failed
+    assert_meter(runtime, acceptance, ReservationState.released, 0, 0)
+
+    provider_calls = rows(factory, provider_calls_table)
+    assert len(provider_calls) == 1
+    call = provider_calls[0]
+    assert call["id"] == implicated_call_id
+    assert call["status"] is ProviderCallStatus.failed
+    assert call["failure_kind"] == "outcome_unknown"
+    assert call["error_code"] == "provider_ledger_finish_failed"
+    assert call["completed_at"] is not None
+
+    provider_events = [
+        ev for ev in rows(factory, event_log_table) if ev["provider_call_id"] == call["id"]
+    ]
+    assert [ev["event_type"] for ev in provider_events] == [
+        "provider.request_started",
+        "provider.request_failed",
+    ]
+    assert provider_events[1]["properties"]["failure_kind"] == "outcome_unknown"
+    assert provider_events[1]["properties"]["error_code"] == "provider_ledger_finish_failed"
+
+
+def test_cancellation_terminated_workflow_conn_preserves_committed_terminal_decision(
+    runtime, monkeypatch
+):
+    factory, _, registry = runtime
+    acceptance = accepted(runtime)
+
+    workflow_pid: int | None = None
+    original_request = ProviderGateway.request
+    original_finish = DurableProviderCallLedger.finish
+
+    async def _capture_workflow_pid(self, request, *, session=None):
+        nonlocal workflow_pid
+        if session is not None and workflow_pid is None:
+            workflow_pid = session.execute(sa.text("SELECT pg_backend_pid()")).scalar_one()
+        return await original_request(self, request, session=session)
+
+    def _finish_terminate_and_commit_external_failure(self, record):
+        finished = original_finish(self, record)
+        assert workflow_pid is not None
+        with transaction_boundary(factory) as killer:
+            terminated = killer.execute(
+                sa.text("SELECT pg_terminate_backend(:pid, 5000)"),
+                {"pid": workflow_pid},
+            ).scalar_one()
+        assert terminated is True
+        # Simulate another terminal owner (e.g. lease recovery) committing `failed`
+        # before the cancelled worker's fresh-session handler recovery runs.
+        external_worker = build_worker(session_factory=factory, config_registry=registry)
+        try:
+            external_worker._workflow_handler.terminate_orphaned_job(acceptance.job_id)
+        finally:
+            external_worker.dispose()
+        return finished
+
+    monkeypatch.setattr(ProviderGateway, "request", _capture_workflow_pid)
+    monkeypatch.setattr(
+        DurableProviderCallLedger, "finish", _finish_terminate_and_commit_external_failure
+    )
+
+    dispatch_count = _cancel_blocked_worker_job(runtime, acceptance.job_id)
+
+    assert dispatch_count == 1
+    job_rows = rows(factory, jobs_table)
+    assert len(job_rows) == 1
+    assert job_rows[0]["status"] is JobStatus.failed
+    assert job_rows[0]["error_code"] == "worker_lease_lost"
+    assert rows(factory, scenario_sessions_table)[0]["status"] is ScenarioSessionStatus.failed
+    assert_meter(runtime, acceptance, ReservationState.released, 0, 0)
+
+    provider_calls = rows(factory, provider_calls_table)
+    assert len(provider_calls) == 1
+    call = provider_calls[0]
+    assert call["status"] is ProviderCallStatus.failed
+    assert call["failure_kind"] == "cancelled"
+    assert call["error_code"] == "provider_request_cancelled"
+
+    provider_events = [
+        ev for ev in rows(factory, event_log_table) if ev["provider_call_id"] == call["id"]
+    ]
+    assert [ev["event_type"] for ev in provider_events] == [
+        "provider.request_started",
+        "provider.request_failed",
+    ]
+    assert provider_events[1]["properties"]["failure_kind"] == "cancelled"
+    assert provider_events[1]["properties"]["error_code"] == "provider_request_cancelled"
+
+
+

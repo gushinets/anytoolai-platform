@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from dataclasses import replace
 from typing import Any, Mapping
 
@@ -31,7 +32,11 @@ from anytoolai_platform_core.events.replay import (
 )
 from anytoolai_platform_core.events.repository import EventLogRepository
 from anytoolai_platform_core.providers.gateway import ProviderGatewayExecutionError
-from anytoolai_platform_core.providers.gateway.recovery import emit_recovered_provider_events
+from anytoolai_platform_core.providers.gateway.recovery import (
+    emit_recovered_provider_events,
+    extract_session_cancellation,
+    record_session_cancellation,
+)
 from anytoolai_platform_core.providers.repository import ProviderCallRepository
 from anytoolai_platform_core.storage.transactions import (
     RollbackRecoveryPhase,
@@ -185,13 +190,22 @@ class ActionRunner:
                 action_run_id=action_run.id,
             )
         except asyncio.CancelledError as exc:
-            self._persist_failed_action_run_for_exception(
+            record_session_cancellation(self._session, exc)
+            self._persist_cancelled_action_run(
                 action_run,
                 exc,
                 provider_policy_ref=provider_policy.provider_policy_ref,
             )
             raise
         except Exception as exc:
+            cancelled = extract_session_cancellation(exc, session=self._session)
+            if cancelled is not None:
+                self._persist_cancelled_action_run(
+                    action_run,
+                    cancelled,
+                    provider_policy_ref=provider_policy.provider_policy_ref,
+                )
+                raise cancelled from exc
             self._persist_failed_action_run_for_exception(
                 action_run,
                 exc,
@@ -328,6 +342,44 @@ class ActionRunner:
             action_run_id
         )
         return None if artifact is None else artifact.id
+
+    def _persist_cancelled_action_run(
+        self,
+        action_run: ActionRunRecord,
+        exc: asyncio.CancelledError,
+        *,
+        provider_policy_ref: str,
+    ) -> None:
+        error_code = self._error_code_for_exception(exc)
+        metadata_updates = {
+            "error_type": type(exc).__name__,
+            "provider_policy_ref": provider_policy_ref,
+        }
+        output_artifact_id: str | None = None
+        session_usable = True
+        try:
+            output_artifact_id = self._latest_structured_output_artifact_id(action_run.id)
+        except Exception:
+            session_usable = False
+
+        failed_action_run = _build_failed_action_run_record(
+            action_run,
+            error_code=error_code,
+            metadata_updates=metadata_updates,
+            output_artifact_id=output_artifact_id,
+        )
+        self._register_failure_recovery(
+            failed_action_run,
+            error_code=error_code,
+            metadata_updates=metadata_updates,
+            output_artifact_id=output_artifact_id,
+        )
+        if session_usable:
+            with contextlib.suppress(Exception):
+                self._action_run_service.mark_failed(
+                    failed_action_run,
+                    error_code=error_code,
+                )
 
     def _persist_failed_action_run_for_exception(
         self,

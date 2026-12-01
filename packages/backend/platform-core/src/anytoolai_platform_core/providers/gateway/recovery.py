@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
@@ -27,6 +28,7 @@ from anytoolai_platform_core.storage.transactions import transaction_boundary
 
 _SESSION_LEDGER_ERROR_KEY = "provider_call_ledger_error"
 _SESSION_PROVIDER_EVENT_ERROR_KEY = "provider_call_event_error"
+_SESSION_CANCELLATION_KEY = "execution_cancelled_error"
 WORKER_LEASE_LOST_PROVIDER_MESSAGE = "Worker stopped before the provider outcome was recorded."
 UNRECORDED_PROVIDER_OUTCOME_MESSAGE = "Provider call outcome could not be durably recorded."
 
@@ -55,6 +57,37 @@ def record_session_provider_event_error(
 def clear_session_provider_event_error(session: Session | None) -> None:
     if session is not None:
         session.info.pop(_SESSION_PROVIDER_EVENT_ERROR_KEY, None)
+
+
+def record_session_cancellation(
+    session: Session | None,
+    cancelled_error: asyncio.CancelledError | None = None,
+) -> None:
+    if session is None:
+        return
+    if not isinstance(session.info.get(_SESSION_CANCELLATION_KEY), asyncio.CancelledError):
+        session.info[_SESSION_CANCELLATION_KEY] = (
+            cancelled_error if cancelled_error is not None else asyncio.CancelledError()
+        )
+
+
+def clear_session_cancellation(session: Session | None) -> None:
+    if session is not None:
+        session.info.pop(_SESSION_CANCELLATION_KEY, None)
+
+
+def extract_session_cancellation(
+    exc: BaseException | None,
+    *,
+    session: Session | None = None,
+) -> asyncio.CancelledError | None:
+    if isinstance(exc, asyncio.CancelledError):
+        return exc
+    if session is not None:
+        stored = session.info.get(_SESSION_CANCELLATION_KEY)
+        if isinstance(stored, asyncio.CancelledError):
+            return stored
+    return None
 
 
 def extract_ledger_error(
