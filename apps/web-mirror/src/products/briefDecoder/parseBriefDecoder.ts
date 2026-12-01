@@ -130,7 +130,7 @@ export function extractBriefDecoderResult(output: Record<string, unknown>): Brie
 
 type CopySource = Pick<BriefDecoderResult, "brief" | "issues" | "questions">;
 
-/** Copy structured content verbatim; labels use the UI locale because the result has no analysis language. */
+/** Copy structured content verbatim; labels use the UI locale. */
 export function composeCopyText({ brief, issues, questions }: CopySource, t: Translate): string {
   const briefLines = [t("result.brief")];
   for (const field of BRIEF_FIELDS) {

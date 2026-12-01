@@ -49,7 +49,6 @@ const ACTION_CONFIG_IDS = [
   "brief_decoder.extract_brief_v1",
   "brief_decoder.detect_issues_v1",
   "brief_decoder.generate_questions_v1",
-  "brief_decoder.generate_summary_v1",
 ];
 
 type Suffix = "" | ".weak_input" | ".no_issues" | ".missing_task";
@@ -65,11 +64,13 @@ function fixture(action: string, suffix: Suffix): Record<string, unknown> {
   return (JSON.parse(readFileSync(path, "utf8")) as { response_json: Record<string, unknown> }).response_json;
 }
 
-/** Composed workflow output, exactly as apps/platform-api/tests/test_brief_decoder_bundle.py builds
- * it. A05 is skipped for `.no_issues`, so there is no question fixture and questions is empty. */
+/** Stored result fixture used to exercise the browser's rendering and copy behavior. */
 function composedOutput(suffix: Suffix): Output {
+  const extracted = fixture("extract_brief", suffix) as Output["brief"];
+  const values = { ...extracted.values } as Output["brief"]["values"] & { analysis_language?: string };
+  delete values.analysis_language;
   return {
-    brief: fixture("extract_brief", suffix) as Output["brief"],
+    brief: { ...extracted, values },
     issues: (fixture("detect_issues", suffix) as { issues: Output["issues"] }).issues,
     questions:
       suffix === ".no_issues" ? [] : (fixture("generate_questions", suffix) as { questions: Output["questions"] }).questions,
@@ -135,7 +136,7 @@ test.describe("Brief Decoder web product", () => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   });
 
-  test("happy path: four actions in order, artifact correlation, four-part render, one result_viewed, one copy activation", async ({
+  test("happy path: three actions in order, artifact correlation, four-part render, one result_viewed, one copy activation", async ({
     page,
   }) => {
     const run = trackRun(page, START_ROUTE_PATTERN);
@@ -161,6 +162,12 @@ test.describe("Brief Decoder web product", () => {
       "Summary document",
     ]);
     await expect(page.locator("ol > li")).toHaveCount(expected.questions.length);
+
+    const document = page.getByRole("region", { name: "Summary document" });
+    await expect(document.getByText("The brief is not ready to start work.", { exact: true })).toBeVisible();
+    for (const question of expected.questions) {
+      await expect(document.getByText(question.question, { exact: false })).toBeVisible();
+    }
 
     // Runtime correlation: the backend's own rows for this exact session.
     const sessionId = run.sessionId();

@@ -8,7 +8,7 @@
 - Created: 2026-12-01
 - Last updated: 2026-12-01
 - Review date: 2026-12-01
-- Next action: user review of the verified A01 and A10 changes.
+- Next action: review both round 3 fixes and their offline evidence.
 - Blocker: none.
 
 ## Goal
@@ -19,6 +19,14 @@ missing in B03-3 despite an explicit prohibition against inventing revenue or ma
 The stored A01 outputs showed both omissions before rendering or handoff.
 
 ## Implementation plan
+
+### Complete document projection
+
+Build overview, details, gaps, questions and readiness directly from A01, A04 and A05. A01
+returns a required language tag, which is published separately from brief facts. Remove A10 from
+new Brief Decoder runs. Keep the existing stored result schema version readable with an optional
+language tag and use neutral markers for records without a supported tag. Verify B05, B01 and
+the German legacy preview with temporary fake-provider data and replay the recorded fixtures.
 
 ### A10 result consistency
 
@@ -40,10 +48,26 @@ The stored A01 outputs showed both omissions before rendering or handoff.
 
 Acceptance Builder uses the shared atom with its own extraction fields. Proposal AI and Client
 Update Writer use different action inputs for commercial terms. The two failures concern the
-Brief Decoder's extraction contract. Its result mapping already sends the A01 output to the
-summary, clipboard and consent.
+Brief Decoder's extraction contract. Brief Decoder uses the structured A01 result for the
+document, clipboard and consent.
 
 ## Validation
+
+### Complete document projection
+
+- API and worker regressions cover the B05 script owner, two delivery times, conditional schedule,
+  audio rights and exclusions, and the B01 existing domain, pending Tilda access and exclusions.
+  They replace the source artifact and saved preview with v2 records and verify that readback
+  restores all sections from structured data. The German preview uses German copy for a
+  `de-DE` result and neutral markers for a v2 result without a tag.
+- Passed 1,863 Python tests across the Freelancer Suite product package and the Brief Decoder
+  and Acceptance Builder API bundles, 127 frontend tests and nine Chromium smoke tests.
+  Config, architecture, documentation and generated-document checks passed.
+- Replayed all nine archived B05, B01 and B03 artifacts offline. Structured facts and the exact
+  A05 questions were preserved. The browser test ledger had 36 fake provider calls. No live
+  requests were made.
+- The worker checks workflow versions. Complete queued v2 jobs before activating v3. Completed
+  v2 results stay readable without rewriting stored artifacts.
 
 ### A10 result consistency
 

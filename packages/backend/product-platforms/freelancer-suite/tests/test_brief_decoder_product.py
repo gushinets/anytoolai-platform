@@ -42,11 +42,11 @@ FIXTURE_ROOT = REPO_ROOT / "tests" / "fixtures" / "provider" / "fake_provider_ou
 )
 
 WORKFLOW_ID = "brief_decoder.decode_v1"
+WORKFLOW_VERSION = 3
 STEP_ACTION_TYPES = (
     "text.extract_structured_fields",
     "text.detect_issues_by_taxonomy",
     "text.generate_clarifying_questions",
-    "document.generate_from_template",
 )
 # fixture stem -> kernel schema its response_json must satisfy (the atom's own output schema)
 FIXTURE_KERNEL_SCHEMAS = {
@@ -111,7 +111,11 @@ def _literal(value: str) -> Any:
 
 
 def _fixture_response(stem: str) -> dict[str, Any]:
-    return json.loads((FIXTURE_ROOT / f"{stem}.json").read_text(encoding="utf-8"))["response_json"]
+    path = FIXTURE_ROOT / f"{stem}.json"
+    response = json.loads(path.read_text(encoding="utf-8"))["response_json"]
+    if stem.startswith("brief_decoder.extract_brief_v1"):
+        response["values"].pop("analysis_language")
+    return response
 
 
 def _override_fixture_responses(monkeypatch, responses):
@@ -198,18 +202,20 @@ def test_every_step_writes_its_own_key_of_the_composed_workflow_output() -> None
     schema = _load_schema("brief_decoder.decode_output_v1")
 
     assert all(t.startswith("context.workflow_output.") for t in all_targets)  # never whole
-    assert output_keys == set(schema["properties"]) == set(schema["required"])
+    assert output_keys == set(schema["required"]) - {"document"}
+    assert set(schema["properties"]) == set(schema["required"]) | {"analysis_language"}
+    assert schema["$defs"]["publication"]["required"] == ["analysis_language"]
 
 
-def test_a05_is_guarded_and_a10_reads_its_output_optionally() -> None:
+def test_a05_is_guarded_and_overwrites_seeded_questions() -> None:
     """A04's `issues` may be empty but A05's input requires at least one."""
     steps = _steps()
     assert steps["generate_questions"]["when"] == "steps.detect_issues.output.issues"
     seeded_questions = steps["detect_issues"]["output_mapping"]["context.workflow_output.questions"]
     assert _literal(seeded_questions) == []
     assert (
-        steps["generate_document"]["input_mapping"]["data.questions"]
-        == "?steps.generate_questions.output.questions"
+        steps["generate_questions"]["output_mapping"]["context.workflow_output.questions"]
+        == "steps.generate_questions.output.questions"
     )
 
 
@@ -239,6 +245,10 @@ def test_config_owned_literals_agree_with_the_output_schema() -> None:
     schema = _load_schema("brief_decoder.decode_output_v1")["properties"]
     value_properties = schema["brief"]["properties"]["values"]["properties"]
 
+    language, = (field for field in fields if field["name"] == "analysis_language")
+    assert language["type"] == "language_tag" and language["required"] is True
+    fields = [field for field in fields if field["name"] != "analysis_language"]
+    assert all(field["required"] is False for field in fields)
     field_names = [field["name"] for field in fields]
     assert set(value_properties) == set(field_names)
     assert set(schema["brief"]["properties"]["missing_fields"]["items"]["enum"]) == set(field_names)
@@ -246,7 +256,7 @@ def test_config_owned_literals_agree_with_the_output_schema() -> None:
     assert set(schema["issues"]["items"]["properties"]["category"]["enum"]) == set(taxonomy)
     # The read schema also accepts the previous A05 taxonomy for stored version 2 results.
     assert set(schema["questions"]["items"]["properties"]["category"]["enum"]) == set(taxonomy)
-    assert _literal(steps["extract"]["input_mapping"]["strict"]) is False
+    assert _literal(steps["extract"]["input_mapping"]["strict"]) is True
     # Code review finding (me #7): the canonical schema's question cap must equal what A05 is
     # actually asked for -- it was 10 while every valid run is capped at 5, so a 6-10 question
     # artifact validated although no run of this workflow can produce one.
@@ -264,12 +274,14 @@ def test_a01_field_invariants_hold_for_every_configured_field(state: str) -> Non
     """The canonical schema must reject what A01's cross-validator rejects (a field both present
     and missing, in neither, or carrying confidence without a value), for *every* field in the
     workflow's own A01 field list -- derived from it, so a new field can't silently skip them."""
-    fields = [f["name"] for f in _literal(_steps()["extract"]["input_mapping"]["fields"])]
+    fields = [
+        field["name"]
+        for field in _literal(_steps()["extract"]["input_mapping"]["fields"])
+        if field["name"] != "analysis_language"
+    ]
     schema = _load_schema("brief_decoder.decode_output_v1")
     validator = jsonschema.validators.validator_for(schema)(schema)
-    complete = json.loads(
-        (FIXTURE_ROOT / "brief_decoder.extract_brief_v1.no_issues.json").read_text("utf-8")
-    )["response_json"]
+    complete = _fixture_response("brief_decoder.extract_brief_v1.no_issues")
     document = _fixture_response("brief_decoder.generate_summary_v1.no_issues")
 
     def output(brief: dict[str, Any]) -> dict[str, Any]:
@@ -706,7 +718,9 @@ def test_summary_fixtures_obey_the_a10_prompt(
     notation in titles, content and summary while preserving identifiers from client facts."""
     gap_keywords = _GAPS_KEYWORDS_BY_LANGUAGE[language]
     assert set(gap_keywords) == {
-        f["name"] for f in _literal(_steps()["extract"]["input_mapping"]["fields"])
+        field["name"]
+        for field in _literal(_steps()["extract"]["input_mapping"]["fields"])
+        if field["name"] != "analysis_language"
     }
     brief = _fixture_response("brief_decoder.extract_brief_v1" + extract_suffix)
     document = _fixture_response("brief_decoder.generate_summary_v1" + summary_suffix)
@@ -2155,9 +2169,8 @@ def test_renderer_contract_agrees_with_workflow_and_scenario() -> None:
         "clarifying_questions",
         "summary_document",
     ]
-    # every output field is either a rendered part or explicitly excluded (brief_text is the
-    # verbatim input echoed for the handoff, never rendered)
-    assert contract["excluded_fields"] == ["brief_text"]
+    # The original input and language metadata are not displayed as result parts.
+    assert contract["excluded_fields"] == ["brief_text", "analysis_language"]
     issues_part = next(part for part in contract["parts"] if part["part_id"] == "issues")
     assert "missing_task_description" in issues_part["description"]
     assert {part["field"] for part in contract["parts"]} | set(contract["excluded_fields"]) == set(
@@ -2237,13 +2250,11 @@ def test_handoff_route_is_allowlisted_declarative_and_leak_free() -> None:
 
 
 def test_changed_output_contract_carries_a_bumped_version() -> None:
-    """ANY-26: `brief_text` became a required workflow-output field, so the workflow and the
-    output schema are no longer the v1 definitions already persisted by earlier jobs/artifacts
-    (job.workflow_version / artifact schema_version drift guards). The input schema and the
-    scenario (whose advertised next actions are unchanged) stay at v1."""
-    versions = {s["schema_ref"]: s["version"] for s in _test_support.load_yaml(PRODUCT_DIR, "schemas.yaml")["schemas"]}
+    """The three-step workflow has its own version and still reads version 2 artifacts."""
+    schemas = _test_support.load_yaml(PRODUCT_DIR, "schemas.yaml")["schemas"]
+    versions = {schema["schema_ref"]: schema["version"] for schema in schemas}
     assert versions == {"brief_decoder.decode_input_v1": 1, "brief_decoder.decode_output_v1": 2}
-    assert _workflow()["version"] == 2
+    assert _workflow()["version"] == WORKFLOW_VERSION
     (scenario,) = _test_support.load_yaml(PRODUCT_DIR, "scenarios.yaml")["scenarios"]
     assert scenario["version"] == 1
 

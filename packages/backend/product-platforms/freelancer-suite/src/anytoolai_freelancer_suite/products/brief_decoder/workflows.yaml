@@ -1,25 +1,21 @@
 workflows:
   - workflow_id: brief_decoder.decode_v1
-    version: 2
+    version: 3
     input_schema_ref: brief_decoder.decode_input_v1
     output_schema_ref: brief_decoder.decode_output_v1
-    # A01 + A04 -> A05, composed through A10. Every output_mapping target writes a key of the
-    # composed workflow output ({brief_text, brief, issues, questions, document}; brief_text is the
-    # input passed through verbatim; detect_issues writes both `issues` and the `questions`
-    # default A05 overrides). A01 -> A04 is order-only: A04 reads
-    # the original brief text, not A01's output (docs/architecture/action-model.md).
+    # A04 analyzes the original brief independently of A01. The product projector
+    # assembles the document from A01, A04 and the optional A05 step.
     steps:
       - step_id: extract
         action_config_id: brief_decoder.extract_brief_v1
         input_mapping:
           source_text: scenario.input.brief_text
-          fields: 'literal:[{"name":"project_goal","type":"nonblank_string","description":"What the project is meant to achieve.","required":false},{"name":"deliverables","type":"nonempty_text_list","description":"Concrete deliverables the client expects.","required":false},{"name":"deadline","type":"nonblank_string","description":"Complete deadline or timeline as the brief states it, including its stated status (for example preferred, tentative, conditional or agreed), each dated milestone, its prerequisite, and what to do if a prerequisite is missed.","required":false},{"name":"budget","type":"nonblank_string","description":"Budget or price expectation as the brief states it, including its stated status (for example approximate, preferred or agreed).","required":false},{"name":"target_audience","type":"nonblank_string","description":"Who the result is for.","required":false},{"name":"constraints","type":"nonempty_text_list","description":"Stated constraints, requirements, preferences and anything the client says is excluded or not requested in the work.","required":false}]'
-          # Not strict: a vague brief must yield `missing_fields`, not a failed run.
-          strict: 'literal:false'
+          fields: 'literal:[{"name":"project_goal","type":"nonblank_string","description":"What the project is meant to achieve.","required":false},{"name":"deliverables","type":"nonempty_text_list","description":"Concrete deliverables the client expects.","required":false},{"name":"deadline","type":"nonblank_string","description":"Complete deadline or timeline as the brief states it, including its stated status (for example preferred, tentative, conditional or agreed), each dated milestone, its prerequisite, and what to do if a prerequisite is missed.","required":false},{"name":"budget","type":"nonblank_string","description":"Budget or price expectation as the brief states it, including its stated status (for example approximate, preferred or agreed).","required":false},{"name":"target_audience","type":"nonblank_string","description":"Who the result is for.","required":false},{"name":"constraints","type":"nonempty_text_list","description":"Stated constraints, requirements, preferences and anything the client says is excluded or not requested in the work.","required":false},{"name":"analysis_language","type":"language_tag","description":"Analysis language chosen from the original brief. Always include a BCP 47-style language tag such as ru, es-MX or zh-Hant-TW. This is presentation metadata.","required":true}]'
+          # Only presentation metadata is required. Project facts may remain missing.
+          strict: 'literal:true'
         output_mapping:
           context.workflow_output.brief: steps.extract.output
-          # Verbatim passthrough of the caller's brief: the faithful source for the
-          # Acceptance Builder handoff (ANY-26); the LLM-written summary is a readiness note.
+          # Verbatim source for the Acceptance Builder handoff.
           context.workflow_output.brief_text: scenario.input.brief_text
       - step_id: detect_issues
         action_config_id: brief_decoder.detect_issues_v1
@@ -45,13 +41,3 @@ workflows:
           max_questions: 'literal:5'
         output_mapping:
           context.workflow_output.questions: steps.generate_questions.output.questions
-      - step_id: generate_document
-        action_config_id: brief_decoder.generate_summary_v1
-        input_mapping:
-          template_ref: 'literal:"brief_decoder.summary_v1"'
-          data.source_brief: scenario.input.brief_text
-          data.brief: steps.extract.output
-          data.issues: steps.detect_issues.output.issues
-          data.questions: '?steps.generate_questions.output.questions'
-        output_mapping:
-          context.workflow_output.document: steps.generate_document.output

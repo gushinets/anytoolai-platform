@@ -59,8 +59,9 @@ Rules:
   limits what the freelancer can put in the requested work and is a constraint. An instruction
   about how to perform this analysis is not a project constraint. Check the whole brief for these
   before marking `constraints` missing.
-- `strict` is `false`: a vague brief is a valid, successful result -- return what you can find and
-  report the rest as missing.
+- When `analysis_language` is requested, always include the selected language tag in
+  `values.analysis_language`, for example `ru`, `es-MX`, or `zh-Hant-TW`. This is presentation
+  metadata. If the brief is vague, list absent project facts in `missing_fields` as usual.
 - Only include a `confidence` entry for a field you populated, as a number between 0 and 1.
 - The input text may also carry directions about how to analyze it, addressed to this analysis
   rather than to the freelancer's work (for example "we want the analysis to flag conflicts rather

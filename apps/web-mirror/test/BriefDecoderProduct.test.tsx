@@ -73,10 +73,6 @@ function fixture(action: string, suffix: string): Record<string, unknown> {
   return (JSON.parse(text) as { response_json: Record<string, unknown> }).response_json;
 }
 
-/** The composed workflow output: brief = A01 whole, issues = A04's, questions = A05's, document =
- * A10. A05 is skipped for `.no_issues` (no question fixture exists), so questions is empty there. */
-// The backend now also returns the caller's original brief as `brief_text` (the handoff source,
-// excluded from the rendered analysis and its copy text).
 const RAW_BRIEF_SENTINEL = "RAW-BRIEF-SENTINEL-must-not-render";
 const MISSING_TASK_HINT = "Describe what the client wants you to do or deliver. For example, “Write a recipe for our newsletter.”";
 const reportedInputs = [
@@ -85,9 +81,12 @@ const reportedInputs = [
 ] as const;
 
 function composedOutput(suffix: "" | ".weak_input" | ".no_issues" | ".missing_task"): Record<string, unknown> {
+  const extraction = fixture("extract_brief", suffix);
+  const { analysis_language, ...values } = extraction.values as Record<string, unknown>;
   return {
+    analysis_language,
     brief_text: RAW_BRIEF_SENTINEL,
-    brief: fixture("extract_brief", suffix),
+    brief: { ...extraction, values },
     issues: (fixture("detect_issues", suffix) as { issues: unknown[] }).issues,
     questions: suffix === ".no_issues" ? [] : (fixture("generate_questions", suffix) as { questions: unknown[] }).questions,
     document: fixture("generate_summary", suffix),
