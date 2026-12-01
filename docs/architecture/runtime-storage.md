@@ -395,8 +395,12 @@ contract separates:
 
 1. quota-rejection recovery: exhaustion re-ensures the usage dimension and checked/exhausted audit;
    temporary capacity rejection records its observed snapshot without recreating execution;
-2. row recovery for runtime tables such as `platform.artifacts`, `platform.provider_calls`,
-   `platform.action_runs`, and `platform.jobs`;
+2. row recovery for runtime tables such as `platform.artifacts`, `platform.provider_calls` (in
+   caller-transactional mode; durable PostgreSQL workers commit `platform.provider_calls`
+   independently via `DurableProviderCallLedger`, closing stranded `running` rows on
+   failure/cancellation and backfilling missing provider events atomically during job
+   terminalization — see `platform.provider_calls` below), `platform.action_runs`, and
+   `platform.jobs`;
 3. event recovery that backfills only missing `platform.event_log` rows in causal order.
 
 This lets the runtime rebuild durable history after a rollback without introducing a durable

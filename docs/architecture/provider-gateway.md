@@ -11,6 +11,8 @@ ProviderGateway
         ->
 Resolve ProviderPolicy
         ->
+Emit provider.request_started
+        ->
 Create provider_calls row
         ->
 LiteLLM / fake adapter
@@ -19,7 +21,7 @@ Normalize response
         ->
 Update provider_calls row
         ->
-Emit provider events
+Emit terminal provider event
 ```
 
 `ProviderGateway` is not replaced by LiteLLM or PydanticAI. It owns:
@@ -146,27 +148,35 @@ Because PostgreSQL workers execute workflows inside a long-lived workflow transa
   reading back the stored row: an identical terminal outcome is idempotent, while a missing or
   conflicting terminal state raises without overwriting or redispatching.
 - On an ambiguous finish commit error, the durable writer reads back the row on a fresh connection
-  by ID; if the intended terminal outcome is already committed, the gateway treats the write as
-  successful and returns the original response once without retrying.
+  by ID; if the intended terminal outcome is already committed (treating two `NaN` unknown-cost
+  sentinels as equivalent), the gateway treats the write as committed and continues normal outcome
+  handling (returning the original response on success, or normal failure handling on error) without
+  raising a ledger error or redispatching.
 - Independent ledger-write failures raise `ProviderCallLedgerError` (`provider_ledger_start_failed`
   or `provider_ledger_finish_failed`), kept outside adapter exception classification and bypassing
   transport retry, policy fallback, and workflow step retry. The ledger error is also recorded on
-  the workflow session so a broken DB connection raising a `SQLAlchemyError` during unwinding
-  cannot mask the ledger failure identity. When any job commits terminal state (failure,
-  cancellation, or rollback recovery for failure/cancellation/success), any remaining
-  still-`running` rows for that job are closed (on failure/cancellation) and all missing
-  started/terminal provider events for the job's provider calls are replayed atomically under the
-  job row lock in the same transaction as job terminalization and reservation finalization, where
-  applicable (consumption on successful canonical publication; release without debit on failure,
-  cancellation, or lease loss; preserving any already-terminal idempotent decision):
+  the workflow session so a broken DB connection raising a `SQLAlchemyError` during unwinding, or a
+  propagating `asyncio.CancelledError`, cannot mask the ledger failure identity. When any job
+  commits terminal state (failure, cancellation, or rollback recovery for
+  failure/cancellation/success), any remaining still-`running` rows for that job are closed (on
+  failure/cancellation) and all missing started/terminal provider events for the job's provider
+  calls are replayed atomically in the same transaction as job terminalization and reservation
+  finalization, where applicable (consumption on successful canonical publication; release without
+  debit on failure, cancellation, or lease loss; preserving any already-terminal idempotent
+  decision):
   - `failure_kind = 'not_dispatched'`, `error_code = 'provider_ledger_start_failed'` when an
     ambiguous start commit occurred before dispatch was prevented;
   - `failure_kind = 'outcome_unknown'`, `error_code = 'provider_ledger_finish_failed'` when the
-    post-dispatch finish write failed to commit.
+    post-dispatch finish write failed to commit (including during cancellation recovery, while
+    preserving canceled job/quota semantics);
+  - `failure_kind = 'outcome_unknown'` with the job's failure `error_code` (or
+    `'workflow_execution_cancelled'` during cancellation) for any other still-`running` row of the
+    job.
 - On worker lease recovery (`worker_lease_lost`), under the job row lock in the same transaction as
-  job failure, scenario failure, and reservation release, only that job's still-`running` ledger
-  rows are closed to `status = 'failed'`, `failure_kind = 'outcome_unknown'`,
-  `error_code = 'worker_lease_lost'`, preserving all earlier completed rows byte-for-byte.
+  job failure, scenario failure, and reservation release (where applicable), only that job's
+  still-`running` ledger rows are closed to `status = 'failed'`, `failure_kind = 'outcome_unknown'`,
+  `error_code = 'worker_lease_lost'`, and all missing started/terminal provider events for the job
+  are replayed in start order, preserving all earlier completed rows byte-for-byte.
 - To prevent a stale worker's independent durable start from racing with lease recovery or any other
   terminalization, both `DurableProviderCallLedger.create()` and
   `close_and_replay_job_provider_calls()` acquire a domain-separated per-job transaction-scoped

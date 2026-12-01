@@ -228,8 +228,8 @@ code does not rely on ad hoc callback registration order to repair durable histo
 Instead, the shared rollback executor runs explicit recovery phases:
 
 1. recover durable runtime rows and terminal decisions (in durable PostgreSQL mode, closing any
-   stranded `running` provider calls and replaying missing provider events atomically with job
-   terminalization rather than overwriting committed ledger rows);
+   stranded `running` provider calls on failure/cancellation and replaying missing provider events
+   atomically with job terminalization rather than overwriting committed ledger rows);
 2. replay only the missing lifecycle events in causal order.
 
 For reserved jobs, final artifact publication, job/scenario success and consumption recover through

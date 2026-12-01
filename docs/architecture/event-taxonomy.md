@@ -2,14 +2,17 @@
 
 Event log is a core runtime contract.
 
-It is not an optional analytics afterthought, and runtime-owned execution code is responsible for
-emitting platform events as durable history inside the same transaction boundary as the state
-changes that produced them — with one narrow, explicit exception for durable PostgreSQL worker
-`platform.provider_calls` rows (see below and [provider gateway](provider-gateway.md)), where
-events stay workflow-transactional on the normal path and missing provider events are replayed
-atomically with terminalization during rollback or lease recovery. Caller-transactional provider
-mode, job/quota state transitions, and all other runtime events retain the strict same-transaction
-guarantee.
+It is not an optional analytics afterthought, and on normal commits runtime-owned execution code is
+responsible for emitting platform events as durable history inside the same transaction boundary as
+the state changes that produced them — with one narrow, explicit normal-path exception for durable
+PostgreSQL worker `platform.provider_calls` rows (see below and
+[provider gateway](provider-gateway.md)), where `provider_calls` commits independently while
+provider events stay on the workflow transaction. Caller-transactional provider mode, job/quota
+state transitions, and all other runtime events retain the strict same-transaction guarantee on
+normal commits; during escaped rollback recovery, row-recovery and idempotent event-replay phases
+may commit in separate recovery transactions (for example, `provider_rows` phase 20 before
+terminalization or `provider_events` phase 70), and worker lease recovery backfills missing
+provider events atomically with job terminalization and reservation release, where applicable.
 
 ## Required dimensions where applicable
 
@@ -143,17 +146,25 @@ These domain events are emitted by runtime-owned execution flow and do not depen
 callbacks or PydanticAI tracing.
 
 In caller-transactional mode (`ProviderCallRepository`), provider events commit in the same
-transaction as their `platform.provider_calls` row. In durable PostgreSQL worker mode
-(`DurableProviderCallLedger`), `platform.provider_calls` start and terminal states commit on an
-independent ledger connection so attempts survive abrupt worker kills (`SIGKILL`) while provider
-events remain workflow-transactional on the normal path; a crash between a durable ledger commit
-and workflow commit can therefore leave a committed `provider_calls` row temporarily visible
-without its corresponding event until recovery runs. Rollback recovery and worker lease recovery
-idempotently backfill all missing `provider.request_started` and terminal provider events from
-those committed rows atomically in the same transaction as job terminalization and reservation
-finalization, where applicable (consumption on successful canonical publication; release without
-debit on failure, cancellation, or lease loss; preserving any already-terminal idempotent
-decision) (see [provider gateway](provider-gateway.md) and [runtime storage](runtime-storage.md)).
+transaction as their `platform.provider_calls` row on normal commits. When that caller transaction
+rolls back, the gateway commits each recovered row in `provider_rows` (phase 20) and replays its
+missing events in a later transaction — either atomically during workflow terminalization
+(`workflow_rows`, phase 40) or via the gateway's idempotent `provider_events` replay callback
+(phase 70) — so a recovered row can briefly be visible before its events are backfilled.
+
+In durable PostgreSQL worker mode (`DurableProviderCallLedger`), `platform.provider_calls` start
+and terminal states commit on an independent ledger connection so attempts survive abrupt worker
+kills (`SIGKILL`) while provider events remain workflow-transactional on the normal path; a crash
+between a durable ledger commit and workflow commit can therefore leave a committed
+`provider_calls` row temporarily visible without its corresponding event until recovery runs.
+Rollback recovery and worker lease recovery idempotently backfill all missing
+`provider.request_started` and terminal provider events from those committed rows atomically in
+the same transaction as job terminalization and reservation finalization, where applicable
+(consumption on successful canonical publication; release without debit on failure, cancellation,
+or lease loss; preserving any already-terminal idempotent decision), with `provider_events`
+(phase 70) as an idempotent replay callback (a no-op once workflow terminalization has backfilled
+them, and the replay path for non-workflow callers) (see [provider gateway](provider-gateway.md)
+and [runtime storage](runtime-storage.md)).
 
 Escaped rollback recovery is part of this durability contract, not a best-effort convenience. When
 runtime code reconstructs durable history after a transaction rollback, the recovered event set must
