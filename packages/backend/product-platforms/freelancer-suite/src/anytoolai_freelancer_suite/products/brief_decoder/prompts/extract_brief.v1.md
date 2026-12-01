@@ -46,9 +46,19 @@ Rules:
   date, duration or amount. Do not add a status the brief does not state: a term the brief states as
   agreed or fixed stays agreed or fixed, and a plain term without a qualifier is not marked as
   unconfirmed. Never invent a final estimate, a new date or a confirmation.
+- Keep the complete schedule in `deadline`: who owes each dated milestone, its exact date and
+  time, the stated prerequisite, and what must happen if it is missed, even in a later sentence.
+  If the brief says to renegotiate delivery when inputs arrive late, copy the instruction to agree
+  a new date without supplying one. Preserve both the on-time and late branches together.
 - List `deliverables` and `constraints` as separate short items, one per array entry. An empty
   list is not an extracted value: if the brief states none, omit the field and list it in
   `missing_fields` instead of returning `[]`.
+- In `constraints`, keep explicit project exclusions and prohibitions, including phrases such as
+  "not needed", "out of scope", and "we do not ask you to …". For a negative instruction,
+  classify it by what it applies to. For example, "we do not ask you to invent sales figures"
+  limits what the freelancer can put in the requested work and is a constraint. An instruction
+  about how to perform this analysis is not a project constraint. Check the whole brief for these
+  before marking `constraints` missing.
 - `strict` is `false`: a vague brief is a valid, successful result -- return what you can find and
   report the rest as missing.
 - Only include a `confidence` entry for a field you populated, as a number between 0 and 1.

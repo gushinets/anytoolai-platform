@@ -73,15 +73,37 @@ def test_summary_prompt_keeps_term_status_in_key_details() -> None:
     ) in text
 
 
-@pytest.mark.parametrize("field_name", ["deadline", "budget"])
-def test_deadline_field_description_asks_for_status(field_name: str) -> None:
+def test_extract_prompt_keeps_the_schedule_when_a_prerequisite_is_missed() -> None:
+    text = _prompt("extract_brief.v1.md")
+    assert "Keep the complete schedule in `deadline`" in text
+    assert "what must happen if it is missed, even in a later sentence" in text
+    assert "copy the instruction to agree a new date without supplying one" in text
+
+
+def test_extract_prompt_keeps_scope_exclusions_phrased_as_non_requests() -> None:
+    text = _prompt("extract_brief.v1.md")
+    assert '"we do not ask you to …"' in text
+    assert "classify it by what it applies to" in text
+    assert "Check the whole brief for these before marking `constraints` missing" in text
+
+
+@pytest.mark.parametrize(
+    ("field_name", "description"),
+    [
+        ("deadline", "including its stated status"),
+        ("budget", "including its stated status"),
+        ("deadline", "what to do if a prerequisite is missed"),
+        ("constraints", "client says is excluded or not requested in the work"),
+    ],
+)
+def test_extract_field_descriptions_match_the_prompt(field_name: str, description: str) -> None:
     workflow = yaml.safe_load((PRODUCT / "workflows.yaml").read_text(encoding="utf-8"))
     extract = next(
         step for step in workflow["workflows"][0]["steps"] if step["step_id"] == "extract"
     )
     fields = json.loads(extract["input_mapping"]["fields"].removeprefix("literal:"))
     field = next(field for field in fields if field["name"] == field_name)
-    assert "including its stated status" in field["description"]
+    assert description in field["description"]
 
 
 def test_bd_ru_05_is_the_original_ticket_input() -> None:
