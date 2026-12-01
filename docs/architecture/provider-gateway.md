@@ -227,19 +227,39 @@ For SQLite fixtures and direct callers using a session-bound `ProviderCallReposi
 action-layer exception escapes the caller's `transaction_boundary()` and rolls back the main unit
 of work, `ProviderGateway` still preserves each already-executed physical attempt by replaying the
 final `platform.provider_calls` row snapshot in the shared row-recovery phase (`provider_rows`),
-followed by event backfill (`provider_events`). If a caller catches `asyncio.CancelledError` inside
-an active, still-usable transaction after a `provider.request_failed` emission failure, the gateway
-attempts an idempotent repair of the missing terminal event on that session from the updated
-canceled row before re-raising `asyncio.CancelledError`. If either that terminal-event repair or
-the caller-mode canceled row update cannot complete on the caller session, the gateway marks the
-caller transaction rollback-only before re-raising `asyncio.CancelledError`: normal escaped
-cancellation rolls back and runs rollback recovery unchanged, while any attempt by a caller that
-swallowed `asyncio.CancelledError` to commit the tainted transaction fails closed before `COMMIT`
-(`ProviderCallEventError` or `ProviderCallLedgerError`): `transaction_boundary()` and
+followed by event backfill (`provider_events`).
+
+Bookkeeping persistence faults in caller-transactional mode follow a single fail-closed contract
+across start, success, failure, and cancellation paths (without retrying the provider or invoking
+policy fallback solely for a local row or event write error, while keeping genuine upstream errors
+eligible for configured transport retries and fallback):
+
+- **Start-row persistence failure (`repository.create()`):** wraps the fault in
+  `ProviderCallLedgerError` (`provider_ledger_start_failed`), records it on the caller session,
+  marks the caller transaction rollback-only (so any already-flushed `provider.request_started`
+  event cannot commit as an orphan), and re-raises without dispatching the provider or falling back.
+- **Terminal-row update failure (`repository.update()` on success, failure, or cancellation):**
+  retains the observed terminal snapshot (`succeeded`, `failed`, `timed_out`, or canceled) in the
+  registered rollback-recovery state, wraps the fault in `ProviderCallLedgerError`
+  (`provider_ledger_finish_failed`), records it on the caller session, and marks the caller
+  transaction rollback-only before raising `ProviderCallLedgerError` (or re-raising
+  `asyncio.CancelledError` chained from `ProviderCallLedgerError` during cancellation).
+- **Terminal-event emission failure (`provider.request_succeeded` or `provider.request_failed` on
+  success, failure, or cancellation):** attempts an idempotent repair of the missing terminal event
+  on the still-usable caller session from the updated terminal row before raising
+  `ProviderCallEventError` (`provider_event_emit_failed`) or re-raising `asyncio.CancelledError`.
+  If repair cannot complete, the gateway marks the caller transaction rollback-only with
+  `ProviderCallEventError`.
+
+In all rollback-only cases, an escaped exception or cancellation rolls back and runs registered
+rollback recovery unchanged, whereas a caller that catches `ProviderCallLedgerError`,
+`ProviderCallEventError`, or `asyncio.CancelledError` inside a still-usable transaction (such as
+after a SQLite statement-level `RAISE(ABORT)`) fails closed before `COMMIT`
+(`ProviderCallLedgerError` or `ProviderCallEventError`): `transaction_boundary()` and
 `session.begin()` roll back automatically on exit, whereas callers invoking raw `Session.commit()`
-must explicitly roll back or close the session instead of committing a still-`running` row or an
-incomplete row/event pair. This keeps the ledger and event-completeness contracts intact without
-swallowing the original exception or cancellation.
+must explicitly roll back or close the session instead of committing an orphaned start event, a
+still-`running` row, or an incomplete row/event pair. This keeps the ledger and normal-commit
+event-completeness contracts intact without swallowing the original exception or cancellation.
 
 Escaped rollback recovery and lease recovery both enforce an event-completeness contract. Every
 persisted `platform.provider_calls` row with `status=failed` or `status=timed_out` must have a
