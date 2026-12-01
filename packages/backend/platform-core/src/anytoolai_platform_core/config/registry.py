@@ -26,7 +26,10 @@ from anytoolai_platform_core.workflows.models import (
     WorkflowStepDefinition,
 )
 
-ResultProjector = Callable[[dict[str, Any]], dict[str, Any]]
+ResultProjector = Callable[
+    [dict[str, Any], Mapping[str, Any]],
+    tuple[dict[str, Any], dict[str, Any]],
+]
 
 
 @dataclass(frozen=True)
@@ -279,9 +282,14 @@ class ConfigRegistry:
             self, "result_projectors", MappingProxyType(dict(self.result_projectors))
         )
 
-    def project_result(self, workflow_id: str, output: dict[str, Any]) -> dict[str, Any]:
+    def project_result(
+        self,
+        workflow_id: str,
+        output: dict[str, Any],
+        presentation: Mapping[str, Any] | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         projector = self.result_projectors.get(workflow_id)
-        return output if projector is None else projector(output)
+        return (output, {}) if projector is None else projector(output, presentation or {})
 
     def get_action_definition(self, action_type: str) -> ActionDefinition | None:
         """Look up action definition by type."""

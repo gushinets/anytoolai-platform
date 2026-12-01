@@ -84,6 +84,29 @@ function guestIdentityResponse(guestId = "guest_1"): Response {
 }
 
 describe("HandoffConsent", () => {
+  it.each([
+    { locale: "ru", tag: null, summary: "Бриф пока не готов к началу работы.", missing: "Бюджет, Целевая аудитория" },
+    { locale: "de", tag: "zh-Hant-TW", summary: "Das Briefing ist noch nicht bereit für den Arbeitsbeginn.", missing: "Budget, Zielgruppe" },
+    { locale: "en", tag: "de-DE", summary: "Das Briefing ist noch nicht bereit für den Arbeitsbeginn.", missing: "Budget, Zielgruppe" },
+  ])("localizes Brief Decoder readiness and missing fields in $locale", async ({ locale, tag, summary, missing }) => {
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+    const { client } = makeRoutedClient({
+      [GUEST_IDENTITY_ROUTE]: [guestIdentityResponse()],
+      [PREVIEW_ROUTE]: [jsonResponse(200, previewPayload({
+        source_product_id: "brief_decoder",
+        preview: {
+          summary: tag === "de-DE" ? summary : "The brief is not ready to start work.",
+          missing_fields: ["budget", "target_audience"],
+          presentation: { ready: false, analysis_language: tag },
+        },
+      }))],
+    });
+    render(<HandoffConsent client={client} handoffToken="token_abc" />);
+    await screen.findByText(summary);
+    expect(screen.getByText(missing)).toBeTruthy();
+    expect(screen.queryByText(/target_audience|analysis_language|[△✓]/)).toBeNull();
+  });
+
   it("re-localizes the capacity error and keeps the same handoff and guest retryable", async () => {
     const { client, calls } = makeRoutedClient({
       [GUEST_IDENTITY_ROUTE]: [guestIdentityResponse()],

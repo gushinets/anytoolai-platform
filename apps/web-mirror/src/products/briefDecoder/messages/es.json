@@ -27,6 +27,8 @@
     }
   },
   "result": {
+    "ready": "La solicitud está lista para empezar.",
+    "notReady": "La solicitud aún no está lista para empezar.",
     "brief": "Brief",
     "notProvided": "No indicado",
     "issues": "Problemas",

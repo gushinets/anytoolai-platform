@@ -126,6 +126,8 @@ def resolve_available_workflow_result(
     canonical = resolve_canonical_workflow_result(
         artifact=artifact, job=job, config_registry=config_registry
     )
-    if _contains_forbidden_key(canonical.normalized_output):
+    if _contains_forbidden_key(canonical.normalized_output) or _contains_forbidden_key(
+        canonical.presentation
+    ):
         raise CanonicalArtifactError("workflow result contains internal fields")
     return canonical

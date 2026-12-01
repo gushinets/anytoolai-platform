@@ -82,9 +82,9 @@ const reportedInputs = [
 
 function composedOutput(suffix: "" | ".weak_input" | ".no_issues" | ".missing_task"): Record<string, unknown> {
   const extraction = fixture("extract_brief", suffix);
-  const { analysis_language, ...values } = extraction.values as Record<string, unknown>;
+  const values = { ...(extraction.values as Record<string, unknown>) };
+  delete values.analysis_language;
   return {
-    analysis_language,
     brief_text: RAW_BRIEF_SENTINEL,
     brief: { ...extraction, values },
     issues: (fixture("detect_issues", suffix) as { issues: unknown[] }).issues,
@@ -92,6 +92,22 @@ function composedOutput(suffix: "" | ".weak_input" | ".no_issues" | ".missing_ta
     document: fixture("generate_summary", suffix),
   };
 }
+
+it.each([
+  { locale: "ru", tag: null, verdict: "Бриф пока не готов к началу работы.", fields: ["Бюджет", "Целевая аудитория"] },
+  { locale: "de", tag: "zh-Hant-TW", verdict: "Das Briefing ist noch nicht bereit für den Arbeitsbeginn.", fields: ["Budget", "Zielgruppe"] },
+])("localizes an archived or unsupported-language summary in $locale", ({ locale, tag, verdict, fields }) => {
+  window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+  const output = composedOutput(".weak_input");
+  const result = extractBriefDecoderResult(output, { analysis_language: tag, ready: false })!;
+  render(<BriefDecoderResultView result={result} onCopy={vi.fn()} />);
+  const document = within(screen.getByRole("region", { name: locale === "ru" ? BRIEF_DECODER_MESSAGES.ru.result.document : BRIEF_DECODER_MESSAGES.de.result.document }));
+  expect(document.getByText(verdict)).toBeTruthy();
+  expect(document.getByText((text) => fields.every((field) => text.includes(field)))).toBeTruthy();
+  expect(document.queryByText(/target_audience|[△✓]/)).toBeNull();
+  const question = result.questions[0]!.question;
+  expect(document.getByText((text) => text.includes(question))).toBeTruthy();
+});
 
 afterEach(() => {
   vi.unstubAllEnvs();

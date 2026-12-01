@@ -8,8 +8,8 @@
 - Created: 2026-12-01
 - Last updated: 2026-12-01
 - Review date: 2026-12-01
-- Next action: review both round 3 fixes and their offline evidence.
-- Blocker: none.
+- Next action: review the compatibility fix and schedule the current v3 live acceptance when authorized.
+- Blocker: v3 live acceptance is pending. This pass was limited to offline checks.
 
 ## Goal
 
@@ -20,7 +20,21 @@ The stored A01 outputs showed both omissions before rendering or handoff.
 
 ## Implementation plan
 
-### Complete document projection
+### Result, presentation and evidence compatibility
+
+1. Keep the closed v2 artifact content and stored handoff preview compatible with the previous
+   API. Store the validated A01 language separately in artifact metadata. A single projection
+   rebuilds all document text and the semantic readiness used by Result and Consent responses.
+2. Use the supported analysis locale for generated labels and the selected UI locale when the
+   tag is missing or unsupported. Format every missing field by name and keep A01/A04/A05 prose.
+3. Grade v2 and v3 evidence against their actual step contracts, compare the v3 language with
+   the plan and the ledger, and hash the projector from the running worker. Preserve archived
+   evidence unchanged.
+4. Reproduce the evaluator failures, exercise old and new results plus consent, and run the
+   available baseline and browser checks with fake provider only. Keep the earlier live evidence
+   tied to its revision. Current live acceptance requires separate authorization.
+
+### Earlier document projection
 
 Build overview, details, gaps, questions and readiness directly from A01, A04 and A05. A01
 returns a required language tag, which is published separately from brief facts. Remove A10 from
@@ -53,7 +67,28 @@ document, clipboard and consent.
 
 ## Validation
 
-### Complete document projection
+### Result, presentation and evidence compatibility
+
+- The result schema is byte-for-byte identical to the pre-release v2 schema. The same test
+  PostgreSQL database served a restored v2 result and a newly written v3 result to the API at
+  `576439e3` and to the candidate API. Both returned HTTP 200 for results and saved consent.
+  Both preserved the facts, questions and missing fields. The v3 preview agreed on readiness.
+- All 173 evaluator tests pass, including the five regressions seen on Linux and Windows.
+  The evaluator accepts v3 with and without A05, rejects the wrong language, and replays v2
+  evidence under its original ledger contract. The collector verified a v3 result, the
+  running projector hash and the matching fake provider ledger.
+- Passed 1,737 Freelancer Suite tests, 1,220 web-mirror tests, 424 CE SDK tests and 11 Chromium
+  smoke tests. The browser restored a v2 result in Russian and displayed an unsupported
+  `zh-Hant-TW` result in German, with the same readable readiness and all five missing-field
+  names in the document and consent.
+- Linux quick-check passed 4,492 tests and skipped 12. Three runner tests failed in this
+  environment. Two passed again with the same runner sources in an archive without the local
+  production env file. The third requires passwordless sudo and was blocked by the local
+  sandbox or interactive authentication. Windows was not run locally.
+- Replayed all nine archived B05, B01 and B03 artifacts offline. The archived evidence stays
+  tied to the earlier revision. No live calls were made for the v3 acceptance matrix.
+
+### Earlier document projection
 
 - API and worker regressions cover the B05 script owner, two delivery times, conditional schedule,
   audio rights and exclusions, and the B01 existing domain, pending Tilda access and exclusions.

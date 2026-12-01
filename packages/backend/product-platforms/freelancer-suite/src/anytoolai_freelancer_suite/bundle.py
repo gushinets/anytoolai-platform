@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
 
 from anytoolai_platform_sdk import ProductBundle
+from anytoolai_platform_sdk.bundle import ResultProjector
 
 from .brief_decoder_result import project_brief_decoder_result
 
@@ -20,7 +20,7 @@ class FreelancerSuiteBundle(ProductBundle):
 
     bundle_id = "freelancer_suite"
 
-    def result_projectors(self) -> Mapping[str, Callable[[dict[str, Any]], dict[str, Any]]]:
+    def result_projectors(self) -> Mapping[str, ResultProjector]:
         return {"brief_decoder.decode_v1": project_brief_decoder_result}
 
     def config_roots(self) -> list[Path]:

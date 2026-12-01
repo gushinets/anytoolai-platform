@@ -67,4 +67,3 @@ renderer_contract:
   next_action: copy_result
   excluded_fields:
     - brief_text
-    - analysis_language

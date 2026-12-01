@@ -158,11 +158,12 @@ class HandoffPayloadBuilder:
             canonical = resolve_canonical_workflow_result(
                 artifact=artifact, job=job, config_registry=self._registry
             )
-            return _safe_preview(
-                _apply_mapping(
-                    definition.preview_mapping, canonical.normalized_output, allow_literal=False
-                )
+            preview = _apply_mapping(
+                definition.preview_mapping, canonical.normalized_output, allow_literal=False
             )
+            if canonical.presentation:
+                preview["presentation"] = canonical.presentation
+            return _safe_preview(preview)
         except (CanonicalArtifactError, HandoffPayloadError):
             # A saved preview may predate projection. It must not be used as a fallback verdict.
             return {}

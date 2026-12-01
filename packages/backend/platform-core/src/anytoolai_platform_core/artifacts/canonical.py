@@ -27,6 +27,7 @@ class CanonicalWorkflowResult:
     workflow: WorkflowDefinition
     schema: SchemaDefinition
     normalized_output: dict[str, Any]
+    presentation: dict[str, Any]
 
 
 def resolve_canonical_workflow_result(
@@ -81,10 +82,17 @@ def resolve_canonical_workflow_result(
         ) from exc
     normalized_output = validated.normalized_output
     assert isinstance(normalized_output, dict)
+    stored_presentation = artifact.metadata.get("presentation")
+    content, presentation = config_registry.project_result(
+        workflow.workflow_id,
+        normalized_output,
+        stored_presentation if isinstance(stored_presentation, Mapping) else None,
+    )
     return CanonicalWorkflowResult(
         artifact=artifact,
         job=job,
         workflow=workflow,
         schema=schema,
-        normalized_output=config_registry.project_result(workflow.workflow_id, normalized_output),
+        normalized_output=content,
+        presentation=presentation,
     )

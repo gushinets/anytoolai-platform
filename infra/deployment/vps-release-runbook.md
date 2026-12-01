@@ -112,7 +112,8 @@ The host file is `/opt/payments-portal/deploy/caddy/Caddyfile.prod`. The contain
    is accepting or processing work, quiesce it and preserve any new data before rollback.
    If the candidate saved Acceptance Builder Drafts, check the
    [Draft result compatibility](#rollback-acceptance-builder-draft-results) before choosing
-   a build and database, even if the Alembic revision matches.
+   a build and database, even if the Alembic revision matches. If it saved Brief Decoder
+   results, follow the [Brief Decoder readback checks](#rollback-brief-decoder-results).
    Run `prod-down` from the candidate checkout before starting the prior version. If the
    prior version requires an older schema, start PostgreSQL alone with the recovery command
    and restore the verified pre-release dump into a new database. Stop the recovery container
@@ -143,5 +144,22 @@ Alembic revision.
    recovery steps above. Keep the candidate database for recovery.
    Results saved after that dump are absent from the restored database. Before reopening
    ingress, verify product readiness and reopen a saved pre-release Draft through the Result API.
+
+### Rollback Brief Decoder results
+
+ANY-618 workflow v3 keeps the closed v2 result content schema and stored consent preview shape.
+The language and readiness metadata are outside both stored payloads. Complete queued jobs
+before switching workflow versions. Keep the candidate database so the previous API can reopen
+completed v3 results.
+
+1. With ingress closed, quiesce the candidate and preserve its database. Record authorized
+   result IDs and consent links for completed pre-release and post-release runs, when available.
+2. Before reopening ingress on the previous build, verify HTTP 200 on the saved Result and
+   Consent endpoints using the authorized guest or account. Confirm that each result still has
+   its brief facts, risks and questions and that the post-release consent shows its saved
+   readiness and missing fields. Keep ingress closed if either generation of results cannot be read.
+3. If a separate database rollback is necessary, keep the candidate database for recovery.
+   Results created after the pre-release dump will be absent from the restored database.
+   Verify the saved pre-release result and consent on the restored database before reopening.
 
 [November 12 release record](../../docs/exec-plans/completed/four-products-and-atom-lab-release.md)

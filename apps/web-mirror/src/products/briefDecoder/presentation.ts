@@ -1,0 +1,63 @@
+import { isLocale, type Locale } from "../../i18n";
+import { BRIEF_DECODER_MESSAGES } from "./messages";
+import { BRIEF_FIELDS, type BriefDecoderResult, type BriefPresentation } from "./parseBriefDecoder";
+
+export function briefAnalysisLocale(presentation: BriefPresentation): Locale | undefined {
+  const language = presentation.analysis_language?.split("-")[0]?.toLowerCase();
+  return language && isLocale(language) ? language : undefined;
+}
+
+export function briefReadiness(presentation: BriefPresentation, locale: Locale): string {
+  const result = BRIEF_DECODER_MESSAGES[locale].result;
+  return presentation.ready ? result.ready : result.notReady;
+}
+
+export function briefMissingFields(fields: unknown, locale: Locale): string[] {
+  return Array.isArray(fields)
+    ? BRIEF_FIELDS.filter((field) => fields.includes(field)).map((field) => BRIEF_DECODER_MESSAGES[locale].briefFields[field])
+    : [];
+}
+
+export function briefDocumentForDisplay(result: BriefDecoderResult, locale: Locale): BriefDecoderResult["document"] {
+  const { brief, document, issues, questions, presentation } = result;
+  if (!presentation) {
+    return document;
+  }
+  const analysisLocale = briefAnalysisLocale(presentation);
+  if (analysisLocale) {
+    return { ...document, summary: briefReadiness(presentation, analysisLocale) };
+  }
+  const messages = BRIEF_DECODER_MESSAGES[locale];
+  const { project_goal: goal, target_audience: audience } = brief.values;
+  const overview = [
+    goal,
+    typeof audience === "string" ? `${messages.briefFields.target_audience}: ${audience}` : "",
+  ].filter(Boolean).join("\n");
+  const details = BRIEF_FIELDS.filter((field) => field !== "project_goal" && field !== "target_audience")
+    .flatMap((field) => {
+      const value = brief.values[field];
+      const label = messages.briefFields[field];
+      return value === undefined ? [] : Array.isArray(value)
+        ? [`${label}:`, ...value.map((item) => `- ${item}`)]
+        : [`${label}: ${value}`];
+    });
+  const gaps = issues.map((issue) => `- ${issue.description}`);
+  const missing = briefMissingFields(brief.missingFields, locale);
+  if (missing.length) {
+    gaps.push(`${messages.copy.missingFields}: ${missing.join(", ")}`);
+  }
+  const contents: Record<string, string> = {
+    overview: overview || messages.result.notProvided,
+    "key-details": details.join("\n") || messages.result.notProvided,
+    gaps: gaps.join("\n") || messages.result.noIssues,
+    "next-steps": questions.map(({ question }) => `- ${question}`).join("\n") || messages.result.noQuestions,
+  };
+  return {
+    summary: briefReadiness(presentation, locale),
+    sections: document.sections.map((section) => (
+      section.id && Object.hasOwn(contents, section.id)
+        ? { ...section, content: contents[section.id] }
+        : section
+    )),
+  };
+}

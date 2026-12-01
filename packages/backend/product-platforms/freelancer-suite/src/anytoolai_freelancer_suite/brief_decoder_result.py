@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+from collections.abc import Mapping
 from typing import Any, NamedTuple
 
 
@@ -15,7 +17,6 @@ class DocumentCopy(NamedTuple):
 
 
 _FIELDS = ("project_goal", "target_audience", "deliverables", "deadline", "budget", "constraints")
-_NEUTRAL = DocumentCopy("✓", "△", "—", ("", "", "", "", "", ""), "—", "—", "✓", "?")
 _DOCUMENT_COPY = {
     "en": DocumentCopy(
         "The brief is ready to start work.",
@@ -102,17 +103,23 @@ def _bullets(items: list[str]) -> str:
 
 def _details(value: str | list[str], label: str) -> str:
     if isinstance(value, list):
-        return f"{label}:\n{_bullets(value)}" if label else _bullets(value)
-    return f"{label}: {value}" if label else value
+        return f"{label}:\n{_bullets(value)}"
+    return f"{label}: {value}"
 
 
-def project_brief_decoder_result(output: dict[str, Any]) -> dict[str, Any]:
+def project_brief_decoder_result(
+    output: dict[str, Any], presentation: Mapping[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
     brief = output["brief"]
     values = dict(brief["values"])
     issues = output["issues"]
     questions = output["questions"]
     # A01 validates the tag as a requested field. Keep it separate from project facts on the wire.
-    language = values.pop("analysis_language", output.get("analysis_language"))
+    language = values.pop("analysis_language", presentation.get("analysis_language"))
+    if not isinstance(language, str) or not re.fullmatch(
+        r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*", language
+    ):
+        language = None
     canonical_brief = {**brief, "values": values}
     if "confidence" in brief:
         canonical_brief["confidence"] = {
@@ -120,7 +127,8 @@ def project_brief_decoder_result(output: dict[str, Any]) -> dict[str, Any]:
             if field != "analysis_language"
         }
 
-    copy = _DOCUMENT_COPY.get((language or "").split("-", 1)[0].lower(), _NEUTRAL)
+    # Store readable text for clients that predate localized presentation metadata.
+    copy = _DOCUMENT_COPY.get((language or "").split("-", 1)[0].lower(), _DOCUMENT_COPY["en"])
     labels = dict(zip(_FIELDS, copy.labels, strict=True))
     overview = "\n".join(
         text for text in (
@@ -135,15 +143,11 @@ def project_brief_decoder_result(output: dict[str, Any]) -> dict[str, Any]:
     missing = brief["missing_fields"]
     gaps = [f"- {issue['description']}" for issue in issues]
     if missing:
-        if copy is _NEUTRAL:
-            gaps.append(f"? × {len(missing)}")
-        else:
-            gaps.append(f"{copy.confirm}: {', '.join(labels[field].lower() for field in missing)}.")
+        gaps.append(f"{copy.confirm}: {', '.join(labels[field].lower() for field in missing)}.")
     next_steps = _bullets([question["question"] for question in questions])
     ready = not (issues or missing or questions)
     return {
         **output,
-        **({"analysis_language": language} if language is not None else {}),
         "brief": canonical_brief,
         "document": {
             "summary": copy.ready if ready else copy.not_ready,
@@ -172,4 +176,4 @@ def project_brief_decoder_result(output: dict[str, Any]) -> dict[str, Any]:
                 },
             ],
         },
-    }
+    }, {"analysis_language": language, "ready": ready}

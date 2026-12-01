@@ -5,6 +5,11 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+ResultProjector = Callable[
+    [dict[str, Any], Mapping[str, Any]],
+    tuple[dict[str, Any], dict[str, Any]],
+]
+
 
 class ProductBundle:
     """Product-neutral contract a product-platform package implements to be composed by the
@@ -24,8 +29,8 @@ class ProductBundle:
         no further nesting is expected. A bundle with no implemented products returns []."""
         return []
 
-    def result_projectors(self) -> Mapping[str, Callable[[dict[str, Any]], dict[str, Any]]]:
-        """Pure, schema-preserving and idempotent projections keyed by workflow ID."""
+    def result_projectors(self) -> Mapping[str, ResultProjector]:
+        """Project stored content and its separate frontend-safe presentation metadata."""
         return {}
 
     def _package_dir(self) -> Path:

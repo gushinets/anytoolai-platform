@@ -27,6 +27,8 @@ import { chooseAttachSession, rememberAttachSession } from "../products/runtime/
 import { getClientStorage } from "../products/runtime/clientStorage";
 import { useIsomorphicLayoutEffect } from "../lib/useIsomorphicLayoutEffect";
 import { LanguageSwitcher, useHostT, useLocale, useProductT, type Locale } from "../i18n";
+import { readBriefPresentation } from "../products/briefDecoder/parseBriefDecoder";
+import { briefAnalysisLocale, briefMissingFields, briefReadiness } from "../products/briefDecoder/presentation";
 import styles from "./HandoffConsent.module.css";
 
 export type HandoffConsentProps = {
@@ -136,7 +138,7 @@ function formatPreviewValue(value: unknown): string {
  * State machine for the backend-owned handoff consent page. Renders only the fields the backend
  * safe preview carries -- no provider/model, prompt, or raw artifact data ever reaches this
  * component. `preview.preview` is a bounded, config-mapped `dict[str, Any]` on the wire, so it is
- * always rendered as opaque key/value pairs, never by assuming specific keys.
+ * rendered as key/value pairs, with typed presentation for Brief Decoder.
  */
 export function HandoffConsent({ client, handoffToken, canOpenTarget }: HandoffConsentProps) {
   const paid = client.portalIdentity !== undefined;
@@ -390,6 +392,22 @@ export function HandoffConsent({ client, handoffToken, canOpenTarget }: HandoffC
   }
 
   const { preview } = state;
+  const previewFields = Object.entries(preview.preview);
+  const briefPresentation = preview.sourceProductId === "brief_decoder"
+    ? readBriefPresentation(preview.preview.presentation)
+    : undefined;
+  const briefLocale = (briefPresentation && briefAnalysisLocale(briefPresentation)) ?? locale;
+  const previewEntries = briefPresentation
+    ? previewFields.filter(([key]) => key !== "presentation").map(([key, value]) => {
+        if (key === "summary") {
+          return [key, briefReadiness(briefPresentation, briefLocale)] as const;
+        }
+        if (key === "missing_fields") {
+          return [key, briefMissingFields(value, briefLocale).join(", ")] as const;
+        }
+        return [key, value] as const;
+      })
+    : previewFields;
   return (
     <HandoffShell>
       <dl className={styles.details}>
@@ -406,7 +424,7 @@ export function HandoffConsent({ client, handoffToken, canOpenTarget }: HandoffC
             change is announced: the pending line below disappears with the consent controls and the
             focused button unmounts, which would otherwise leave no sign that the outcome arrived. */}
         <dd aria-live="polite">{t(`status.${HANDOFF_STATUS_KEY[preview.status]}`)}</dd>
-        {Object.entries(preview.preview).map(([key, value]) => (
+        {previewEntries.map(([key, value]) => (
           <div key={key} className={styles.entry}>
             <dt>{isKnownPreviewField(key) ? t(`previewFields.${key}`) : key}</dt>
             <dd>{formatPreviewValue(value)}</dd>

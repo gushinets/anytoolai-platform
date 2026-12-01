@@ -38,10 +38,7 @@ from anytoolai_platform_core.storage.db import (
     scenario_sessions_table,
 )
 from anytoolai_platform_core.storage.transactions import SessionFactory, transaction_boundary
-from anytoolai_platform_core.structured_output.schemas import (
-    normalize_schema_mapping,
-    publication_schema,
-)
+from anytoolai_platform_core.structured_output.schemas import normalize_schema_mapping
 from anytoolai_platform_core.workflows.models import JobStatus
 from anytoolai_platform_worker.composition import build_worker
 
@@ -129,9 +126,16 @@ def _sections(output: dict[str, Any]) -> dict[str, str]:
 
 
 def _assert_projection(
-    output: dict[str, Any], source: dict[str, Any], language: str | None, verdict: str
+    output: dict[str, Any],
+    presentation: dict[str, Any],
+    source: dict[str, Any],
+    language: str | None,
+    verdict: str,
 ) -> None:
-    assert output.get("analysis_language") == language
+    assert presentation == {
+        "analysis_language": language,
+        "ready": not (source["issues"] or source["questions"] or source["brief"]["missing_fields"]),
+    }
     for field in ("brief_text", "brief", "issues", "questions"):
         assert output[field] == source[field]
 
@@ -251,10 +255,6 @@ def test_output_schema_accepts_the_fixtures_and_rejects_open_shapes() -> None:
     jsonschema.validate(no_issues_output, schema)
 
     valid = _legacy_output()
-    writable = publication_schema(schema)
-    with pytest.raises(jsonschema.ValidationError, match="analysis_language"):
-        jsonschema.validate(valid, writable)
-    jsonschema.validate({**valid, "analysis_language": "zh-Hant-TW"}, writable)
 
     def mutated(mutate: Any) -> dict[str, Any]:
         candidate = json.loads(json.dumps(valid))
@@ -268,7 +268,7 @@ def test_output_schema_accepts_the_fixtures_and_rejects_open_shapes() -> None:
     invalid_outputs = {
         "unknown_top_level_key": mutated(lambda o: o.update(extra=1)),
         "missing_part": mutated(lambda o: o.pop("document")),
-        "invalid_language_tag": mutated(lambda o: o.update(analysis_language="Deutsch")),
+        "presentation_in_storage": mutated(lambda o: o.update(analysis_language="de-DE")),
         "unknown_brief_value": mutated(lambda o: o["brief"]["values"].update(invented="x")),
         "wrong_brief_value_type": mutated(lambda o: o["brief"]["values"].update(deliverables="x")),
         "empty_string_brief_value": mutated(lambda o: o["brief"]["values"].update(budget="")),
@@ -384,7 +384,7 @@ def _run_to_result(
     session_factory: SessionFactory,
     brief_text: str,
     adapter: FakeProviderAdapter,
-) -> tuple[dict[str, Any], dict[str, Any]]:
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     started = _start(app, request_platform_api, brief_text).json()
     processed = _run_worker(session_factory, adapter)
     assert processed is not None
@@ -419,14 +419,17 @@ def _run_to_result(
     body = result.json()
     assert body["schema_ref"] == OUTPUT_SCHEMA_REF
     assert body["schema_version"] == OUTPUT_SCHEMA_VERSION
-    return started, body["output"]
+    schema = build_runtime(config_root=CONFIG_ROOT).config_registry.get_schema(OUTPUT_SCHEMA_REF)
+    assert schema is not None
+    jsonschema.validate(body["output"], normalize_schema_mapping(schema.schema))
+    return started, body["output"], body["presentation"]
 
 
 def test_happy_path_projects_the_three_step_result(
     app: Any, request_platform_api, session_factory: SessionFactory
 ) -> None:
     adapter = RecordingProviderAdapter(FIXTURE_ROOT)
-    started, output = _run_to_result(
+    started, output, presentation = _run_to_result(
         app, request_platform_api, session_factory, BRIEF_TEXT, adapter
     )
 
@@ -436,7 +439,7 @@ def test_happy_path_projects_the_three_step_result(
         "detect_issues",
         "generate_questions",
     )
-    _assert_projection(output, _legacy_output(), "en", _NOT_READY["en"])
+    _assert_projection(output, presentation, _legacy_output(), "en", _NOT_READY["en"])
 
     # Code review finding (round #1 xhigh #2): the call sequence alone doesn't prove each step
     # received the *right* data -- a mapping swapped between steps could still leave every
@@ -484,11 +487,13 @@ def test_weak_input_fixtures_are_reachable_end_to_end(
     adapter = RecordingProviderAdapter(
         FIXTURE_ROOT, variants={step: ".weak_input" for step in STEP_ORDER}
     )
-    _, output = _run_to_result(app, request_platform_api, session_factory, WEAK_BRIEF_TEXT, adapter)
+    _, output, presentation = _run_to_result(
+        app, request_platform_api, session_factory, WEAK_BRIEF_TEXT, adapter
+    )
 
     assert tuple(call.action_config_id for call in adapter.calls) == STEP_ORDER
     expected = _legacy_output(".weak_input", WEAK_BRIEF_TEXT)
-    _assert_projection(output, expected, "en", _NOT_READY["en"])
+    _assert_projection(output, presentation, expected, "en", _NOT_READY["en"])
     assert output["brief"]["missing_fields"]  # a vague brief reports gaps instead of failing
     assert adapter.input_payload(2)["context"] == WEAK_BRIEF_TEXT
 
@@ -581,9 +586,11 @@ def test_document_and_preview_use_structured_sources_for_new_and_stored_results(
         )
 
     adapter = RecordingProviderAdapter(tmp_path)
-    started, output = _run_to_result(app, request_platform_api, session_factory, source, adapter)
+    started, output, presentation = _run_to_result(
+        app, request_platform_api, session_factory, source, adapter
+    )
     assert tuple(call.action_config_id for call in adapter.calls) == STEP_ORDER
-    _assert_projection(output, legacy, language, verdict)
+    _assert_projection(output, presentation, legacy, language, verdict)
     assert all(legacy_fact not in text for text in _sections(output).values())
     if language == "de-DE":
         assert _sections(output)["next-steps"] == (
@@ -598,8 +605,10 @@ def test_document_and_preview_use_structured_sources_for_new_and_stored_results(
             .join(jobs_table, jobs_table.c.result_artifact_id == artifacts_table.c.id)
             .where(jobs_table.c.id == started["job_id"])
         ).one()
-        assert content == output
-        assert metadata["workflow_version"] == WORKFLOW_VERSION
+        assert (content, metadata["presentation"], metadata["workflow_version"]) == (
+            output, presentation, WORKFLOW_VERSION,
+        )
+
 
     def call(method: str, path: str, **kwargs: Any) -> httpx.Response:
         return asyncio.run(
@@ -615,10 +624,16 @@ def test_document_and_preview_use_structured_sources_for_new_and_stored_results(
     created = response.json()
     path = f"/v1/handoffs/{created['handoff_token']}"
     expected_preview = {"summary": verdict, "missing_fields": brief["missing_fields"]}
-    assert call("GET", path).json()["preview"] == expected_preview
-
+    assert call("GET", path).json()["preview"] == {
+        **expected_preview, "presentation": presentation,
+    }
     # Restore a v2 artifact and the already-open consent that reused its generated summary.
     with transaction_boundary(session_factory) as session:
+        assert session.execute(
+            sa.select(product_handoffs_table.c.preview_payload)
+            .where(product_handoffs_table.c.id == created["handoff_id"])
+        ).scalar_one() == expected_preview
+        metadata.pop("presentation")
         session.execute(
             sa.update(jobs_table)
             .where(jobs_table.c.id == started["job_id"])
@@ -638,14 +653,17 @@ def test_document_and_preview_use_structured_sources_for_new_and_stored_results(
     result = call("GET", f"/v1/results/{artifact_id}")
     assert result.status_code == HTTPStatus.OK
     restored = result.json()["output"]
-    assert "analysis_language" not in restored
-    _assert_projection(restored, legacy, None, "△")
+    restored_presentation = result.json()["presentation"]
+    _assert_projection(restored, restored_presentation, legacy, None, _NOT_READY["en"])
     restored_sections = _sections(restored)
     assert all(legacy_fact not in text for text in restored_sections.values())
     if language == "de-DE":
-        assert restored_sections["key-details"] == "—"
-        assert restored_sections["next-steps"] == "—"
-    assert call("GET", path).json()["preview"] == {**expected_preview, "summary": "△"}
+        assert restored_sections["next-steps"] == _NO_QUESTIONS
+    assert call("GET", path).json()["preview"] == {
+        **expected_preview,
+        "summary": restored["document"]["summary"],
+        "presentation": restored_presentation,
+    }
 
 
 @pytest.mark.parametrize(
@@ -660,10 +678,14 @@ def test_missing_task_marker_publishes_with_original_brief_and_empty_questions(
 ) -> None:
     suffix = ".missing_task"
     adapter = RecordingProviderAdapter(FIXTURE_ROOT, variants=dict.fromkeys(STEP_ORDER, suffix))
-    _, output = _run_to_result(app, request_platform_api, session_factory, brief_text, adapter)
+    _, output, presentation = _run_to_result(
+        app, request_platform_api, session_factory, brief_text, adapter
+    )
 
     assert tuple(call.action_config_id for call in adapter.calls) == STEP_ORDER
-    _assert_projection(output, _legacy_output(suffix, brief_text), "en", _NOT_READY["en"])
+    _assert_projection(
+        output, presentation, _legacy_output(suffix, brief_text), "en", _NOT_READY["en"]
+    )
     assert output["brief_text"] == brief_text
     (issue,) = output["issues"]
     assert issue["category"] == "missing_task_description"
@@ -699,7 +721,7 @@ def test_no_issues_skips_question_generation_and_still_produces_a_consistent_doc
         FIXTURE_ROOT,
         variants={EXTRACT: ".no_issues", DETECT: ".no_issues"},
     )
-    _, output = _run_to_result(
+    _, output, presentation = _run_to_result(
         app, request_platform_api, session_factory, CLEAN_BRIEF_TEXT, adapter
     )
 
@@ -712,7 +734,7 @@ def test_no_issues_skips_question_generation_and_still_produces_a_consistent_doc
         "issues": [],
         "questions": [],
     }
-    _assert_projection(output, expected, "en", _READY)
+    _assert_projection(output, presentation, expected, "en", _READY)
     assert _sections(output)["next-steps"] == _NO_QUESTIONS
 
 
@@ -765,6 +787,7 @@ def test_handoff_to_acceptance_builder_feeds_the_original_brief_to_the_draft(
     assert preview == {
         "summary": _NOT_READY["en"],
         "missing_fields": _fixture(EXTRACT)["missing_fields"],
+        "presentation": {"analysis_language": "en", "ready": False},
     }
 
     accepted = call("POST", f"/v1/handoffs/{token}/accept", json={})
@@ -799,8 +822,10 @@ def test_multilingual_canonical_output_and_original_language_source(
     language = case["expected_language"]
     adapter = RecordingProviderAdapter(tmp_path)
     source = case["input"]["brief_text"]
-    _, output = _run_to_result(app, request_platform_api, session_factory, source, adapter)
-    _assert_projection(output, expected, language, _NOT_READY[language])
+    _, output, presentation = _run_to_result(
+        app, request_platform_api, session_factory, source, adapter
+    )
+    _assert_projection(output, presentation, expected, language, _NOT_READY[language])
     assert adapter.input_payload(0)["source_text"] == source
     assert adapter.input_payload(1)["source_text"] == source
     assert adapter.input_payload(2)["context"] == source

@@ -203,8 +203,7 @@ def test_every_step_writes_its_own_key_of_the_composed_workflow_output() -> None
 
     assert all(t.startswith("context.workflow_output.") for t in all_targets)  # never whole
     assert output_keys == set(schema["required"]) - {"document"}
-    assert set(schema["properties"]) == set(schema["required"]) | {"analysis_language"}
-    assert schema["$defs"]["publication"]["required"] == ["analysis_language"]
+    assert set(schema["properties"]) == set(schema["required"])
 
 
 def test_a05_is_guarded_and_overwrites_seeded_questions() -> None:
@@ -2169,8 +2168,8 @@ def test_renderer_contract_agrees_with_workflow_and_scenario() -> None:
         "clarifying_questions",
         "summary_document",
     ]
-    # The original input and language metadata are not displayed as result parts.
-    assert contract["excluded_fields"] == ["brief_text", "analysis_language"]
+    # The original input is only used for handoff.
+    assert contract["excluded_fields"] == ["brief_text"]
     issues_part = next(part for part in contract["parts"] if part["part_id"] == "issues")
     assert "missing_task_description" in issues_part["description"]
     assert {part["field"] for part in contract["parts"]} | set(contract["excluded_fields"]) == set(
