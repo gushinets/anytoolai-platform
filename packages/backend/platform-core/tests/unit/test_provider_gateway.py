@@ -1181,6 +1181,94 @@ def test_gateway_rejects_configuring_both_repository_and_durable_ledger(
         )
 
 
+def test_gateway_preserves_four_positional_caller_mode_constructor_arguments(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    # Preserve the merge-base 4-positional signature:
+    # ProviderGateway(adapters, policy_resolver, provider_call_repository, event_emitter)
+    # with durable_ledger strictly keyword-only.
+    primary = _CountingFakeAdapter()
+    with transaction_boundary(session_factory) as session:
+        scenario_session, job, action_run = seed_runtime_chain(session)
+        gateway = ProviderGateway(
+            {"primary_fake": primary},
+            _durable_retry_and_fallback_policies(),
+            ProviderCallRepository(session),
+            EventEmitter(EventLogRepository(session)),
+        )
+        response = asyncio.run(
+            gateway.request(
+                build_request(
+                    scenario_session,
+                    job,
+                    action_run,
+                    provider_policy_ref="durable_primary_v1",
+                ),
+            )
+        )
+        job_id = job.id
+
+    assert response.status is ProviderCallStatus.succeeded
+    assert len(primary.calls) == 1
+    with transaction_boundary(session_factory) as session:
+        calls = ProviderCallRepository(session).list_for_job(job_id)
+        assert len(calls) == 1
+        assert calls[0].status is ProviderCallStatus.succeeded
+        events = list(
+            session.execute(
+                sa.select(event_log_table)
+                .where(event_log_table.c.provider_call_id == calls[0].id)
+                .order_by(event_log_table.c.timestamp, event_log_table.c.event_id)
+            ).mappings()
+        )
+    assert [row["event_type"] for row in events] == [
+        "provider.request_started",
+        "provider.request_succeeded",
+    ]
+
+    # Also verify positional None repository + fourth positional event_emitter uses
+    # caller-transactional session mode rather than binding event_emitter as durable_ledger.
+    primary2 = _CountingFakeAdapter()
+    with transaction_boundary(session_factory) as session:
+        scenario_session2, job2, action_run2 = seed_runtime_chain(session)
+        gateway2 = ProviderGateway(
+            {"primary_fake": primary2},
+            _durable_retry_and_fallback_policies(),
+            None,
+            EventEmitter(EventLogRepository(session)),
+        )
+        response2 = asyncio.run(
+            gateway2.request(
+                build_request(
+                    scenario_session2,
+                    job2,
+                    action_run2,
+                    provider_policy_ref="durable_primary_v1",
+                ),
+                session=session,
+            )
+        )
+        job_id_2 = job2.id
+
+    assert response2.status is ProviderCallStatus.succeeded
+    assert len(primary2.calls) == 1
+    with transaction_boundary(session_factory) as session:
+        calls2 = ProviderCallRepository(session).list_for_job(job_id_2)
+        assert len(calls2) == 1
+        assert calls2[0].status is ProviderCallStatus.succeeded
+        events2 = list(
+            session.execute(
+                sa.select(event_log_table)
+                .where(event_log_table.c.provider_call_id == calls2[0].id)
+                .order_by(event_log_table.c.timestamp, event_log_table.c.event_id)
+            ).mappings()
+        )
+    assert [row["event_type"] for row in events2] == [
+        "provider.request_started",
+        "provider.request_succeeded",
+    ]
+
+
 def test_durable_ledger_start_failure_prevents_dispatch_and_skips_fallback(
     session_factory: sa.orm.sessionmaker[sa.orm.Session],
 ) -> None:

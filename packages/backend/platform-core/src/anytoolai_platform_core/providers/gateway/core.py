@@ -92,8 +92,9 @@ class ProviderGateway:
         adapters: Mapping[str, ProviderAdapter],
         policy_resolver: ProviderPolicyResolver | None = None,
         provider_call_repository: Any | None = None,
-        durable_ledger: DurableProviderCallLedger | None = None,
         event_emitter: EventEmitter | None = None,
+        *,
+        durable_ledger: DurableProviderCallLedger | None = None,
     ) -> None:
         if provider_call_repository is not None and durable_ledger is not None:
             raise ValueError(
