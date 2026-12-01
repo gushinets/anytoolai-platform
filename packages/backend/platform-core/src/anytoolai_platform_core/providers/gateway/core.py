@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from anytoolai_platform_core.common.errors import PlatformError
 from anytoolai_platform_core.common.time import utc_now
 from anytoolai_platform_core.events.emitter import EventEmitter
+from anytoolai_platform_core.events.repository import EventLogRepository
 from anytoolai_platform_core.providers.adapters.base import ProviderAdapter
 from anytoolai_platform_core.providers.gateway.errors import (
     ProviderCallEventError,
@@ -31,6 +32,7 @@ from anytoolai_platform_core.providers.gateway.recovery import (
     clear_session_cancellation,
     clear_session_ledger_error,
     clear_session_provider_event_error,
+    emit_recovered_provider_events,
     record_session_cancellation,
     record_session_ledger_error,
     record_session_provider_event_error,
@@ -469,13 +471,33 @@ class ProviderGateway:
             self._update_recovery_state(recovery_state, updated)
             # Preserve asyncio.CancelledError so rollback / cancellation recovery
             # marks the job canceled and replays the missing provider event.
-            with contextlib.suppress(Exception):
+            try:
                 emit_provider_failed(
                     self._event_emitter,
                     context,
                     provider_call=provider_call,
                     error=cancelled_error,
                 )
+            except Exception:
+                # In caller-transactional mode, a caller may catch CancelledError
+                # inside a still-usable transaction and commit without triggering
+                # rollback recovery; repair the missing terminal event idempotently
+                # on that session before re-raising cancellation.
+                if (
+                    gateway_state.durable_ledger is None
+                    and self._event_emitter is not None
+                    and updated is not None
+                ):
+                    event_log_repository: EventLogRepository | None = None
+                    if gateway_state.recovery_session is not None:
+                        event_log_repository = EventLogRepository(gateway_state.recovery_session)
+                    else:
+                        candidate_repository = getattr(self._event_emitter, "_repository", None)
+                        if isinstance(candidate_repository, EventLogRepository):
+                            event_log_repository = candidate_repository
+                    if event_log_repository is not None:
+                        with contextlib.suppress(Exception):
+                            emit_recovered_provider_events(event_log_repository, updated)
             raise
         except TimeoutError:
             return None, ProviderGatewayExecutionError(

@@ -1903,7 +1903,21 @@ def test_cancellation_terminated_workflow_conn_before_terminal_event_preserves_c
     assert call["error_code"] == "provider_request_cancelled"
     assert call["completed_at"] is not None
 
+    action_runs = rows(factory, action_runs_table)
+    assert len(action_runs) == 1
+    action_run_id = action_runs[0]["id"]
+    assert action_runs[0]["error_code"] == "action_execution_cancelled"
+    assert call["action_run_id"] == action_run_id
+    step_state = job_rows[0]["metadata"]["workflow_state"]["steps"][call["step_id"]]
+    assert step_state["last_action_run_id"] == action_run_id
+
     all_events = rows(factory, event_log_table)
+    step_failed_events = [
+        ev for ev in all_events if ev["event_type"] == "workflow.step_failed"
+    ]
+    assert len(step_failed_events) == 1
+    assert step_failed_events[0]["action_run_id"] == action_run_id
+
     provider_events = [ev for ev in all_events if ev["provider_call_id"] == call["id"]]
     assert [ev["event_type"] for ev in provider_events] == [
         "provider.request_started",
@@ -1955,9 +1969,22 @@ def test_cancellation_aborted_workflow_tx_on_terminal_event_preserves_canceled_j
     assert call["failure_kind"] == "cancelled"
     assert call["error_code"] == "provider_request_cancelled"
 
-    provider_events = [
-        ev for ev in rows(factory, event_log_table) if ev["provider_call_id"] == call["id"]
+    action_runs = rows(factory, action_runs_table)
+    assert len(action_runs) == 1
+    action_run_id = action_runs[0]["id"]
+    assert action_runs[0]["error_code"] == "action_execution_cancelled"
+    assert call["action_run_id"] == action_run_id
+    step_state = job_rows[0]["metadata"]["workflow_state"]["steps"][call["step_id"]]
+    assert step_state["last_action_run_id"] == action_run_id
+
+    all_events = rows(factory, event_log_table)
+    step_failed_events = [
+        ev for ev in all_events if ev["event_type"] == "workflow.step_failed"
     ]
+    assert len(step_failed_events) == 1
+    assert step_failed_events[0]["action_run_id"] == action_run_id
+
+    provider_events = [ev for ev in all_events if ev["provider_call_id"] == call["id"]]
     assert [ev["event_type"] for ev in provider_events] == [
         "provider.request_started",
         "provider.request_failed",

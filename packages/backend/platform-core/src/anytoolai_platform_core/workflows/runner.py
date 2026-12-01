@@ -41,12 +41,14 @@ from anytoolai_platform_core.providers.gateway.recovery import (
     UNRECORDED_PROVIDER_OUTCOME_MESSAGE,
     WORKER_LEASE_LOST_PROVIDER_MESSAGE,
     clear_session_cancellation,
+    clear_session_cancelled_action_run,
     clear_session_ledger_error,
     clear_session_provider_event_error,
     close_and_replay_job_provider_calls,
     extract_ledger_error,
     extract_provider_event_error,
     extract_session_cancellation,
+    extract_session_cancelled_action_run_id,
     record_session_cancellation,
     replay_job_provider_events,
 )
@@ -748,6 +750,7 @@ class SequentialWorkflowRunner:
 
         for attempt_index in range(1, step.retry_count + 2):
             action_context = step_event_context
+            clear_session_cancelled_action_run(self._session)
             try:
                 result = await self._action_runner.run(
                     action_config.action_type,
@@ -1250,6 +1253,11 @@ class SequentialWorkflowRunner:
             last_action_run_id = self._latest_action_run_id(job.id, step.step_id)
         except Exception:
             session_usable = False
+            last_action_run_id = extract_session_cancelled_action_run_id(
+                self._session,
+                job_id=job.id,
+                step_id=step.step_id,
+            )
         state.step_state[step.step_id] = self._build_step_state(
             step=step,
             action_type=action_type,

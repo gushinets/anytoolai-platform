@@ -36,6 +36,7 @@ from anytoolai_platform_core.providers.gateway.recovery import (
     emit_recovered_provider_events,
     extract_session_cancellation,
     record_session_cancellation,
+    record_session_cancelled_action_run,
 )
 from anytoolai_platform_core.providers.repository import ProviderCallRepository
 from anytoolai_platform_core.storage.transactions import (
@@ -350,6 +351,12 @@ class ActionRunner:
         *,
         provider_policy_ref: str,
     ) -> None:
+        record_session_cancelled_action_run(
+            self._session,
+            job_id=action_run.job_id,
+            step_id=action_run.step_id,
+            action_run_id=action_run.id,
+        )
         error_code = self._error_code_for_exception(exc)
         metadata_updates = {
             "error_type": type(exc).__name__,

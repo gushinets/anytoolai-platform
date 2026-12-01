@@ -1663,22 +1663,23 @@ def test_durable_start_event_failure_makes_zero_adapter_calls_and_strands_no_run
     assert running_rows == []
 
 
+class _FailFirstEventEmitter(EventEmitter):
+    def __init__(self, repository: EventLogRepository, target_event_type: str) -> None:
+        super().__init__(repository)
+        self._target_event_type = target_event_type
+        self.failed_once = False
+
+    def emit(self, event_type: str, *args: Any, **kwargs: Any) -> Any:
+        if event_type == self._target_event_type and not self.failed_once:
+            self.failed_once = True
+            raise RuntimeError(f"{event_type} write failed")
+        return super().emit(event_type, *args, **kwargs)
+
+
 def test_durable_terminal_event_failure_bypasses_fallback_preserves_outcome_and_replays_events(
     session_factory: sa.orm.sessionmaker[sa.orm.Session],
 ) -> None:
     ledger = DurableProviderCallLedger(session_factory)
-
-    class _FailFirstEventEmitter(EventEmitter):
-        def __init__(self, repository: EventLogRepository, target_event_type: str) -> None:
-            super().__init__(repository)
-            self._target_event_type = target_event_type
-            self.failed_once = False
-
-        def emit(self, event_type: str, *args: Any, **kwargs: Any) -> Any:
-            if event_type == self._target_event_type and not self.failed_once:
-                self.failed_once = True
-                raise RuntimeError(f"{event_type} write failed")
-            return super().emit(event_type, *args, **kwargs)
 
     # 1) One-shot provider.request_succeeded failure after durable finish with fallback enabled:
     #    no fallback dispatch, original succeeded outcome unchanged, both events replayed on rollback.
@@ -1845,3 +1846,62 @@ def test_durable_terminal_event_failure_bypasses_fallback_preserves_outcome_and_
     ]
 
 
+def test_caller_transactional_caught_cancellation_repairs_missing_terminal_event_before_commit(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    class _CancelPrimaryAdapter:
+        def __init__(self) -> None:
+            self.calls: list[ResolvedProviderRequest] = []
+
+        async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:
+            self.calls.append(request)
+            raise asyncio.CancelledError()
+
+    primary = _CancelPrimaryAdapter()
+    fallback = _CountingFakeAdapter()
+    with transaction_boundary(session_factory) as session:
+        scenario_session, job, action_run = seed_runtime_chain(session)
+        gateway = ProviderGateway(
+            {"primary_fake": primary, "fallback_fake": fallback},
+            policy_resolver=_durable_retry_and_fallback_policies(),
+            provider_call_repository=ProviderCallRepository(session),
+            event_emitter=_FailFirstEventEmitter(
+                EventLogRepository(session),
+                "provider.request_failed",
+            ),
+        )
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(
+                gateway.request(
+                    build_request(
+                        scenario_session,
+                        job,
+                        action_run,
+                        provider_policy_ref="durable_primary_v1",
+                    ),
+                    session=session,
+                )
+            )
+        job_id = job.id
+
+    assert len(primary.calls) == 1
+    assert len(fallback.calls) == 0
+    with transaction_boundary(session_factory) as session:
+        calls = ProviderCallRepository(session).list_for_job(job_id)
+        assert len(calls) == 1
+        assert calls[0].status is ProviderCallStatus.failed
+        assert calls[0].failure_kind == "cancelled"
+        assert calls[0].error_code == "provider_request_cancelled"
+        events = list(
+            session.execute(
+                sa.select(event_log_table)
+                .where(event_log_table.c.provider_call_id == calls[0].id)
+                .order_by(event_log_table.c.timestamp, event_log_table.c.event_id)
+            ).mappings()
+        )
+    assert [row["event_type"] for row in events] == [
+        "provider.request_started",
+        "provider.request_failed",
+    ]
+    assert events[1]["properties"]["failure_kind"] == "cancelled"
+    assert events[1]["properties"]["error_code"] == "provider_request_cancelled"

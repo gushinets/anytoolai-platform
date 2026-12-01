@@ -227,8 +227,12 @@ For SQLite fixtures and direct callers using a session-bound `ProviderCallReposi
 action-layer exception escapes the caller's `transaction_boundary()` and rolls back the main unit
 of work, `ProviderGateway` still preserves each already-executed physical attempt by replaying the
 final `platform.provider_calls` row snapshot in the shared row-recovery phase (`provider_rows`),
-followed by event backfill (`provider_events`). This keeps the ledger contract intact without
-swallowing the original exception.
+followed by event backfill (`provider_events`). If a caller catches `asyncio.CancelledError` inside
+an active, still-usable transaction after a `provider.request_failed` emission failure, the gateway
+idempotently repairs the missing terminal event on that session from the updated canceled row
+before re-raising `asyncio.CancelledError` (while leaving broken-session cases to rollback
+recovery). This keeps the ledger and event-completeness contracts intact without swallowing the
+original exception or cancellation.
 
 Escaped rollback recovery and lease recovery both enforce an event-completeness contract. Every
 persisted `platform.provider_calls` row with `status=failed` or `status=timed_out` must have a
