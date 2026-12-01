@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -14,6 +15,7 @@ from anytoolai_platform_core.common.time import utc_now
 from anytoolai_platform_core.events.emitter import EventEmitter
 from anytoolai_platform_core.providers.adapters.base import ProviderAdapter
 from anytoolai_platform_core.providers.gateway.errors import (
+    ProviderCallEventError,
     ProviderCallLedgerError,
     ProviderGatewayExecutionError,
     ProviderLedgerErrorCode,
@@ -27,7 +29,9 @@ from anytoolai_platform_core.providers.gateway.events import (
 from anytoolai_platform_core.providers.gateway.metadata import build_provider_call_metadata
 from anytoolai_platform_core.providers.gateway.recovery import (
     clear_session_ledger_error,
+    clear_session_provider_event_error,
     record_session_ledger_error,
+    record_session_provider_event_error,
     recover_provider_call_events_after_rollback,
     recover_provider_call_row_after_rollback,
 )
@@ -122,6 +126,7 @@ class ProviderGateway:
             else self._resolve_provider_call_repository(session)
         )
         clear_session_ledger_error(session)
+        clear_session_provider_event_error(session)
         call_budget = self._call_budgets.setdefault(request.action_run_id, ProviderCallBudget())
         gateway_state = _GatewayAttemptState(
             repository=repository,
@@ -177,7 +182,7 @@ class ProviderGateway:
             )
         except ProviderGatewayExecutionError as exc:
             error = exc
-        except (asyncio.CancelledError, ProviderCallLedgerError):
+        except (asyncio.CancelledError, ProviderCallLedgerError, ProviderCallEventError):
             raise
         except Exception as exc:  # pragma: no cover - defensive wrapper
             error = ProviderGatewayExecutionError(
@@ -289,12 +294,20 @@ class ProviderGateway:
                     gateway_state=gateway_state,
                 )
                 self._update_recovery_state(recovery_state, updated)
-                emit_provider_succeeded(
-                    self._event_emitter,
-                    context,
-                    provider_call=provider_call,
-                    response=succeeded_response,
-                )
+                try:
+                    emit_provider_succeeded(
+                        self._event_emitter,
+                        context,
+                        provider_call=provider_call,
+                        response=succeeded_response,
+                    )
+                except Exception as exc:
+                    event_error = ProviderCallEventError(provider_call_id=provider_call.id)
+                    record_session_provider_event_error(
+                        gateway_state.recovery_session,
+                        event_error,
+                    )
+                    raise event_error from exc
                 return succeeded_response
 
             assert error is not None
@@ -308,12 +321,20 @@ class ProviderGateway:
                 latency_ms=latency_ms,
             )
             self._update_recovery_state(recovery_state, updated)
-            emit_provider_failed(
-                self._event_emitter,
-                context,
-                provider_call=provider_call,
-                error=error,
-            )
+            try:
+                emit_provider_failed(
+                    self._event_emitter,
+                    context,
+                    provider_call=provider_call,
+                    error=error,
+                )
+            except Exception as exc:
+                event_error = ProviderCallEventError(provider_call_id=provider_call.id)
+                record_session_provider_event_error(
+                    gateway_state.recovery_session,
+                    event_error,
+                )
+                raise event_error from exc
             last_error = error
             if transport_attempt_index == max_attempts:
                 raise error
@@ -419,12 +440,15 @@ class ProviderGateway:
                 latency_ms=latency_ms,
             )
             self._update_recovery_state(recovery_state, updated)
-            emit_provider_failed(
-                self._event_emitter,
-                context,
-                provider_call=provider_call,
-                error=cancelled_error,
-            )
+            # Preserve asyncio.CancelledError so rollback / cancellation recovery
+            # marks the job canceled and replays the missing provider event.
+            with contextlib.suppress(Exception):
+                emit_provider_failed(
+                    self._event_emitter,
+                    context,
+                    provider_call=provider_call,
+                    error=cancelled_error,
+                )
             raise
         except TimeoutError:
             return None, ProviderGatewayExecutionError(

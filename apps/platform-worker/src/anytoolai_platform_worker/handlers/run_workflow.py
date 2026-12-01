@@ -31,6 +31,7 @@ from anytoolai_platform_core.providers.gateway.recovery import (
     WORKER_LEASE_LOST_PROVIDER_MESSAGE,
     close_and_replay_job_provider_calls,
     extract_ledger_error,
+    extract_provider_event_error,
 )
 from anytoolai_platform_core.quotas.finalization import SCENARIO_TERMINAL_ERROR
 from anytoolai_platform_core.scenarios.correlation import (
@@ -170,10 +171,16 @@ class RunWorkflowHandler:
             )
             raise
         except Exception as exc:
+            ledger_error = extract_ledger_error(exc, session=active_session)
+            provider_event_error = (
+                None
+                if ledger_error is not None
+                else extract_provider_event_error(exc, session=active_session)
+            )
             self._persist_handler_failure(
                 job_id,
-                exc,
-                ledger_error=extract_ledger_error(exc, session=active_session),
+                provider_event_error if provider_event_error is not None else exc,
+                ledger_error=ledger_error,
             )
         finally:
             self._lease.release(job_id)
@@ -455,7 +462,16 @@ class RunWorkflowHandler:
         ledger_error: ProviderCallLedgerError | None = None,
     ) -> None:
         effective_ledger_error = ledger_error or extract_ledger_error(exc)
-        effective_exc = effective_ledger_error if effective_ledger_error is not None else exc
+        effective_event_error = (
+            None if effective_ledger_error is not None else extract_provider_event_error(exc)
+        )
+        effective_exc = (
+            effective_ledger_error
+            if effective_ledger_error is not None
+            else effective_event_error
+            if effective_event_error is not None
+            else exc
+        )
         self._persist_running_failure(
             job_id,
             error_code=_safe_error_code(effective_exc),

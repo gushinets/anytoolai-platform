@@ -7,6 +7,7 @@ from anytoolai_platform_core.providers.gateway.adapter_factory import (
 )
 from anytoolai_platform_core.providers.gateway.core import ProviderGateway
 from anytoolai_platform_core.providers.gateway.errors import (
+    ProviderCallEventError,
     ProviderCallLedgerError,
     ProviderGatewayExecutionError,
     ProviderLedgerErrorCode,
@@ -14,6 +15,7 @@ from anytoolai_platform_core.providers.gateway.errors import (
 
 __all__ = [
     "LazyLiteLLMProviderAdapter",
+    "ProviderCallEventError",
     "ProviderCallLedgerError",
     "ProviderGateway",
     "ProviderGatewayExecutionError",

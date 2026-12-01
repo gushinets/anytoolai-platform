@@ -156,9 +156,14 @@ Because PostgreSQL workers execute workflows inside a long-lived workflow transa
   or `provider_ledger_finish_failed`), kept outside adapter exception classification and bypassing
   transport retry, policy fallback, and workflow step retry. The ledger error is also recorded on
   the workflow session so a broken DB connection raising a `SQLAlchemyError` during unwinding, or a
-  propagating `asyncio.CancelledError`, cannot mask the ledger failure identity. When any job
-  commits terminal state (failure, cancellation, or rollback recovery for
-  failure/cancellation/success), any remaining still-`running` rows for that job are closed (on
+  propagating `asyncio.CancelledError`, cannot mask the ledger failure identity. Post-finish
+  terminal-event emission failures similarly raise `ProviderCallEventError`
+  (`provider_event_emit_failed`), recorded on the workflow session and bypassing transport retry,
+  policy fallback, and workflow step retry so a bookkeeping failure never overwrites a committed
+  durable outcome or triggers an extra provider dispatch (during cooperative cancellation, a
+  terminal-event emission error does not mask `asyncio.CancelledError`). When any job commits
+  terminal state (normal success, failure, or cancellation, as well as rollback recovery for
+  success, failure, or cancellation), any remaining still-`running` rows for that job are closed (on
   failure/cancellation) and all missing started/terminal provider events for the job's provider
   calls are replayed atomically in the same transaction as job terminalization and reservation
   finalization, where applicable (consumption on successful canonical publication; release without

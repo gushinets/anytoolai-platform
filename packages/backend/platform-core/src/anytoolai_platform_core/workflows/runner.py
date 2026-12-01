@@ -40,8 +40,10 @@ from anytoolai_platform_core.providers.gateway.recovery import (
     UNRECORDED_PROVIDER_OUTCOME_MESSAGE,
     WORKER_LEASE_LOST_PROVIDER_MESSAGE,
     clear_session_ledger_error,
+    clear_session_provider_event_error,
     close_and_replay_job_provider_calls,
     extract_ledger_error,
+    extract_provider_event_error,
     replay_job_provider_events,
 )
 from anytoolai_platform_core.providers.repository import ProviderCallRepository
@@ -147,6 +149,7 @@ class WorkflowJobService:
         if record.consumption_mode is JobConsumptionMode.reserved:
             raise RuntimeError("reserved success must use finalize_success")
         updated = self._repository.mark_succeeded(record)
+        replay_job_provider_events(self._repository.session, job_id=updated.id)
         self._event_emitter.emit(
             "workflow.succeeded",
             _context_from_record(updated),
@@ -488,6 +491,7 @@ class SequentialWorkflowRunner:
             step_state={},
         )
         clear_session_ledger_error(self._session)
+        clear_session_provider_event_error(self._session)
         success_recovery_registered = False
         try:
             self._validate_workflow_input(
@@ -527,6 +531,7 @@ class SequentialWorkflowRunner:
                     artifact=final_artifact, job=candidate, config_registry=self._config_registry
                 )
                 final_result = deepcopy(FinalExecutionResult(candidate, final_artifact))
+                replay_job_provider_events(self._session, job_id=job.id)
                 self._register_success_recovery(final_result.job, final_result=final_result)
                 success_recovery_registered = True
                 transition = finalize_success(
@@ -565,7 +570,14 @@ class SequentialWorkflowRunner:
             if success_recovery_registered:
                 raise
             ledger_error = extract_ledger_error(exc, session=self._session)
-            effective_exc = ledger_error if ledger_error is not None else exc
+            event_error = extract_provider_event_error(exc, session=self._session)
+            effective_exc = (
+                ledger_error
+                if ledger_error is not None
+                else event_error
+                if event_error is not None
+                else exc
+            )
             error_code = self._error_code_for_exception(effective_exc)
             failed_job = self._build_failed_job_record(
                 job,
@@ -762,7 +774,14 @@ class SequentialWorkflowRunner:
                 raise
             except Exception as exc:
                 ledger_error = extract_ledger_error(exc, session=self._session)
-                effective_exc = ledger_error if ledger_error is not None else exc
+                event_error = extract_provider_event_error(exc, session=self._session)
+                effective_exc = (
+                    ledger_error
+                    if ledger_error is not None
+                    else event_error
+                    if event_error is not None
+                    else exc
+                )
                 error_code = self._error_code_for_exception(effective_exc)
                 last_action_run_id = self._latest_action_run_id(job.id, step.step_id)
                 state.step_state[step.step_id] = self._build_step_state(
@@ -777,7 +796,11 @@ class SequentialWorkflowRunner:
                     error_code=error_code,
                 )
                 job = self._persist_job_state(job, state)
-                if attempt_index <= step.retry_count and ledger_error is None:
+                if (
+                    attempt_index <= step.retry_count
+                    and ledger_error is None
+                    and event_error is None
+                ):
                     continue
 
                 self._remember_failed_step(

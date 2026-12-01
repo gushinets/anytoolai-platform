@@ -14,7 +14,10 @@ from anytoolai_platform_core.events.replay import (
     sequence_existing_replay_event,
 )
 from anytoolai_platform_core.events.repository import EventLogRepository
-from anytoolai_platform_core.providers.gateway.errors import ProviderCallLedgerError
+from anytoolai_platform_core.providers.gateway.errors import (
+    ProviderCallEventError,
+    ProviderCallLedgerError,
+)
 from anytoolai_platform_core.providers.models import ProviderCallRecord, ProviderCallStatus
 from anytoolai_platform_core.providers.repository import (
     ProviderCallRepository,
@@ -23,6 +26,7 @@ from anytoolai_platform_core.providers.repository import (
 from anytoolai_platform_core.storage.transactions import transaction_boundary
 
 _SESSION_LEDGER_ERROR_KEY = "provider_call_ledger_error"
+_SESSION_PROVIDER_EVENT_ERROR_KEY = "provider_call_event_error"
 WORKER_LEASE_LOST_PROVIDER_MESSAGE = "Worker stopped before the provider outcome was recorded."
 UNRECORDED_PROVIDER_OUTCOME_MESSAGE = "Provider call outcome could not be durably recorded."
 
@@ -40,6 +44,19 @@ def clear_session_ledger_error(session: Session | None) -> None:
         session.info.pop(_SESSION_LEDGER_ERROR_KEY, None)
 
 
+def record_session_provider_event_error(
+    session: Session | None,
+    event_error: ProviderCallEventError,
+) -> None:
+    if session is not None:
+        session.info[_SESSION_PROVIDER_EVENT_ERROR_KEY] = event_error
+
+
+def clear_session_provider_event_error(session: Session | None) -> None:
+    if session is not None:
+        session.info.pop(_SESSION_PROVIDER_EVENT_ERROR_KEY, None)
+
+
 def extract_ledger_error(
     exc: BaseException | None,
     *,
@@ -55,6 +72,25 @@ def extract_ledger_error(
     if session is not None:
         stored = session.info.get(_SESSION_LEDGER_ERROR_KEY)
         if isinstance(stored, ProviderCallLedgerError):
+            return stored
+    return None
+
+
+def extract_provider_event_error(
+    exc: BaseException | None,
+    *,
+    session: Session | None = None,
+) -> ProviderCallEventError | None:
+    seen: set[int] = set()
+    current = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, ProviderCallEventError):
+            return current
+        current = current.__cause__ if current.__cause__ is not None else current.__context__
+    if session is not None:
+        stored = session.info.get(_SESSION_PROVIDER_EVENT_ERROR_KEY)
+        if isinstance(stored, ProviderCallEventError):
             return stored
     return None
 

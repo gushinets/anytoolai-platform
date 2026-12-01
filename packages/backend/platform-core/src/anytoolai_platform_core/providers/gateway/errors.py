@@ -60,6 +60,22 @@ class ProviderCallLedgerError(PlatformError):
         return _LEDGER_CLOSURE_MESSAGES[self.error_code]
 
 
+class ProviderCallEventError(PlatformError):
+    """Raised when emitting a terminal provider event fails after persisting the outcome."""
+
+    def __init__(
+        self,
+        *,
+        provider_call_id: str,
+        message: str | None = None,
+    ) -> None:
+        super().__init__(
+            "provider_event_emit_failed",
+            message or "Failed to record provider attempt terminal event.",
+        )
+        self.provider_call_id = provider_call_id
+
+
 class ProviderGatewayExecutionError(RuntimeError):
     def __init__(
         self,

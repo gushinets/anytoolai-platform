@@ -30,6 +30,7 @@ from anytoolai_platform_core.events.emitter import EventEmitter
 from anytoolai_platform_core.events.repository import EventLogRepository
 from anytoolai_platform_core.providers.adapters.fake import FakeProviderAdapter
 from anytoolai_platform_core.providers.gateway import (
+    ProviderCallEventError,
     ProviderCallLedgerError,
     ProviderGateway,
     ProviderGatewayExecutionError,
@@ -321,6 +322,7 @@ def _build_structured_workflow_runner(
     adapter: Any | None = None,
     durable_ledger: DurableProviderCallLedger | None = None,
     registry: ConfigRegistry | None = None,
+    gateway_event_emitter: EventEmitter | None = None,
 ) -> SequentialWorkflowRunner:
     registry = registry or build_config_registry(CONFIG_ROOT)
     emitter = EventEmitter(EventLogRepository(session))
@@ -331,7 +333,7 @@ def _build_structured_workflow_runner(
             None if durable_ledger is not None else ProviderCallRepository(session)
         ),
         durable_ledger=durable_ledger,
-        event_emitter=emitter,
+        event_emitter=gateway_event_emitter if gateway_event_emitter is not None else emitter,
     )
     executor = StructuredLlmActionExecutor(
         config_registry=registry,
@@ -2640,5 +2642,176 @@ def test_cancel_and_success_rollback_commit_provider_events_atomically_in_phase_
         "provider.request_started",
         "provider.request_succeeded",
     ]
+
+
+def test_workflow_runner_bypasses_step_retry_on_terminal_provider_event_error_and_replays_events(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+    config_registry: ConfigRegistry,
+) -> None:
+    class _FailFirstTerminalEventEmitter(EventEmitter):
+        def __init__(self, repository: EventLogRepository, target_event_type: str) -> None:
+            super().__init__(repository)
+            self._target_event_type = target_event_type
+            self.failed_once = False
+
+        def emit(self, event_type: str, *args: Any, **kwargs: Any) -> Any:
+            if event_type == self._target_event_type and not self.failed_once:
+                self.failed_once = True
+                raise RuntimeError(f"{event_type} write failed")
+            return super().emit(event_type, *args, **kwargs)
+
+    retry_registry = _registry_with_retry_enabled_extract_step(config_registry, retry_count=2)
+    ledger = DurableProviderCallLedger(session_factory)
+    context = _base_context()
+
+    # 1) One-shot provider.request_succeeded failure on retry-enabled step:
+    #    1 adapter call, no step retry, succeeded ledger row preserved, both events replayed.
+    adapter = _CountingFakeProviderAdapter()
+    with transaction_boundary(session_factory) as session:
+        _seed_context_scenario(session, context)
+        claimed_job = _create_claimed_extract_job(session)
+
+    expected_extract_tokens = 168
+    with (
+        pytest.raises(ProviderCallEventError) as exc_info,
+        transaction_boundary(session_factory) as session,
+    ):
+        runner = _build_structured_workflow_runner(
+            session,
+            adapter=adapter,
+            durable_ledger=ledger,
+            registry=retry_registry,
+            gateway_event_emitter=_FailFirstTerminalEventEmitter(
+                EventLogRepository(session),
+                "provider.request_succeeded",
+            ),
+        )
+        _run_claimed_extract(runner, claimed_job, context)
+
+    assert exc_info.value.code == "provider_event_emit_failed"
+    assert adapter.call_count == 1
+    with transaction_boundary(session_factory) as session:
+        job = JobRepository(session).get(claimed_job.id)
+        calls = ProviderCallRepository(session).list_for_job(claimed_job.id)
+        events = _job_events(session, claimed_job.id)
+
+    assert job is not None
+    assert job.status is JobStatus.failed
+    assert job.error_code == "provider_event_emit_failed"
+    assert job.metadata["workflow_state"]["steps"]["extract"]["attempt_count"] == 1
+    assert len(calls) == 1
+    assert calls[0].id == exc_info.value.provider_call_id
+    assert calls[0].status is ProviderCallStatus.succeeded
+    assert calls[0].total_tokens == expected_extract_tokens
+    assert [
+        ev["event_type"]
+        for ev in events
+        if ev["provider_call_id"] == calls[0].id and ev["event_type"].startswith("provider.")
+    ] == [
+        "provider.request_started",
+        "provider.request_succeeded",
+    ]
+
+    # 2) One-shot provider.request_failed failure on retry-enabled step:
+    #    1 adapter call, no step retry, failed ledger row preserved, both events replayed.
+    class _FailingCountingAdapter:
+        def __init__(self) -> None:
+            self.call_count = 0
+
+        async def complete(self, request: Any) -> ProviderResponse:
+            del request
+            self.call_count += 1
+            raise RuntimeError("upstream transport error")
+
+    failing_adapter = _FailingCountingAdapter()
+    with transaction_boundary(session_factory) as session:
+        claimed_job2 = _create_claimed_extract_job(session)
+
+    with (
+        pytest.raises(ProviderCallEventError) as fail_exc_info,
+        transaction_boundary(session_factory) as session,
+    ):
+        runner2 = _build_structured_workflow_runner(
+            session,
+            adapter=failing_adapter,
+            durable_ledger=ledger,
+            registry=retry_registry,
+            gateway_event_emitter=_FailFirstTerminalEventEmitter(
+                EventLogRepository(session),
+                "provider.request_failed",
+            ),
+        )
+        _run_claimed_extract(runner2, claimed_job2, context)
+
+    assert fail_exc_info.value.code == "provider_event_emit_failed"
+    assert failing_adapter.call_count == 1
+    with transaction_boundary(session_factory) as session:
+        job2 = JobRepository(session).get(claimed_job2.id)
+        calls2 = ProviderCallRepository(session).list_for_job(claimed_job2.id)
+        events2 = _job_events(session, claimed_job2.id)
+
+    assert job2 is not None
+    assert job2.status is JobStatus.failed
+    assert job2.error_code == "provider_event_emit_failed"
+    assert job2.metadata["workflow_state"]["steps"]["extract"]["attempt_count"] == 1
+    assert len(calls2) == 1
+    assert calls2[0].id == fail_exc_info.value.provider_call_id
+    assert calls2[0].status is ProviderCallStatus.failed
+    assert [
+        ev["event_type"]
+        for ev in events2
+        if ev["provider_call_id"] == calls2[0].id and ev["event_type"].startswith("provider.")
+    ] == [
+        "provider.request_started",
+        "provider.request_failed",
+    ]
+
+
+def test_workflow_runner_normal_success_commit_backfills_missing_provider_events(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+    config_registry: ConfigRegistry,
+) -> None:
+    class _DropSucceededProviderEventEmitter(EventEmitter):
+        def emit(self, event_type: str, *args: Any, **kwargs: Any) -> Any:
+            if event_type == "provider.request_succeeded":
+                return None
+            return super().emit(event_type, *args, **kwargs)
+
+    ledger = DurableProviderCallLedger(session_factory)
+    context = _base_context()
+    with transaction_boundary(session_factory) as session:
+        _seed_context_scenario(session, context)
+        claimed_job = _create_claimed_extract_job(session)
+
+    with transaction_boundary(session_factory) as session:
+        runner = _build_structured_workflow_runner(
+            session,
+            adapter=_CountingFakeProviderAdapter(),
+            durable_ledger=ledger,
+            registry=config_registry,
+            gateway_event_emitter=_DropSucceededProviderEventEmitter(
+                EventLogRepository(session)
+            ),
+        )
+        result = _run_claimed_extract(runner, claimed_job, context)
+
+    assert result.status is JobStatus.succeeded
+    with transaction_boundary(session_factory) as session:
+        job = JobRepository(session).get(claimed_job.id)
+        calls = ProviderCallRepository(session).list_for_job(claimed_job.id)
+        events = _job_events(session, claimed_job.id)
+
+    assert job is not None and job.status is JobStatus.succeeded
+    assert len(calls) == 1
+    assert calls[0].status is ProviderCallStatus.succeeded
+    assert [
+        ev["event_type"]
+        for ev in events
+        if ev["provider_call_id"] == calls[0].id and ev["event_type"].startswith("provider.")
+    ] == [
+        "provider.request_started",
+        "provider.request_succeeded",
+    ]
+
 
 
