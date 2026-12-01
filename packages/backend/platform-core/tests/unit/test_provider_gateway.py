@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -52,6 +53,7 @@ from anytoolai_platform_core.providers.models import (
 from anytoolai_platform_core.providers.policies import ProviderPolicyResolver
 from anytoolai_platform_core.providers.repository import (
     DurableProviderCallLedger,
+    ProviderCallLedgerConflictError,
     ProviderCallRepository,
 )
 from anytoolai_platform_core.scenarios.models import ScenarioSessionRecord
@@ -61,7 +63,7 @@ from anytoolai_platform_core.storage.transactions import (
     build_session_factory,
     transaction_boundary,
 )
-from anytoolai_platform_core.workflows.models import JobRecord
+from anytoolai_platform_core.workflows.models import JobRecord, JobStatus
 from anytoolai_platform_core.workflows.repository import JobRepository
 
 from tests.db_support import provision_database
@@ -159,13 +161,22 @@ def make_action_run(
 
 def seed_runtime_chain(
     session: sa.orm.Session,
+    *,
+    job_status: JobStatus = JobStatus.created,
 ) -> tuple[ScenarioSessionRecord, JobRecord, ActionRunRecord]:
     scenario_session = ScenarioSessionRepository(session).create(make_scenario_session())
-    job = JobRepository(session).create(make_job(scenario_session.id))
+    job = JobRepository(session).create(make_job(scenario_session.id, status=job_status))
     action_run = ActionRunRepository(session).create(
         make_action_run(scenario_session.id, job.id)
     )
     return scenario_session, job, action_run
+
+
+def seed_committed_running_runtime_chain(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> tuple[ScenarioSessionRecord, JobRecord, ActionRunRecord]:
+    with transaction_boundary(session_factory) as setup_session:
+        return seed_runtime_chain(setup_session, job_status=JobStatus.running)
 
 
 def build_request(
@@ -1272,40 +1283,86 @@ def test_gateway_preserves_four_positional_caller_mode_constructor_arguments(
 def test_durable_ledger_start_failure_prevents_dispatch_and_skips_fallback(
     session_factory: sa.orm.sessionmaker[sa.orm.Session],
 ) -> None:
+    # 1) Caught inside transaction_boundary: commit fails closed and rolls back the
+    #    already-flushed provider.request_started event so zero rows and zero events commit.
     primary = _CountingFakeAdapter()
     fallback = _CountingFakeAdapter()
     cause = RuntimeError("ledger start commit failed")
     ledger = _FaultingDurableLedger(session_factory, fail_create=cause)
+    scenario_session, job, action_run = seed_committed_running_runtime_chain(session_factory)
 
+    with pytest.raises(ProviderCallLedgerError) as commit_exc_info:
+        with transaction_boundary(session_factory) as session:
+            gateway = ProviderGateway(
+                {"primary_fake": primary, "fallback_fake": fallback},
+                policy_resolver=_durable_retry_and_fallback_policies(),
+                durable_ledger=ledger,
+                event_emitter=EventEmitter(EventLogRepository(session)),
+            )
+            with pytest.raises(ProviderCallLedgerError) as exc_info:
+                asyncio.run(
+                    gateway.request(
+                        build_request(
+                            scenario_session,
+                            job,
+                            action_run,
+                            provider_policy_ref="durable_primary_v1",
+                        ),
+                        session=session,
+                    )
+                )
+
+    assert exc_info.value.code == "provider_ledger_start_failed"
+    assert exc_info.value.provider_call_id
+    assert exc_info.value.__cause__ is cause
+    assert commit_exc_info.value is exc_info.value
+    assert len(primary.calls) == 0
+    assert len(fallback.calls) == 0
     with transaction_boundary(session_factory) as session:
-        scenario_session, job, action_run = seed_runtime_chain(session)
-        gateway = ProviderGateway(
-            {"primary_fake": primary, "fallback_fake": fallback},
-            policy_resolver=_durable_retry_and_fallback_policies(),
-            durable_ledger=ledger,
-            event_emitter=EventEmitter(EventLogRepository(session)),
+        rows = list(session.execute(sa.select(provider_calls_table)).mappings())
+        events = list(
+            session.execute(
+                sa.select(event_log_table).where(event_log_table.c.job_id == job.id)
+            ).mappings()
         )
-        with pytest.raises(ProviderCallLedgerError) as exc_info:
+    assert rows == []
+    assert events == []
+
+    # 2) Escaping transaction_boundary: rolls back cleanly with zero rows and zero events.
+    primary2 = _CountingFakeAdapter()
+    fallback2 = _CountingFakeAdapter()
+    scenario_session2, job2, action_run2 = seed_committed_running_runtime_chain(session_factory)
+    with pytest.raises(ProviderCallLedgerError) as escaped_exc:
+        with transaction_boundary(session_factory) as session:
+            gateway2 = ProviderGateway(
+                {"primary_fake": primary2, "fallback_fake": fallback2},
+                policy_resolver=_durable_retry_and_fallback_policies(),
+                durable_ledger=ledger,
+                event_emitter=EventEmitter(EventLogRepository(session)),
+            )
             asyncio.run(
-                gateway.request(
+                gateway2.request(
                     build_request(
-                        scenario_session,
-                        job,
-                        action_run,
+                        scenario_session2,
+                        job2,
+                        action_run2,
                         provider_policy_ref="durable_primary_v1",
                     ),
                     session=session,
                 )
             )
-
-    assert exc_info.value.code == "provider_ledger_start_failed"
-    assert exc_info.value.provider_call_id
-    assert exc_info.value.__cause__ is cause
-    assert len(primary.calls) == 0
-    assert len(fallback.calls) == 0
+    assert escaped_exc.value.code == "provider_ledger_start_failed"
+    assert len(primary2.calls) == 0
+    assert len(fallback2.calls) == 0
     with transaction_boundary(session_factory) as session:
-        rows = list(session.execute(sa.select(provider_calls_table)).mappings())
-    assert rows == []
+        rows2 = list(session.execute(sa.select(provider_calls_table)).mappings())
+        events2 = list(
+            session.execute(
+                sa.select(event_log_table).where(event_log_table.c.job_id == job2.id)
+            ).mappings()
+        )
+    assert rows2 == []
+    assert events2 == []
 
 
 def test_durable_ledger_finish_failure_stops_without_retry_or_fallback_and_retains_running_row(
@@ -1315,30 +1372,32 @@ def test_durable_ledger_finish_failure_stops_without_retry_or_fallback_and_retai
     fallback = _CountingFakeAdapter()
     cause = RuntimeError("ledger finish rolled back")
     ledger = _FaultingDurableLedger(session_factory, fail_finish=cause)
+    scenario_session, job, action_run = seed_committed_running_runtime_chain(session_factory)
 
-    with transaction_boundary(session_factory) as session:
-        scenario_session, job, action_run = seed_runtime_chain(session)
-        gateway = ProviderGateway(
-            {"primary_fake": primary, "fallback_fake": fallback},
-            policy_resolver=_durable_retry_and_fallback_policies(),
-            durable_ledger=ledger,
-            event_emitter=EventEmitter(EventLogRepository(session)),
-        )
-        with pytest.raises(ProviderCallLedgerError) as exc_info:
-            asyncio.run(
-                gateway.request(
-                    build_request(
-                        scenario_session,
-                        job,
-                        action_run,
-                        provider_policy_ref="durable_primary_v1",
-                    ),
-                    session=session,
-                )
+    with pytest.raises(ProviderCallLedgerError) as commit_exc_info:
+        with transaction_boundary(session_factory) as session:
+            gateway = ProviderGateway(
+                {"primary_fake": primary, "fallback_fake": fallback},
+                policy_resolver=_durable_retry_and_fallback_policies(),
+                durable_ledger=ledger,
+                event_emitter=EventEmitter(EventLogRepository(session)),
             )
+            with pytest.raises(ProviderCallLedgerError) as exc_info:
+                asyncio.run(
+                    gateway.request(
+                        build_request(
+                            scenario_session,
+                            job,
+                            action_run,
+                            provider_policy_ref="durable_primary_v1",
+                        ),
+                        session=session,
+                    )
+                )
 
     assert exc_info.value.code == "provider_ledger_finish_failed"
     assert exc_info.value.__cause__ is cause
+    assert commit_exc_info.value is exc_info.value
     assert len(primary.calls) == 1
     assert len(fallback.calls) == 0
     with transaction_boundary(session_factory) as session:
@@ -1380,9 +1439,9 @@ def test_durable_ledger_ambiguous_finish_verified_by_fresh_readback_returns_orig
                 return _AmbiguousCommitSessionProxy(session)
             return session
 
+    scenario_session, job, action_run = seed_committed_running_runtime_chain(session_factory)
     ledger = DurableProviderCallLedger(_AmbiguousFinishSessionFactory())  # type: ignore[arg-type]
     with transaction_boundary(session_factory) as session:
-        scenario_session, job, action_run = seed_runtime_chain(session)
         gateway = ProviderGateway(
             {"primary_fake": primary, "fallback_fake": fallback},
             policy_resolver=_durable_retry_and_fallback_policies(),
@@ -1415,33 +1474,32 @@ def test_durable_ledger_conditional_finish_is_idempotent_and_rejects_conflicting
     session_factory: sa.orm.sessionmaker[sa.orm.Session],
 ) -> None:
     ledger = DurableProviderCallLedger(session_factory)
-    with transaction_boundary(session_factory) as session:
-        scenario_session, job, action_run = seed_runtime_chain(session)
-        call_id = ledger.create(
-            ProviderCallRecord(
-                tenant_id=scenario_session.tenant_id,
-                region=scenario_session.region,
-                product_id=scenario_session.product_id,
-                frontend_id=scenario_session.frontend_id,
-                scenario_session_id=scenario_session.id,
-                job_id=job.id,
-                action_run_id=action_run.id,
-                workflow_id=job.workflow_id,
-                workflow_version=job.workflow_version,
-                step_id=action_run.step_id,
-                action_type=action_run.action_type,
-                action_config_id=action_run.action_config_id,
-                provider_policy_ref="durable_primary_v1",
-                provider="primary_fake",
-                model="fake-primary",
-                gateway_backend="primary_fake",
-                gateway_model="fake-primary",
-                semantic_attempt_index=1,
-                transport_attempt_index=1,
-                physical_call_index=1,
-                status=ProviderCallStatus.running,
-            )
-        ).id
+    scenario_session, job, action_run = seed_committed_running_runtime_chain(session_factory)
+    call_id = ledger.create(
+        ProviderCallRecord(
+            tenant_id=scenario_session.tenant_id,
+            region=scenario_session.region,
+            product_id=scenario_session.product_id,
+            frontend_id=scenario_session.frontend_id,
+            scenario_session_id=scenario_session.id,
+            job_id=job.id,
+            action_run_id=action_run.id,
+            workflow_id=job.workflow_id,
+            workflow_version=job.workflow_version,
+            step_id=action_run.step_id,
+            action_type=action_run.action_type,
+            action_config_id=action_run.action_config_id,
+            provider_policy_ref="durable_primary_v1",
+            provider="primary_fake",
+            model="fake-primary",
+            gateway_backend="primary_fake",
+            gateway_model="fake-primary",
+            semantic_attempt_index=1,
+            transport_attempt_index=1,
+            physical_call_index=1,
+            status=ProviderCallStatus.running,
+        )
+    ).id
 
     stored = ledger.get(call_id)
     assert stored is not None
@@ -1478,28 +1536,30 @@ def test_durable_ledger_conditional_finish_is_idempotent_and_rejects_conflicting
             return await primary.complete(request)
 
     racing_adapter = _PreClosingAdapter()
-    with transaction_boundary(session_factory) as session:
-        scenario_session2, job2, action_run2 = seed_runtime_chain(session)
-        gateway = ProviderGateway(
-            {"primary_fake": racing_adapter, "fallback_fake": fallback},
-            policy_resolver=_durable_retry_and_fallback_policies(),
-            durable_ledger=ledger,
-            event_emitter=EventEmitter(EventLogRepository(session)),
-        )
-        with pytest.raises(ProviderCallLedgerError) as exc_info:
-            asyncio.run(
-                gateway.request(
-                    build_request(
-                        scenario_session2,
-                        job2,
-                        action_run2,
-                        provider_policy_ref="durable_primary_v1",
-                    ),
-                    session=session,
-                )
+    scenario_session2, job2, action_run2 = seed_committed_running_runtime_chain(session_factory)
+    with pytest.raises(ProviderCallLedgerError) as commit_exc_info:
+        with transaction_boundary(session_factory) as session:
+            gateway = ProviderGateway(
+                {"primary_fake": racing_adapter, "fallback_fake": fallback},
+                policy_resolver=_durable_retry_and_fallback_policies(),
+                durable_ledger=ledger,
+                event_emitter=EventEmitter(EventLogRepository(session)),
             )
+            with pytest.raises(ProviderCallLedgerError) as exc_info:
+                asyncio.run(
+                    gateway.request(
+                        build_request(
+                            scenario_session2,
+                            job2,
+                            action_run2,
+                            provider_policy_ref="durable_primary_v1",
+                        ),
+                        session=session,
+                    )
+                )
 
     assert exc_info.value.code == "provider_ledger_finish_failed"
+    assert commit_exc_info.value is exc_info.value
     assert racing_adapter.calls == 1
     assert len(fallback.calls) == 0
     row = ledger.get(exc_info.value.provider_call_id)
@@ -1507,6 +1567,7 @@ def test_durable_ledger_conditional_finish_is_idempotent_and_rejects_conflicting
     assert row.status is ProviderCallStatus.failed
     assert row.failure_kind == "outcome_unknown"
     assert row.error_code == "worker_lease_lost"
+    assert math.isnan(row.estimated_cost)
 
 
 def test_durable_ledger_rollback_skips_row_overwrite_and_replays_events_and_handles_cancel_timeout(
@@ -1516,9 +1577,9 @@ def test_durable_ledger_rollback_skips_row_overwrite_and_replays_events_and_hand
     primary = _CountingFakeAdapter()
 
     # 1) Escaped workflow rollback skips provider_rows overwrite and replays events from DB row.
+    scenario_session, job, action_run = seed_committed_running_runtime_chain(session_factory)
     with pytest.raises(RuntimeError, match="workflow boom"):
         with transaction_boundary(session_factory) as session:
-            scenario_session, job, action_run = seed_runtime_chain(session)
             gateway = ProviderGateway(
                 {"primary_fake": primary},
                 policy_resolver=_durable_retry_and_fallback_policies(),
@@ -1570,9 +1631,9 @@ def test_durable_ledger_rollback_skips_row_overwrite_and_replays_events_and_hand
             del request
             raise asyncio.CancelledError()
 
+    scenario_session2, job2, action_run2 = seed_committed_running_runtime_chain(session_factory)
     with pytest.raises(asyncio.CancelledError):
         with transaction_boundary(session_factory) as session:
-            scenario_session2, job2, action_run2 = seed_runtime_chain(session)
             gateway2 = ProviderGateway(
                 {"primary_fake": _CancelAdapter()},
                 policy_resolver=_durable_retry_and_fallback_policies(),
@@ -1625,8 +1686,8 @@ def test_durable_ledger_rollback_skips_row_overwrite_and_replays_events_and_hand
             hard_limits=ProviderRetryHardLimits(max_physical_provider_calls_per_action=1),
         ),
     )
+    scenario_session3, job3, action_run3 = seed_committed_running_runtime_chain(session_factory)
     with transaction_boundary(session_factory) as session:
-        scenario_session3, job3, action_run3 = seed_runtime_chain(session)
         gateway3 = ProviderGateway(
             {"timeout_fake": _TimeoutAdapter()},
             policy_resolver=build_policy_resolver(single_attempt_policy),
@@ -1673,8 +1734,8 @@ def test_durable_start_event_failure_makes_zero_adapter_calls_and_strands_no_run
     #    no stranded primary running row, and fallback succeeds cleanly.
     primary = _CountingFakeAdapter()
     fallback = _CountingFakeAdapter()
+    scenario_session, job, action_run = seed_committed_running_runtime_chain(session_factory)
     with transaction_boundary(session_factory) as session:
-        scenario_session, job, action_run = seed_runtime_chain(session)
         gateway = ProviderGateway(
             {"primary_fake": primary, "fallback_fake": fallback},
             policy_resolver=_durable_retry_and_fallback_policies(),
@@ -1716,9 +1777,9 @@ def test_durable_start_event_failure_makes_zero_adapter_calls_and_strands_no_run
             hard_limits=ProviderRetryHardLimits(max_physical_provider_calls_per_action=1),
         ),
     )
+    scenario_session2, job2, action_run2 = seed_committed_running_runtime_chain(session_factory)
     with pytest.raises(ProviderGatewayExecutionError):
         with transaction_boundary(session_factory) as session:
-            scenario_session2, job2, action_run2 = seed_runtime_chain(session)
             gateway2 = ProviderGateway(
                 {"single_fake": single_adapter},
                 policy_resolver=build_policy_resolver(single_policy),
@@ -1773,9 +1834,9 @@ def test_durable_terminal_event_failure_bypasses_fallback_preserves_outcome_and_
     #    no fallback dispatch, original succeeded outcome unchanged, both events replayed on rollback.
     primary = _CountingFakeAdapter()
     fallback = _CountingFakeAdapter()
+    scenario_session, job, action_run = seed_committed_running_runtime_chain(session_factory)
     with pytest.raises(ProviderCallEventError) as exc_info:
         with transaction_boundary(session_factory) as session:
-            scenario_session, job, action_run = seed_runtime_chain(session)
             gateway = ProviderGateway(
                 {"primary_fake": primary, "fallback_fake": fallback},
                 policy_resolver=_durable_retry_and_fallback_policies(),
@@ -1832,9 +1893,9 @@ def test_durable_terminal_event_failure_bypasses_fallback_preserves_outcome_and_
 
     failing_primary = _FailingPrimaryAdapter()
     fallback2 = _CountingFakeAdapter()
+    scenario_session2, job2, action_run2 = seed_committed_running_runtime_chain(session_factory)
     with pytest.raises(ProviderCallEventError) as fail_exc_info:
         with transaction_boundary(session_factory) as session:
-            scenario_session2, job2, action_run2 = seed_runtime_chain(session)
             gateway2 = ProviderGateway(
                 {"primary_fake": failing_primary, "fallback_fake": fallback2},
                 policy_resolver=_durable_retry_and_fallback_policies(),
@@ -1889,9 +1950,9 @@ def test_durable_terminal_event_failure_bypasses_fallback_preserves_outcome_and_
 
     cancel_primary = _CancelPrimaryAdapter()
     fallback3 = _CountingFakeAdapter()
+    scenario_session3, job3, action_run3 = seed_committed_running_runtime_chain(session_factory)
     with pytest.raises(asyncio.CancelledError):
         with transaction_boundary(session_factory) as session:
-            scenario_session3, job3, action_run3 = seed_runtime_chain(session)
             gateway3 = ProviderGateway(
                 {"primary_fake": cancel_primary, "fallback_fake": fallback3},
                 policy_resolver=_durable_retry_and_fallback_policies(),
@@ -2854,3 +2915,335 @@ def test_caller_transactional_caught_non_cancellation_terminal_event_error_repai
             )
     finally:
         sqlite_engine.dispose()
+
+
+def test_durable_ledger_rejects_missing_uncommitted_and_non_running_jobs(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    ledger = DurableProviderCallLedger(session_factory)
+
+    # 1) Missing job row is rejected before dispatch or persistence, rolling back start event.
+    primary_missing = _CountingFakeAdapter()
+    fallback_missing = _CountingFakeAdapter()
+    missing_scenario = make_scenario_session()
+    missing_job = make_job(missing_scenario.id, status=JobStatus.running)
+    missing_action = make_action_run(missing_scenario.id, missing_job.id)
+    with pytest.raises(ProviderCallLedgerError) as missing_commit_exc:
+        with transaction_boundary(session_factory) as session:
+            gateway = ProviderGateway(
+                {"primary_fake": primary_missing, "fallback_fake": fallback_missing},
+                policy_resolver=_durable_retry_and_fallback_policies(),
+                durable_ledger=ledger,
+                event_emitter=EventEmitter(EventLogRepository(session)),
+            )
+            with pytest.raises(ProviderCallLedgerError) as missing_exc:
+                asyncio.run(
+                    gateway.request(
+                        build_request(
+                            missing_scenario,
+                            missing_job,
+                            missing_action,
+                            provider_policy_ref="durable_primary_v1",
+                        ),
+                        session=session,
+                    )
+                )
+    assert missing_exc.value.code == "provider_ledger_start_failed"
+    assert isinstance(missing_exc.value.__cause__, ProviderCallLedgerConflictError)
+    assert missing_commit_exc.value is missing_exc.value
+    assert len(primary_missing.calls) == 0
+    assert len(fallback_missing.calls) == 0
+
+    # 2) Uncommitted `running` job in the caller's open transaction is rejected before dispatch.
+    primary_uncommitted = _CountingFakeAdapter()
+    fallback_uncommitted = _CountingFakeAdapter()
+    uncommitted_job_id = ""
+    with pytest.raises(ProviderCallLedgerError) as uncommitted_commit_exc:
+        with transaction_boundary(session_factory) as session:
+            scenario_u, job_u, action_u = seed_runtime_chain(session, job_status=JobStatus.running)
+            uncommitted_job_id = job_u.id
+            gateway_u = ProviderGateway(
+                {"primary_fake": primary_uncommitted, "fallback_fake": fallback_uncommitted},
+                policy_resolver=_durable_retry_and_fallback_policies(),
+                durable_ledger=ledger,
+                event_emitter=EventEmitter(EventLogRepository(session)),
+            )
+            with pytest.raises(ProviderCallLedgerError) as uncommitted_exc:
+                asyncio.run(
+                    gateway_u.request(
+                        build_request(
+                            scenario_u,
+                            job_u,
+                            action_u,
+                            provider_policy_ref="durable_primary_v1",
+                        ),
+                        session=session,
+                    )
+                )
+    assert uncommitted_exc.value.code == "provider_ledger_start_failed"
+    assert isinstance(uncommitted_exc.value.__cause__, ProviderCallLedgerConflictError)
+    assert uncommitted_commit_exc.value is uncommitted_exc.value
+    assert len(primary_uncommitted.calls) == 0
+    assert len(fallback_uncommitted.calls) == 0
+
+    # 3) Committed `created` (non-running) job is rejected before dispatch.
+    with transaction_boundary(session_factory) as setup_session:
+        scenario_c, job_c, action_c = seed_runtime_chain(
+            setup_session,
+            job_status=JobStatus.created,
+        )
+    primary_created = _CountingFakeAdapter()
+    fallback_created = _CountingFakeAdapter()
+    with (
+        pytest.raises(ProviderCallLedgerError) as created_exc,
+        transaction_boundary(session_factory) as session,
+    ):
+        gateway_c = ProviderGateway(
+            {"primary_fake": primary_created, "fallback_fake": fallback_created},
+            policy_resolver=_durable_retry_and_fallback_policies(),
+            durable_ledger=ledger,
+            event_emitter=EventEmitter(EventLogRepository(session)),
+        )
+        asyncio.run(
+            gateway_c.request(
+                build_request(
+                    scenario_c,
+                    job_c,
+                    action_c,
+                    provider_policy_ref="durable_primary_v1",
+                ),
+                session=session,
+            )
+        )
+    assert created_exc.value.code == "provider_ledger_start_failed"
+    assert isinstance(created_exc.value.__cause__, ProviderCallLedgerConflictError)
+    assert len(primary_created.calls) == 0
+    assert len(fallback_created.calls) == 0
+
+    with transaction_boundary(session_factory) as session:
+        for job_id in (missing_job.id, uncommitted_job_id, job_c.id):
+            assert ProviderCallRepository(session).list_for_job(job_id) == []
+            assert (
+                list(
+                    session.execute(
+                        sa.select(event_log_table).where(event_log_table.c.job_id == job_id)
+                    ).mappings()
+                )
+                == []
+            )
+
+
+def test_close_running_for_job_sets_unknown_cost_for_outcome_unknown_and_zero_for_not_dispatched(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    def _make_running_call(
+        scenario: ScenarioSessionRecord,
+        job: JobRecord,
+        action: ActionRunRecord,
+        *,
+        physical_call_index: int,
+    ) -> ProviderCallRecord:
+        return ProviderCallRecord(
+            tenant_id=scenario.tenant_id,
+            region=scenario.region,
+            product_id=scenario.product_id,
+            frontend_id=scenario.frontend_id,
+            scenario_session_id=scenario.id,
+            job_id=job.id,
+            action_run_id=action.id,
+            workflow_id=job.workflow_id,
+            workflow_version=job.workflow_version,
+            step_id=action.step_id,
+            action_type=action.action_type,
+            action_config_id=action.action_config_id,
+            provider_policy_ref="durable_primary_v1",
+            provider="primary_fake",
+            model="fake-primary",
+            gateway_backend="primary_fake",
+            gateway_model="fake-primary",
+            semantic_attempt_index=1,
+            transport_attempt_index=1,
+            physical_call_index=physical_call_index,
+            status=ProviderCallStatus.running,
+        )
+
+    # 1) PostgreSQL: outcome_unknown records NaN (unknown cost); not_dispatched keeps 0.0.
+    with transaction_boundary(session_factory) as session:
+        scenario, job, action = seed_runtime_chain(session, job_status=JobStatus.running)
+        repo = ProviderCallRepository(session)
+        dispatched_call = repo.create(
+            _make_running_call(scenario, job, action, physical_call_index=1)
+        )
+        unstarted_call = repo.create(
+            _make_running_call(scenario, job, action, physical_call_index=2)
+        )
+        assert (
+            repo.close_running_for_job(
+                job.id,
+                failure_kind="outcome_unknown",
+                error_code="worker_lease_lost",
+                error_message_safe="Worker stopped before the provider outcome was recorded.",
+                provider_call_id=dispatched_call.id,
+            )
+            == 1
+        )
+        assert (
+            repo.close_running_for_job(
+                job.id,
+                failure_kind="not_dispatched",
+                error_code="provider_ledger_start_failed",
+                error_message_safe="Provider dispatch never began.",
+                provider_call_id=unstarted_call.id,
+            )
+            == 1
+        )
+
+    with transaction_boundary(session_factory) as session:
+        repo = ProviderCallRepository(session)
+        closed_dispatched = repo.get(dispatched_call.id)
+        closed_unstarted = repo.get(unstarted_call.id)
+    assert closed_dispatched is not None
+    assert closed_dispatched.status is ProviderCallStatus.failed
+    assert closed_dispatched.failure_kind == "outcome_unknown"
+    assert math.isnan(closed_dispatched.estimated_cost)
+    assert not math.isfinite(closed_dispatched.estimated_cost)
+    assert closed_unstarted is not None
+    assert closed_unstarted.status is ProviderCallStatus.failed
+    assert closed_unstarted.failure_kind == "not_dispatched"
+    assert closed_unstarted.estimated_cost == 0.0
+
+    # 2) SQLite: outcome_unknown stores non-finite +inf (SQLite converts NaN to NULL) and
+    #    not_dispatched keeps 0.0 without violating the NOT NULL column constraint.
+    sqlite_engine = sa.create_engine(
+        "sqlite:///:memory:",
+        future=True,
+        execution_options={"schema_translate_map": {"platform": None}},
+    )
+    try:
+        provider_calls_table.metadata.create_all(sqlite_engine)
+        sqlite_factory = build_session_factory(sqlite_engine)
+        with transaction_boundary(sqlite_factory) as session:
+            s_scenario, s_job, s_action = seed_runtime_chain(session, job_status=JobStatus.running)
+            s_repo = ProviderCallRepository(session)
+            s_dispatched = s_repo.create(
+                _make_running_call(s_scenario, s_job, s_action, physical_call_index=1)
+            )
+            s_unstarted = s_repo.create(
+                _make_running_call(s_scenario, s_job, s_action, physical_call_index=2)
+            )
+            assert (
+                s_repo.close_running_for_job(
+                    s_job.id,
+                    failure_kind="outcome_unknown",
+                    error_code="worker_lease_lost",
+                    error_message_safe="Worker stopped before the provider outcome was recorded.",
+                    provider_call_id=s_dispatched.id,
+                )
+                == 1
+            )
+            assert (
+                s_repo.close_running_for_job(
+                    s_job.id,
+                    failure_kind="not_dispatched",
+                    error_code="provider_ledger_start_failed",
+                    error_message_safe="Provider dispatch never began.",
+                    provider_call_id=s_unstarted.id,
+                )
+                == 1
+            )
+
+        with transaction_boundary(sqlite_factory) as session:
+            s_repo = ProviderCallRepository(session)
+            s_closed_dispatched = s_repo.get(s_dispatched.id)
+            s_closed_unstarted = s_repo.get(s_unstarted.id)
+        assert s_closed_dispatched is not None
+        assert math.isinf(s_closed_dispatched.estimated_cost)
+        assert not math.isfinite(s_closed_dispatched.estimated_cost)
+        assert s_closed_unstarted is not None
+        assert s_closed_unstarted.estimated_cost == 0.0
+    finally:
+        sqlite_engine.dispose()
+
+
+def test_replayed_provider_events_preserve_gateway_backend_and_model_alias(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    policy = ProviderPolicy(
+        provider_policy_ref="alias_replay_policy_v1",
+        provider="litellm",
+        model="anytoolai.default_text",
+        timeout_seconds=10,
+        retry_policy=ProviderRetryPolicy(
+            transport=ProviderTransportRetryPolicy(max_attempts=1),
+            hard_limits=ProviderRetryHardLimits(max_physical_provider_calls_per_action=1),
+        ),
+    )
+
+    class _ResolvedModelAdapter:
+        async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:
+            return ProviderResponse(
+                provider_policy_ref=request.provider_policy_ref,
+                provider="openai",
+                model="gpt-4o-mini-2024-07-18",
+                status=ProviderCallStatus.succeeded,
+                output_text='{"ok": true}',
+                usage=ProviderUsage(input_tokens=12, output_tokens=8),
+                latency_ms=15,
+                estimated_cost=0.001,
+                http_status=200,
+                pydantic_run_id=request.pydantic_run_id,
+                litellm_response_id="resp-alias-1",
+            )
+
+    ledger = DurableProviderCallLedger(session_factory)
+    scenario_session, job, action_run = seed_committed_running_runtime_chain(session_factory)
+    committed_call_id = ""
+    with (
+        pytest.raises(RuntimeError, match="step two crash after step one succeeded"),
+        transaction_boundary(session_factory) as session,
+    ):
+        gateway = ProviderGateway(
+            {"litellm": _ResolvedModelAdapter()},
+            policy_resolver=build_policy_resolver(policy),
+            durable_ledger=ledger,
+            event_emitter=EventEmitter(EventLogRepository(session)),
+        )
+        asyncio.run(
+            gateway.request(
+                build_request(
+                    scenario_session,
+                    job,
+                    action_run,
+                    provider_policy_ref="alias_replay_policy_v1",
+                ),
+                session=session,
+            )
+        )
+        call_row = ProviderCallRepository(session).get_latest_for_action_run(action_run.id)
+        assert call_row is not None
+        committed_call_id = call_row.id
+        raise RuntimeError("step two crash after step one succeeded")
+
+    persisted = ledger.get(committed_call_id)
+    assert persisted is not None
+    assert persisted.provider == "openai"
+    assert persisted.model == "gpt-4o-mini-2024-07-18"
+    assert persisted.gateway_backend == "litellm"
+    assert persisted.gateway_model == "anytoolai.default_text"
+
+    with transaction_boundary(session_factory) as session:
+        events = list(
+            session.execute(
+                sa.select(event_log_table)
+                .where(event_log_table.c.provider_call_id == committed_call_id)
+                .order_by(event_log_table.c.timestamp, event_log_table.c.event_id)
+            ).mappings()
+        )
+    assert [row["event_type"] for row in events] == [
+        "provider.request_started",
+        "provider.request_succeeded",
+    ]
+    assert events[0]["provider"] == "litellm"
+    assert events[0]["model"] == "anytoolai.default_text"
+    assert events[1]["provider"] == "litellm"
+    assert events[1]["model"] == "anytoolai.default_text"

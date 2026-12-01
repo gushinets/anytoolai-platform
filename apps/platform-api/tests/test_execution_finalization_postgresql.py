@@ -17,6 +17,7 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Literal
 
+import anytoolai_platform_core.providers.gateway.recovery as provider_recovery_module
 import anytoolai_platform_core.quotas.service as quota_module
 import anytoolai_platform_core.workflows.runner as runner_module
 import pytest
@@ -38,6 +39,7 @@ from anytoolai_platform_core.providers.models import ProviderCallRecord, Provide
 from anytoolai_platform_core.providers.repository import (
     DurableProviderCallLedger,
     ProviderCallRepository,
+    _provider_ledger_job_lock_key,
 )
 from anytoolai_platform_core.quotas.execution_repository import ExecutionReservationRepository
 from anytoolai_platform_core.quotas.finalization import finalize_success, release_execution
@@ -758,18 +760,51 @@ def _receipt_dimensions(row: dict[str, object]) -> tuple[object, ...]:
     )
 
 
+def _ordered_events(factory: SessionFactory) -> list[dict]:
+    with transaction_boundary(factory) as session:
+        return [
+            dict(event)
+            for event in session.execute(
+                sa.select(event_log_table).order_by(
+                    event_log_table.c.timestamp,
+                    event_log_table.c.event_id,
+                )
+            ).mappings()
+        ]
+
+
 def _provider_events_for_call(factory: SessionFactory, provider_call_id: str) -> list[dict]:
-    return [
-        dict(event)
-        for event in rows(factory, event_log_table)
-        if event["provider_call_id"] == provider_call_id
-        and event["event_type"]
-        in {
-            "provider.request_started",
-            "provider.request_succeeded",
-            "provider.request_failed",
-        }
-    ]
+    with transaction_boundary(factory) as session:
+        return [
+            dict(event)
+            for event in session.execute(
+                sa.select(event_log_table)
+                .where(
+                    event_log_table.c.provider_call_id == provider_call_id,
+                    event_log_table.c.event_type.in_(
+                        (
+                            "provider.request_started",
+                            "provider.request_succeeded",
+                            "provider.request_failed",
+                        )
+                    ),
+                )
+                .order_by(event_log_table.c.timestamp, event_log_table.c.event_id)
+            ).mappings()
+        ]
+
+
+def _normalize_provider_call_snapshot(
+    rows_by_id: dict[str, dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    normalized: dict[str, dict[str, Any]] = {}
+    for call_id, row in rows_by_id.items():
+        copy = dict(row)
+        cost = copy.get("estimated_cost")
+        if isinstance(cost, float) and math.isnan(cost):
+            copy["estimated_cost"] = "NaN"
+        normalized[call_id] = copy
+    return normalized
 
 
 @pytest.mark.parametrize(
@@ -864,6 +899,7 @@ def test_sigkill_worker_during_provider_call_preserves_ledger_and_reconciles(
         assert interrupted_after["status"] is ProviderCallStatus.failed
         assert interrupted_after["failure_kind"] == "outcome_unknown"
         assert interrupted_after["error_code"] == "worker_lease_lost"
+        assert math.isnan(interrupted_after["estimated_cost"])
         assert (
             interrupted_after["error_message_safe"]
             == "Worker stopped before the provider outcome was recorded."
@@ -899,7 +935,9 @@ def test_sigkill_worker_during_provider_call_preserves_ledger_and_reconciles(
 
         assert worker._reconciler.reconcile_once() == 0
         after_second_sweep = {r["id"]: dict(r) for r in rows(factory, provider_calls_table)}
-        assert after_second_sweep == after_first_sweep
+        assert _normalize_provider_call_snapshot(
+            after_second_sweep
+        ) == _normalize_provider_call_snapshot(after_first_sweep)
         assert len(_provider_events_for_call(factory, interrupted_before_kill["id"])) == 2
         if completed_before_kill is not None:
             assert len(_provider_events_for_call(factory, completed_before_kill["id"])) == 2
@@ -1018,6 +1056,7 @@ def test_worker_ledger_faults_classify_ambiguous_start_and_failed_finish_and_rel
         assert call_row["status"] is ProviderCallStatus.failed
         assert call_row["failure_kind"] == "not_dispatched"
         assert call_row["error_code"] == "provider_ledger_start_failed"
+        assert call_row["estimated_cost"] == 0.0
         assert "never began" in call_row["error_message_safe"]
         assert call_row["completed_at"] is not None
     elif fault_mode == "failed_finish":
@@ -1029,6 +1068,7 @@ def test_worker_ledger_faults_classify_ambiguous_start_and_failed_finish_and_rel
         assert call_row["status"] is ProviderCallStatus.failed
         assert call_row["failure_kind"] == "outcome_unknown"
         assert call_row["error_code"] == "provider_ledger_finish_failed"
+        assert math.isnan(call_row["estimated_cost"])
         assert "durably recorded" in call_row["error_message_safe"]
         assert call_row["completed_at"] is not None
     else:
@@ -1425,9 +1465,7 @@ def test_durable_finish_failure_with_invalidated_workflow_connection_closes_row_
     assert call["error_code"] == "provider_ledger_finish_failed"
     assert call["completed_at"] is not None
 
-    provider_events = [
-        ev for ev in rows(factory, event_log_table) if ev["provider_call_id"] == call["id"]
-    ]
+    provider_events = _provider_events_for_call(factory, call["id"])
     assert [ev["event_type"] for ev in provider_events] == [
         "provider.request_started",
         "provider.request_failed",
@@ -1533,10 +1571,9 @@ def test_cancellation_with_durable_finish_failure_preserves_ledger_error_code_on
         assert call["failure_kind"] == "outcome_unknown"
         assert call["error_code"] == expected_code
         assert call["error_message_safe"] == expected_msg
+        assert math.isnan(call["estimated_cost"])
         assert call["completed_at"] is not None
-        call_events = [
-            ev for ev in rows(factory, event_log_table) if ev["provider_call_id"] == call_id
-        ]
+        call_events = _provider_events_for_call(factory, call_id)
         assert [ev["event_type"] for ev in call_events] == [
             "provider.request_started",
             "provider.request_failed",
@@ -1601,11 +1638,10 @@ def test_handler_cancellation_fallback_preserves_ledger_error_when_rollback_reco
     assert call["failure_kind"] == "outcome_unknown"
     assert call["error_code"] == "provider_ledger_finish_failed"
     assert call["error_message_safe"] == "Provider attempt outcome could not be durably recorded."
+    assert math.isnan(call["estimated_cost"])
     assert call["completed_at"] is not None
 
-    provider_events = [
-        ev for ev in rows(factory, event_log_table) if ev["provider_call_id"] == call["id"]
-    ]
+    provider_events = _provider_events_for_call(factory, call["id"])
     assert [ev["event_type"] for ev in provider_events] == [
         "provider.request_started",
         "provider.request_failed",
@@ -1690,7 +1726,7 @@ def test_durable_start_after_connection_loss_and_lease_recovery_rejects_without_
     assert rows(factory, scenario_sessions_table)[0]["status"] is ScenarioSessionStatus.failed
     assert_meter(runtime, acceptance, ReservationState.released, 0, 0)
     assert not [
-        ev for ev in rows(factory, event_log_table) if ev["event_type"].startswith("provider.")
+        ev for ev in _ordered_events(factory) if ev["event_type"].startswith("provider.")
     ]
 
 
@@ -1700,11 +1736,15 @@ def test_uncommitted_durable_start_serializes_with_lease_recovery_without_strand
     factory, _, registry = runtime
     acceptance = accepted(runtime)
     workflow_pid: int | None = None
+    sweeper_pid: int | None = None
     reconciled_counts: list[int] = []
     sweeper_errors: list[BaseException] = []
     sweeper_thread: threading.Thread | None = None
     post_sweep_snapshot: dict[str, Any] = {}
     delegate = FakeProviderAdapter(FIXTURE_ROOT)
+    unsigned_lock_key = _provider_ledger_job_lock_key(acceptance.job_id) & 0xFFFFFFFFFFFFFFFF
+    expected_classid = (unsigned_lock_key >> 32) & 0xFFFFFFFF
+    expected_objid = unsigned_lock_key & 0xFFFFFFFF
 
     class _SnapshotAfterSweepAdapter:
         async def complete(self, request):
@@ -1715,7 +1755,7 @@ def test_uncommitted_durable_start_serializes_with_lease_recovery_without_strand
             # finish/rollback/handler code runs), proving the first sweep alone closed the row.
             post_sweep_snapshot["jobs"] = [dict(r) for r in rows(factory, jobs_table)]
             post_sweep_snapshot["calls"] = [dict(r) for r in rows(factory, provider_calls_table)]
-            post_sweep_snapshot["events"] = [dict(r) for r in rows(factory, event_log_table)]
+            post_sweep_snapshot["events"] = _ordered_events(factory)
             post_sweep_snapshot["second_sweep"] = sweeper._reconciler.reconcile_once()
             # Even if the stale worker then receives a response and attempts durable finish,
             # the closed worker_lease_lost row and released reservation must stay intact.
@@ -1723,6 +1763,7 @@ def test_uncommitted_durable_start_serializes_with_lease_recovery_without_strand
 
     original_request = ProviderGateway.request
     original_repo_create = ProviderCallRepository.create
+    original_acquire_lock = provider_recovery_module.acquire_provider_ledger_job_xact_lock
     interleaved = False
 
     async def _capture_workflow_pid(self, request, *, session=None):
@@ -1730,6 +1771,16 @@ def test_uncommitted_durable_start_serializes_with_lease_recovery_without_strand
         if session is not None and workflow_pid is None:
             workflow_pid = session.execute(sa.text("SELECT pg_backend_pid()")).scalar_one()
         return await original_request(self, request, session=session)
+
+    def _capture_sweeper_pid_and_acquire_lock(session, job_id):
+        nonlocal sweeper_pid
+        if (
+            sweeper_thread is not None
+            and threading.current_thread() is sweeper_thread
+            and job_id == acceptance.job_id
+        ):
+            sweeper_pid = session.execute(sa.text("SELECT pg_backend_pid()")).scalar_one()
+        return original_acquire_lock(session, job_id)
 
     worker = build_worker(
         session_factory=factory,
@@ -1760,25 +1811,42 @@ def test_uncommitted_durable_start_serializes_with_lease_recovery_without_strand
         deadline = time.monotonic() + 5.0
         waiting_on_advisory = False
         while time.monotonic() < deadline:
-            with transaction_boundary(factory) as probe:
-                waiting_on_advisory = bool(
-                    probe.execute(
-                        sa.text(
-                            "SELECT EXISTS ("
-                            "SELECT 1 FROM pg_locks "
-                            "WHERE locktype = 'advisory' AND NOT granted"
-                            ")"
-                        )
-                    ).scalar_one()
-                )
-            if waiting_on_advisory:
-                break
+            if sweeper_pid is not None:
+                with transaction_boundary(factory) as probe:
+                    waiting_on_advisory = bool(
+                        probe.execute(
+                            sa.text(
+                                "SELECT EXISTS ("
+                                "SELECT 1 FROM pg_locks "
+                                "WHERE locktype = 'advisory' "
+                                "AND objsubid = 1 "
+                                "AND pid = :pid "
+                                "AND classid::bigint = :classid "
+                                "AND objid::bigint = :objid "
+                                "AND NOT granted"
+                                ")"
+                            ),
+                            {
+                                "pid": sweeper_pid,
+                                "classid": expected_classid,
+                                "objid": expected_objid,
+                            },
+                        ).scalar_one()
+                    )
+                if waiting_on_advisory:
+                    break
             time.sleep(0.02)
+        assert sweeper_pid is not None
         assert waiting_on_advisory is True
         assert sweeper_thread.is_alive()
         return stored
 
     monkeypatch.setattr(ProviderGateway, "request", _capture_workflow_pid)
+    monkeypatch.setattr(
+        provider_recovery_module,
+        "acquire_provider_ledger_job_xact_lock",
+        _capture_sweeper_pid_and_acquire_lock,
+    )
     monkeypatch.setattr(
         ProviderCallRepository, "create", _pause_uncommitted_insert_until_sweeper_blocks
     )
@@ -1802,7 +1870,7 @@ def test_uncommitted_durable_start_serializes_with_lease_recovery_without_strand
         (
             rows(factory, jobs_table),
             rows(factory, provider_calls_table),
-            rows(factory, event_log_table),
+            _ordered_events(factory),
         ),
     ):
         assert len(label_jobs) == 1
@@ -1813,6 +1881,7 @@ def test_uncommitted_durable_start_serializes_with_lease_recovery_without_strand
         assert call["status"] is ProviderCallStatus.failed
         assert call["failure_kind"] == "outcome_unknown"
         assert call["error_code"] == "worker_lease_lost"
+        assert math.isnan(call["estimated_cost"])
         assert (
             call["error_message_safe"]
             == "Worker stopped before the provider outcome was recorded."
@@ -1911,14 +1980,14 @@ def test_cancellation_terminated_workflow_conn_before_terminal_event_preserves_c
     step_state = job_rows[0]["metadata"]["workflow_state"]["steps"][call["step_id"]]
     assert step_state["last_action_run_id"] == action_run_id
 
-    all_events = rows(factory, event_log_table)
+    all_events = _ordered_events(factory)
     step_failed_events = [
         ev for ev in all_events if ev["event_type"] == "workflow.step_failed"
     ]
     assert len(step_failed_events) == 1
     assert step_failed_events[0]["action_run_id"] == action_run_id
 
-    provider_events = [ev for ev in all_events if ev["provider_call_id"] == call["id"]]
+    provider_events = _provider_events_for_call(factory, call["id"])
     assert [ev["event_type"] for ev in provider_events] == [
         "provider.request_started",
         "provider.request_failed",
@@ -1977,14 +2046,14 @@ def test_cancellation_aborted_workflow_tx_on_terminal_event_preserves_canceled_j
     step_state = job_rows[0]["metadata"]["workflow_state"]["steps"][call["step_id"]]
     assert step_state["last_action_run_id"] == action_run_id
 
-    all_events = rows(factory, event_log_table)
+    all_events = _ordered_events(factory)
     step_failed_events = [
         ev for ev in all_events if ev["event_type"] == "workflow.step_failed"
     ]
     assert len(step_failed_events) == 1
     assert step_failed_events[0]["action_run_id"] == action_run_id
 
-    provider_events = [ev for ev in all_events if ev["provider_call_id"] == call["id"]]
+    provider_events = _provider_events_for_call(factory, call["id"])
     assert [ev["event_type"] for ev in provider_events] == [
         "provider.request_started",
         "provider.request_failed",
@@ -2071,11 +2140,10 @@ def test_cancellation_durable_finish_failure_and_terminated_workflow_conn_preser
     assert call["status"] is ProviderCallStatus.failed
     assert call["failure_kind"] == "outcome_unknown"
     assert call["error_code"] == "provider_ledger_finish_failed"
+    assert math.isnan(call["estimated_cost"])
     assert call["completed_at"] is not None
 
-    provider_events = [
-        ev for ev in rows(factory, event_log_table) if ev["provider_call_id"] == call["id"]
-    ]
+    provider_events = _provider_events_for_call(factory, call["id"])
     assert [ev["event_type"] for ev in provider_events] == [
         "provider.request_started",
         "provider.request_failed",
@@ -2140,9 +2208,7 @@ def test_cancellation_terminated_workflow_conn_preserves_committed_terminal_deci
     assert call["failure_kind"] == "cancelled"
     assert call["error_code"] == "provider_request_cancelled"
 
-    provider_events = [
-        ev for ev in rows(factory, event_log_table) if ev["provider_call_id"] == call["id"]
-    ]
+    provider_events = _provider_events_for_call(factory, call["id"])
     assert [ev["event_type"] for ev in provider_events] == [
         "provider.request_started",
         "provider.request_failed",

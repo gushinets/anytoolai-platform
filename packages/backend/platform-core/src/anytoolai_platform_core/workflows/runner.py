@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -61,6 +60,7 @@ from anytoolai_platform_core.scenarios.correlation import build_scenario_identit
 from anytoolai_platform_core.storage.db import action_runs_table
 from anytoolai_platform_core.storage.transactions import (
     RollbackRecoveryPhase,
+    mark_session_rollback_only,
     register_rollback_recovery_callback,
     transaction_boundary,
 )
@@ -1248,11 +1248,11 @@ class SequentialWorkflowRunner:
     ) -> JobRecord:
         error_code = self._error_code_for_exception(exc)
         last_action_run_id: str | None = None
-        session_usable = True
+        cleanup_error: Exception | None = None
         try:
             last_action_run_id = self._latest_action_run_id(job.id, step.step_id)
-        except Exception:
-            session_usable = False
+        except Exception as err:
+            cleanup_error = err
             last_action_run_id = extract_session_cancelled_action_run_id(
                 self._session,
                 job_id=job.id,
@@ -1278,8 +1278,8 @@ class SequentialWorkflowRunner:
             action_run_id=last_action_run_id,
             started_event_emitted=True,
         )
-        if session_usable:
-            with contextlib.suppress(Exception):
+        if cleanup_error is None:
+            try:
                 job = self._persist_job_state(job, state)
                 self._emit_step_failed(
                     step_event_context,
@@ -1288,6 +1288,10 @@ class SequentialWorkflowRunner:
                     error_code=error_code,
                     action_run_id=last_action_run_id,
                 )
+            except Exception as err:
+                cleanup_error = err
+        if cleanup_error is not None:
+            mark_session_rollback_only(self._session, cleanup_error)
         return job
 
     @staticmethod

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 from dataclasses import replace
 from typing import Any, Mapping
 
@@ -33,6 +32,7 @@ from anytoolai_platform_core.events.replay import (
 from anytoolai_platform_core.events.repository import EventLogRepository
 from anytoolai_platform_core.providers.gateway import ProviderGatewayExecutionError
 from anytoolai_platform_core.providers.gateway.recovery import (
+    clear_session_cancellation,
     emit_recovered_provider_events,
     extract_session_cancellation,
     record_session_cancellation,
@@ -41,6 +41,7 @@ from anytoolai_platform_core.providers.gateway.recovery import (
 from anytoolai_platform_core.providers.repository import ProviderCallRepository
 from anytoolai_platform_core.storage.transactions import (
     RollbackRecoveryPhase,
+    mark_session_rollback_only,
     register_rollback_recovery_callback,
     transaction_boundary,
 )
@@ -83,6 +84,7 @@ class ActionRunner:
         input_payload: Mapping[str, Any],
         context: ExecutionContext,
     ) -> ActionResult:
+        clear_session_cancellation(self._session)
         action_config = self._require_action_config(action_config_id)
         run_local_settings = context.run_local_action_settings
         if run_local_settings is not None and (
@@ -363,11 +365,11 @@ class ActionRunner:
             "provider_policy_ref": provider_policy_ref,
         }
         output_artifact_id: str | None = None
-        session_usable = True
+        cleanup_error: Exception | None = None
         try:
             output_artifact_id = self._latest_structured_output_artifact_id(action_run.id)
-        except Exception:
-            session_usable = False
+        except Exception as err:
+            cleanup_error = err
 
         failed_action_run = _build_failed_action_run_record(
             action_run,
@@ -381,12 +383,46 @@ class ActionRunner:
             metadata_updates=metadata_updates,
             output_artifact_id=output_artifact_id,
         )
-        if session_usable:
-            with contextlib.suppress(Exception):
-                self._action_run_service.mark_failed(
-                    failed_action_run,
-                    error_code=error_code,
+        if cleanup_error is not None:
+            mark_session_rollback_only(self._session, cleanup_error)
+            return
+
+        try:
+            self._action_run_service.mark_failed(
+                failed_action_run,
+                error_code=error_code,
+            )
+            return
+        except Exception as err:
+            cleanup_error = err
+
+        # If `mark_failed()` already persisted the failed `action_runs` row and only
+        # `action.failed` event emission failed on a still-usable session, try an
+        # idempotent in-session event repair; otherwise fail closed at commit so a
+        # caller catching `CancelledError` inside `transaction_boundary()` cannot
+        # commit an incomplete action row or missing terminal action event.
+        repaired = False
+        try:
+            stored = self._action_run_service._repository.get(action_run.id)
+            if stored is not None and stored.status is ActionRunStatus.failed:
+                event_log_repository = getattr(
+                    self._action_run_service._event_emitter, "_repository", None
                 )
+                if not isinstance(event_log_repository, EventLogRepository):
+                    event_log_repository = EventLogRepository(self._session)
+                _emit_recovered_action_events(
+                    event_log_repository,
+                    action_run_id=action_run.id,
+                    action_run_repository=self._action_run_service._repository,
+                    provider_call_repository=ProviderCallRepository(self._session),
+                    artifact_repository=self._artifact_repository,
+                )
+                repaired = True
+        except Exception as repair_err:
+            cleanup_error = repair_err
+
+        if not repaired:
+            mark_session_rollback_only(self._session, cleanup_error)
 
     def _persist_failed_action_run_for_exception(
         self,

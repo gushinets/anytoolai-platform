@@ -365,6 +365,14 @@ class ProviderGateway:
                     provider_call_id=provider_call.id,
                 )
                 record_session_ledger_error(gateway_state.recovery_session, ledger_error)
+                # `emit_provider_started()` may already have flushed `provider.request_started`
+                # into the caller transaction. Mark the caller session rollback-only so catching
+                # `ProviderCallLedgerError` inside `transaction_boundary()` cannot commit an
+                # orphaned start event when durable start persistence fails.
+                mark_session_rollback_only(
+                    self._caller_transactional_session(gateway_state),
+                    ledger_error,
+                )
                 raise ledger_error from exc
             return stored, None
 
@@ -515,6 +523,10 @@ class ProviderGateway:
                     provider_call_id=target.id,
                 )
                 record_session_ledger_error(gateway_state.recovery_session, ledger_error)
+                mark_session_rollback_only(
+                    self._caller_transactional_session(gateway_state),
+                    ledger_error,
+                )
                 raise ledger_error from exc
         try:
             updated = gateway_state.repository.update(target)

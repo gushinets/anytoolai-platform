@@ -155,8 +155,10 @@ Because PostgreSQL workers execute workflows inside a long-lived workflow transa
 - Independent ledger-write failures raise `ProviderCallLedgerError` (`provider_ledger_start_failed`
   or `provider_ledger_finish_failed`), kept outside adapter exception classification and bypassing
   transport retry, policy fallback, and workflow step retry. The ledger error is also recorded on
-  the workflow session so a broken DB connection raising a `SQLAlchemyError` during unwinding, or a
-  propagating `asyncio.CancelledError`, cannot mask the ledger failure identity. Post-finish
+  the workflow session and marks any active caller transaction rollback-only so a broken DB
+  connection raising a `SQLAlchemyError` during unwinding, a propagating `asyncio.CancelledError`,
+  or a caller that catches `ProviderCallLedgerError` inside `transaction_boundary()` cannot mask the
+  ledger failure identity or commit an orphaned `provider.request_started` event. Post-finish
   terminal-event emission failures similarly raise `ProviderCallEventError`
   (`provider_event_emit_failed`), recorded on the workflow session and bypassing transport retry,
   policy fallback, and workflow step retry so a bookkeeping failure never overwrites a committed
@@ -173,27 +175,30 @@ Because PostgreSQL workers execute workflows inside a long-lived workflow transa
   finalization, where applicable (consumption on successful canonical publication; release without
   debit on failure, cancellation, or lease loss; preserving any already-terminal idempotent
   decision):
-  - `failure_kind = 'not_dispatched'`, `error_code = 'provider_ledger_start_failed'` when an
-    ambiguous start commit occurred before dispatch was prevented;
-  - `failure_kind = 'outcome_unknown'`, `error_code = 'provider_ledger_finish_failed'` when the
-    post-dispatch finish write failed to commit (including during cancellation recovery, while
-    preserving canceled job/quota semantics);
-  - `failure_kind = 'outcome_unknown'` with the job's failure `error_code` (or
-    `'workflow_execution_cancelled'` during cancellation) for any other still-`running` row of the
-    job.
+  - `failure_kind = 'not_dispatched'`, `error_code = 'provider_ledger_start_failed'` (preserving
+    `estimated_cost = 0.0`) when an ambiguous start commit occurred before dispatch was prevented;
+  - `failure_kind = 'outcome_unknown'`, `error_code = 'provider_ledger_finish_failed'` (recording
+    unknown non-finite `estimated_cost` — `NaN` on PostgreSQL — so interrupted attempts are never
+    treated as confirmed zero cost) when the post-dispatch finish write failed to commit (including
+    during cancellation recovery, while preserving canceled job/quota semantics);
+  - `failure_kind = 'outcome_unknown'` (also recording unknown non-finite `estimated_cost`) with the
+    job's failure `error_code` (or `'workflow_execution_cancelled'` during cancellation) for any
+    other still-`running` row of the job.
 - On worker lease recovery (`worker_lease_lost`), under the job row lock in the same transaction as
   job failure, scenario failure, and reservation release (where applicable), only that job's
   still-`running` ledger rows are closed to `status = 'failed'`, `failure_kind = 'outcome_unknown'`,
-  `error_code = 'worker_lease_lost'`, and all missing started/terminal provider events for the job
-  are replayed in start order, preserving all earlier completed rows byte-for-byte.
+  `error_code = 'worker_lease_lost'` with unknown non-finite `estimated_cost`, and all missing
+  started/terminal provider events for the job are replayed in start order, preserving all earlier
+  completed rows byte-for-byte.
 - To prevent a stale worker's independent durable start from racing with lease recovery or any other
   terminalization, both `DurableProviderCallLedger.create()` and
   `close_and_replay_job_provider_calls()` acquire a domain-separated per-job transaction-scoped
   advisory lock (`pg_advisory_xact_lock`, independent of `platform.jobs` row locks so live workflow
-  transactions never self-deadlock). Under that lock, `create()` checks the committed job status
-  and rejects non-`running` jobs before inserting or dispatching; any in-flight start that acquired
-  the lock first commits before terminalization's close `UPDATE` runs, so no `running` row can be
-  stranded after a terminal job commit.
+  transactions never self-deadlock). Under that lock, `create()` requires an existing committed
+  `platform.jobs` row with `status = 'running'` and rejects missing, uncommitted, or non-`running`
+  jobs before inserting or dispatching; any in-flight start that acquired the lock first commits
+  before terminalization's close `UPDATE` runs, so no `running` row can be stranded after a terminal
+  job commit.
 
 Querying ambiguous or interrupted attempts:
 
@@ -299,7 +304,8 @@ The event log remains the domain source of truth. LiteLLM callbacks and Pydantic
 auxiliary only.
 
 During escaped rollback recovery and worker lease recovery, provider events are backfilled from
-committed ledger rows in start order using their original timestamps when available:
+committed ledger rows in start order using their original timestamps and requested gateway routing
+identity (`gateway_backend` / `gateway_model`, matching live emission) when available:
 
 - `provider.request_started` from `provider_calls.started_at`
 - terminal provider events from `provider_calls.completed_at`

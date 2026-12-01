@@ -135,6 +135,7 @@ def _build_runner(
     session: sa.orm.Session,
     *,
     fake_adapter: Any | None = None,
+    action_event_emitter: EventEmitter | None = None,
 ) -> ActionRunner:
     registry = build_config_registry(CONFIG_ROOT)
     emitter = EventEmitter(EventLogRepository(session))
@@ -154,7 +155,10 @@ def _build_runner(
     return ActionRunner(
         session=session,
         config_registry=registry,
-        action_run_service=ActionRunService(ActionRunRepository(session), emitter),
+        action_run_service=ActionRunService(
+            ActionRunRepository(session),
+            action_event_emitter or emitter,
+        ),
         executors={executor.executor_id: executor},
         artifact_repository=ArtifactRepository(session),
         input_validators=build_input_validators(registry.action_definitions),
@@ -1800,3 +1804,197 @@ def _read_single_action_ledger(session: sa.orm.Session) -> tuple[Any, Any, Any, 
     provider_call = session.execute(sa.select(provider_calls_table)).mappings().one()
     events = _event_rows(session)
     return action_run, artifact, provider_call, events
+
+
+def test_action_runner_caught_cancellation_repairs_event_or_fails_closed_on_cleanup_fault(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    class _FailFirstActionFailedEmitter(EventEmitter):
+        def __init__(self, repository: EventLogRepository) -> None:
+            super().__init__(repository)
+            self.failed_once = False
+
+        def emit(self, event_type: str, *args: Any, **kwargs: Any) -> Any:
+            if event_type == "action.failed" and not self.failed_once:
+                self.failed_once = True
+                raise RuntimeError("one-shot action.failed emission failure")
+            return super().emit(event_type, *args, **kwargs)
+
+    # 1) One-shot action.failed emission failure when cancellation is caught inside
+    #    transaction_boundary(): in-session repair emits action.failed so normal commit
+    #    persists complete action + provider history.
+    with transaction_boundary(session_factory) as session:
+        runner = _build_runner(
+            session,
+            fake_adapter=CancelledFakeAdapter(),
+            action_event_emitter=_FailFirstActionFailedEmitter(EventLogRepository(session)),
+        )
+        with pytest.raises(asyncio.CancelledError):
+            _run_extract_action(runner)
+
+    with transaction_boundary(session_factory) as session:
+        action_run, provider_call, events = _read_failed_action(session)
+    assert action_run["status"] is ActionRunStatus.failed
+    assert action_run["error_code"] == "action_execution_cancelled"
+    assert provider_call["status"] is ProviderCallStatus.failed
+    assert provider_call["failure_kind"] == "cancelled"
+    assert _event_counts(events) == Counter(
+        {
+            "action.started": 1,
+            "provider.request_started": 1,
+            "provider.request_failed": 1,
+            "action.failed": 1,
+        }
+    )
+
+    # 2) Persistent action.failed rejection on the caller's EventLogRepository:
+    #    in-session repair also fails, so commit fails closed and rollback recovery
+    #    restores the complete failed action and terminal events on a fresh session.
+    class _PersistentRejectActionFailedRepo(EventLogRepository):
+        def create(
+            self,
+            record: Any,
+            *,
+            allow_existing_event_id: bool = False,
+        ) -> Any:
+            if record.event_type == "action.failed":
+                raise RuntimeError("persistent action.failed rejection")
+            return super().create(record, allow_existing_event_id=allow_existing_event_id)
+
+    with pytest.raises(RuntimeError, match="persistent action.failed rejection"):
+        with transaction_boundary(session_factory) as session:
+            runner2 = _build_runner(
+                session,
+                fake_adapter=CancelledFakeAdapter(),
+                action_event_emitter=EventEmitter(_PersistentRejectActionFailedRepo(session)),
+            )
+            with pytest.raises(asyncio.CancelledError):
+                asyncio.run(
+                    runner2.run(
+                        "text.extract_structured_fields",
+                        "kernel_demo.extract_structured_fields_v1",
+                        extract_input(),
+                        _context(
+                            step_id="extract_persistent_event_fail",
+                            action_type="text.extract_structured_fields",
+                            action_config_id="kernel_demo.extract_structured_fields_v1",
+                        ),
+                    )
+                )
+
+    with transaction_boundary(session_factory) as session:
+        action_runs = list(
+            session.execute(
+                sa.select(action_runs_table).where(
+                    action_runs_table.c.step_id == "extract_persistent_event_fail"
+                )
+            ).mappings()
+        )
+        assert len(action_runs) == 1
+        recovered_action = action_runs[0]
+        recovered_events = [
+            row for row in _event_rows(session) if row["action_run_id"] == recovered_action["id"]
+        ]
+    assert recovered_action["status"] is ActionRunStatus.failed
+    assert recovered_action["error_code"] == "action_execution_cancelled"
+    assert _event_counts(recovered_events) == Counter(
+        {
+            "action.started": 1,
+            "provider.request_started": 1,
+            "provider.request_failed": 1,
+            "action.failed": 1,
+        }
+    )
+
+    # 3) Real SQLite BEFORE UPDATE ON action_runs trigger using RAISE(ABORT):
+    #    SQLite keeps the outer transaction committable after statement abort, so catching
+    #    CancelledError must still fail closed at commit rather than committing a `running`
+    #    action row; rollback recovery then persists the failed action and complete events.
+    sqlite_engine = sa.create_engine(
+        "sqlite:///:memory:",
+        future=True,
+        execution_options={"schema_translate_map": {"platform": None}},
+    )
+    try:
+        action_runs_table.metadata.create_all(sqlite_engine)
+        with sqlite_engine.begin() as conn:
+            conn.execute(
+                sa.text(
+                    "CREATE TRIGGER reject_action_runs_update "
+                    "BEFORE UPDATE ON action_runs "
+                    "BEGIN "
+                    "SELECT RAISE(ABORT, 'reject action_runs update'); "
+                    "END;"
+                )
+            )
+        sqlite_factory = build_session_factory(sqlite_engine)
+        with pytest.raises(sa.exc.SQLAlchemyError, match="reject action_runs update"):
+            with transaction_boundary(sqlite_factory) as session:
+                runner_sqlite = _build_runner(
+                    session,
+                    fake_adapter=CancelledFakeAdapter(),
+                )
+                with pytest.raises(asyncio.CancelledError):
+                    _run_extract_action(runner_sqlite)
+
+        with transaction_boundary(sqlite_factory) as session:
+            sqlite_action, sqlite_provider_call, sqlite_events = _read_failed_action(session)
+        assert sqlite_action["status"] is ActionRunStatus.failed
+        assert sqlite_action["error_code"] == "action_execution_cancelled"
+        assert sqlite_provider_call["status"] is ProviderCallStatus.failed
+        assert sqlite_provider_call["failure_kind"] == "cancelled"
+        assert _event_counts(sqlite_events) == Counter(
+            {
+                "action.started": 1,
+                "provider.request_started": 1,
+                "provider.request_failed": 1,
+                "action.failed": 1,
+            }
+        )
+    finally:
+        sqlite_engine.dispose()
+
+
+def test_action_runner_caught_cancellation_does_not_leak_into_next_action_on_same_session(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    with transaction_boundary(session_factory) as session:
+        runner = _build_runner(session, fake_adapter=CancelledFakeAdapter())
+
+        with pytest.raises(asyncio.CancelledError):
+            _run_extract_action(runner)
+
+        with pytest.raises(ActionInputValidationError):
+            asyncio.run(
+                runner.run(
+                    "text.extract_structured_fields",
+                    "kernel_demo.extract_structured_fields_v1",
+                    {},
+                    _context(
+                        step_id="extract_invalid_after_cancel",
+                        action_type="text.extract_structured_fields",
+                        action_config_id="kernel_demo.extract_structured_fields_v1",
+                    ),
+                )
+            )
+
+    with transaction_boundary(session_factory) as session:
+        action_runs = {
+            row["step_id"]: dict(row)
+            for row in session.execute(sa.select(action_runs_table)).mappings()
+        }
+        provider_calls = list(session.execute(sa.select(provider_calls_table)).mappings())
+        events = _event_rows(session)
+
+    assert set(action_runs) == {"extract", "extract_invalid_after_cancel"}
+    first_action = action_runs["extract"]
+    second_action = action_runs["extract_invalid_after_cancel"]
+    assert first_action["status"] is ActionRunStatus.failed
+    assert first_action["error_code"] == "action_execution_cancelled"
+    assert second_action["status"] is ActionRunStatus.failed
+    assert second_action["error_code"] == "action_input_validation_failed"
+    assert len(provider_calls) == 1
+    assert provider_calls[0]["action_run_id"] == first_action["id"]
+    second_events = [row for row in events if row["action_run_id"] == second_action["id"]]
+    assert [row["event_type"] for row in second_events] == ["action.started", "action.failed"]
+    assert second_events[1]["properties"]["error_code"] == "action_input_validation_failed"

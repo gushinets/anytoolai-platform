@@ -82,6 +82,15 @@ action run, the durable event set must stay aligned with the recovered child run
 Missing events are emitted only when that specific durable event is absent. Existing action,
 provider, or artifact events are not duplicated just because the recovery callback runs again.
 
+Each `ActionRunner.run()` invocation clears any prior session-scoped cancellation marker before
+validating inputs so a caught `asyncio.CancelledError` from an earlier action cannot leak into a
+subsequent action run on the same session. During cancellation cleanup, if persisting the canceled
+`action_runs` update or emitting `action.failed` fails on a still-usable transaction, `ActionRunner`
+attempts an idempotent `action.failed` repair when the row is already `failed` and otherwise marks
+the caller transaction rollback-only before re-raising `asyncio.CancelledError` so a caller that
+catches cancellation inside `transaction_boundary()` cannot commit a still-`running` action row or a
+missing `action.failed` event.
+
 Canonical artifact linkage is also runner-owned: `output_artifact_id` may reference only an
 existing `structured_output` artifact for the same `action_run`. Arbitrary executor metadata values
 and raw debug artifacts must not become the canonical output pointer.

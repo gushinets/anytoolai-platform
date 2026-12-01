@@ -6,6 +6,7 @@ import struct
 from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime
+from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -52,8 +53,17 @@ def _require_stored_provider_call(
     return stored
 
 
+def _unknown_estimated_cost(session: Session) -> float:
+    bind = session.get_bind()
+    if bind is not None and bind.dialect.name == "sqlite":
+        return math.inf
+    return math.nan
+
+
 def _estimated_costs_match(stored_cost: float, target_cost: float) -> bool:
     if math.isnan(stored_cost) and math.isnan(target_cost):
+        return True
+    if stored_cost == target_cost:
         return True
     return math.isclose(
         stored_cost,
@@ -199,15 +209,16 @@ class ProviderCallRepository:
         )
         if provider_call_id is not None:
             stmt = stmt.where(provider_calls_table.c.id == provider_call_id)
-        result = self._session.execute(
-            stmt.values(
-                status=ProviderCallStatus.failed,
-                failure_kind=failure_kind,
-                error_code=error_code,
-                error_message_safe=error_message_safe,
-                completed_at=completed_at or utc_now(),
-            )
-        )
+        values: dict[str, Any] = {
+            "status": ProviderCallStatus.failed,
+            "failure_kind": failure_kind,
+            "error_code": error_code,
+            "error_message_safe": error_message_safe,
+            "completed_at": completed_at or utc_now(),
+        }
+        if failure_kind == "outcome_unknown":
+            values["estimated_cost"] = _unknown_estimated_cost(self._session)
+        result = self._session.execute(stmt.values(values))
         self._session.flush()
         return int(result.rowcount or 0)
 
@@ -224,9 +235,10 @@ class DurableProviderCallLedger:
             job_status = session.execute(
                 sa.select(jobs_table.c.status).where(jobs_table.c.id == record.job_id)
             ).scalar_one_or_none()
-            if job_status is not None and job_status is not JobStatus.running:
+            if job_status is not JobStatus.running:
                 raise ProviderCallLedgerConflictError(
-                    f"job {record.job_id} is not running (stored status={job_status.value})"
+                    f"job {record.job_id} is not running "
+                    f"(stored status={None if job_status is None else job_status.value})"
                 )
             return ProviderCallRepository(session).create(record)
 
