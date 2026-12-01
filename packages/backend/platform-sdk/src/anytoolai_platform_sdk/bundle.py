@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import inspect
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import Any
 
 
 class ProductBundle:
@@ -21,6 +23,10 @@ class ProductBundle:
         schemas.yaml, frontends.yaml, and optional quotas.yaml/handoffs.yaml/analytics.yaml) --
         no further nesting is expected. A bundle with no implemented products returns []."""
         return []
+
+    def result_projectors(self) -> Mapping[str, Callable[[dict[str, Any]], dict[str, Any]]]:
+        """Pure, schema-preserving and idempotent projections keyed by workflow ID."""
+        return {}
 
     def _package_dir(self) -> Path:
         """The directory containing the concrete bundle subclass's own module file, resolved

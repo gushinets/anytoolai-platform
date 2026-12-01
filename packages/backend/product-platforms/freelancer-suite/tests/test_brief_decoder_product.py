@@ -594,7 +594,7 @@ def test_summary_prompt_names_gaps_in_words_not_field_keys() -> None:
         assert f'`{key}` as "{readable}"' in prompt, key
     assert "internal field keys" in prompt
     assert "language the document is written in" in prompt
-    assert "section titles, section content and `summary`" in prompt
+    assert "section titles and section content" in prompt
     assert "Preserve literal identifiers and code formatting" in prompt
     assert "even when an identifier matches an internal field key" in prompt
     assert "no snake_case identifiers" not in prompt
@@ -602,8 +602,7 @@ def test_summary_prompt_names_gaps_in_words_not_field_keys() -> None:
 
 
 def test_summary_prompt_copies_lists_verbatim() -> None:
-    """ANY-617: paraphrased lists changed who acts, what rights cover and times. Only `summary`
-    is free text; lists, issues and questions are copied verbatim, one marker per item."""
+    """ANY-617: copy lists verbatim so actor, rights and dates retain their original meaning."""
     prompt = " ".join(
         (PRODUCT_DIR / "prompts" / "generate_summary.v1.md").read_text(encoding="utf-8").split()
     )
@@ -614,14 +613,12 @@ def test_summary_prompt_copies_lists_verbatim() -> None:
         "keeps who performs each action",
         "what a right or license covers",
         "a time stays a time and never becomes a date range",
-        "Only `summary` is written freely.",
         "Copy verbatim fields unchanged even when their language differs "
         "from the analysis language.",
         "Check the analysis language only for prose you authored.",
         "every `constraints` item verbatim. List all of them, including exclusions",
         "every `data.issues` `description` verbatim",
         "every `data.questions` `question` verbatim",
-        "`summary` is the only free text",
     ):
         assert phrase in prompt, phrase
     assert "Translate authored explanations" not in prompt
@@ -630,15 +627,11 @@ def test_summary_prompt_copies_lists_verbatim() -> None:
     assert "The questions and their rationales must also use that language" not in prompt
 
 
-def test_summary_prompt_requires_a_standalone_current_verdict() -> None:
+def test_summary_prompt_supplies_the_language_for_the_product_verdict() -> None:
     prompt = (PRODUCT_DIR / "prompts" / "generate_summary.v1.md").read_text(encoding="utf-8")
     instructions = " ".join(prompt.split())
-    assert (
-        "a standalone first sentence stating whether the brief is ready to start work now"
-        in instructions
-    )
-    assert "in your own words in the same paragraph" in instructions
-    assert "if clarification is needed, say what to resolve first" in instructions
+    assert "Return only the selected analysis language tag in `summary`" in instructions
+    assert "product writes the readiness sentence and the question list" in instructions
 
 
 # Words a section may use that carry no project fact. Deliberately per-section: `overview` is

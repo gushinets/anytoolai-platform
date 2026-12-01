@@ -397,6 +397,9 @@ class SequentialWorkflowRunner:
                 )
 
             final_payload, final_source = self._select_final_output(state)
+            final_payload = self._config_registry.project_result(
+                workflow.workflow_id, final_payload
+            )
             final_artifact = self._create_final_artifact(
                 workflow=workflow,
                 job=job,

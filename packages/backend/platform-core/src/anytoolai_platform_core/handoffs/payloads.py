@@ -22,7 +22,7 @@ from anytoolai_platform_core.common.literal_source import (
     parse_strict_literal_json as _parse_strict_literal_json,
 )
 from anytoolai_platform_core.config.registry import ConfigRegistry
-from anytoolai_platform_core.handoffs.models import HandoffDefinition
+from anytoolai_platform_core.handoffs.models import HandoffDefinition, HandoffRecord
 from anytoolai_platform_core.scenarios.models import ScenarioSessionStatus
 from anytoolai_platform_core.scenarios.repository import ScenarioSessionRepository
 from anytoolai_platform_core.structured_output.schemas import normalize_schema_mapping
@@ -135,6 +135,37 @@ class HandoffPayloadBuilder:
             context_payload=context_payload,
             preview_payload=preview_payload,
         )
+
+    def preview_for_record(self, record: HandoffRecord) -> dict[str, Any]:
+        scenario = self._registry.get_scenario(record.source_scenario_id)
+        if scenario is None or scenario.workflow_id not in self._registry.result_projectors:
+            return dict(record.preview_payload)
+
+        definition = self._registry.get_handoff(record.handoff_definition_id)
+        job = self._jobs.get(record.source_job_id)
+        if (
+            definition is None
+            or job is None
+            or job.workflow_id != scenario.workflow_id
+            or job.product_id != record.source_product_id
+            or job.scenario_session_id != record.source_scenario_session_id
+        ):
+            return {}
+        artifact = self._artifacts.get_in_scope(
+            record.source_artifact_id, tenant_id=record.tenant_id, region=record.region
+        )
+        try:
+            canonical = resolve_canonical_workflow_result(
+                artifact=artifact, job=job, config_registry=self._registry
+            )
+            return _safe_preview(
+                _apply_mapping(
+                    definition.preview_mapping, canonical.normalized_output, allow_literal=False
+                )
+            )
+        except (CanonicalArtifactError, HandoffPayloadError):
+            # A saved preview may predate projection. It must not be used as a fallback verdict.
+            return {}
 
 
 def _apply_mapping(

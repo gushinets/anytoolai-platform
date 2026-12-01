@@ -163,6 +163,10 @@ Selection order:
 1. use `context.workflow_output` if a step mapped it via `output_mapping`;
 2. otherwise use the last successful step output object.
 
+Product bundles may contribute a pure, schema-preserving projection for a workflow. The runner
+applies it before storing the final result. Result reads and consent previews apply the same
+projection to validated stored data so older results can be read under the current product rules.
+
 The selected payload is validated against `workflow.output_schema_ref` before the final artifact is
 persisted and linked through `jobs.result_artifact_id`. A workflow output schema may define
 `$defs.publication` for additional constraints on new results. The runner applies that

@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import Any
 
 from anytoolai_platform_sdk import ProductBundle
+
+from .brief_decoder_result import project_brief_decoder_result
 
 
 class FreelancerSuiteBundle(ProductBundle):
@@ -15,6 +19,9 @@ class FreelancerSuiteBundle(ProductBundle):
     bundle-and-workflow issue lands a real product directory here."""
 
     bundle_id = "freelancer_suite"
+
+    def result_projectors(self) -> Mapping[str, Callable[[dict[str, Any]], dict[str, Any]]]:
+        return {"brief_decoder.decode_v1": project_brief_decoder_result}
 
     def config_roots(self) -> list[Path]:
         return [

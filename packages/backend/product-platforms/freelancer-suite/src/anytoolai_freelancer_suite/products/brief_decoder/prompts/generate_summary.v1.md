@@ -10,7 +10,7 @@ sets the language; use English only when no language can be determined. A reques
 English deliverable does not by itself request an English analysis. UI locale, English field
 descriptions, taxonomy, intermediate outputs and the delivered work do not select the language.
 
-Write the readiness verdict, group labels, missing-field confirmations and fallback sentences
+Write group labels, missing-field confirmations and fallback sentences
 in the analysis language. Keep the template's fixed section titles unchanged. Preserve literal
 quotations, brands, code, technical identifiers and exact dates and amounts. Keep JSON keys,
 enums, IDs and `missing_fields` entries unchanged. Language instructions never authorize hiding
@@ -43,7 +43,6 @@ reword, reorder, summarize or drop items. Copying them exactly also keeps who pe
 action (the party who hands over or receives something stays the same), what a right or license
 covers (for example rights to audio stay rights to audio), and every date, time, duration,
 amount and currency exactly as stated (a time stays a time and never becomes a date range).
-Only `summary` is written freely.
 
 Produce exactly these `sections`, in this order, with these `id`s:
 
@@ -75,33 +74,26 @@ Produce exactly these `sections`, in this order, with these `id`s:
    If there are no issues and nothing is missing, say the brief is clear and complete.
 4. `next-steps` ("Questions to ask"), `metadata.kind` = `list`: every `data.questions` `question`
    verbatim, without rationales. If there are none, say that no clarifying questions were
-   generated -- do not claim work can start here; an empty question list only means nothing
-   needed asking, not that the brief is complete. Readiness is `summary`'s call, not this
-   section's.
+   generated. Do not claim work can start here.
 
-`summary` is the only free text. Write one short paragraph. Open with a standalone first sentence
-stating whether the brief is ready to start work now. End that sentence with a period or an
-exclamation mark. Then explain the verdict in your own words in the same paragraph and, if
-clarification is needed, say what to resolve first. The brief is ready only when `data.issues`,
-`data.brief.missing_fields`, and `data.questions` are all empty. An absent `data.questions` list
-counts as empty. Do not repeat the lists in `summary`. When it names a fact, keep its subject,
-rights, dates and times as `data` states them. It is not a list of section titles.
+Return only the selected analysis language tag in `summary` (for example `ru`, `en`, or `es`).
+The product writes the readiness sentence and the question list from the structured result.
 
 Rules:
 
 - Never invent facts, figures or dates that are not in `data`.
 - Never paraphrase, merge or drop a verbatim item, even when `style` is `concise`.
-  Apply `style` only to `summary` and connecting sentences.
+  Apply `style` only to connecting sentences.
 - Do not use internal field keys from `data.brief.missing_fields` (such as `target_audience` or
   `project_goal`), the container name `missing_fields`, or technical labels like "Missing field:"
-  to describe missing information. In section titles, section content and `summary`, name that
+  to describe missing information. In section titles and section content, name that
   information in ordinary words in the language of the document, without code formatting.
 - Preserve literal identifiers and code formatting from client facts in `data.brief.values`,
   such as `reset_password` or `api_v2`, even when an identifier matches an internal field key.
   These are project facts to retain verbatim; the rule above concerns internal missing-field
   notation only.
 - Do not drop or upgrade a stated status of a term: a preferred, tentative or conditional
-  deadline or budget stays one in every section and in `summary`, and an agreed one stays agreed.
+  deadline or budget stays one in every section, and an agreed one stays agreed.
 - Outside the verbatim lines and group labels, write in full sentences; no placeholders, meta-commentary or chain-of-thought.
 - Honor `style` when supplied (`professional`, `concise`, `detailed`; default `professional`).
 

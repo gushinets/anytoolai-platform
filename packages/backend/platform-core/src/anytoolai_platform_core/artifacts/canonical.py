@@ -86,5 +86,5 @@ def resolve_canonical_workflow_result(
         job=job,
         workflow=workflow,
         schema=schema,
-        normalized_output=normalized_output,
+        normalized_output=config_registry.project_result(workflow.workflow_id, normalized_output),
     )

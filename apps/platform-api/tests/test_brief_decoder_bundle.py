@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from copy import deepcopy
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -30,8 +31,10 @@ from anytoolai_platform_api.bootstrap import build_runtime
 from anytoolai_platform_core.providers.adapters.fake import FakeProviderAdapter
 from anytoolai_platform_core.scenarios.checkpoints import RESULT_READY_CHECKPOINT_ID
 from anytoolai_platform_core.storage.db import (
+    artifacts_table,
     event_log_table,
     jobs_table,
+    product_handoffs_table,
     provider_calls_table,
     scenario_sessions_table,
 )
@@ -104,6 +107,18 @@ def _expected_output(suffix: str = "", brief_text: str = BRIEF_TEXT) -> dict[str
         "questions": _fixture(QUESTIONS + suffix)["questions"],
         "document": _fixture(SUMMARY + suffix),
     }
+
+
+_NOT_READY = {
+    "en": "The brief is not ready to start work.",
+    "ru": "Бриф пока не готов к началу работы.",
+    "es": "La solicitud aún no está lista para empezar.",
+}
+_READY = "The brief is ready to start work."
+
+
+def _with_verdict(output: dict[str, Any], summary: str) -> dict[str, Any]:
+    return {**output, "document": {**output["document"], "summary": summary}}
 
 
 def test_brief_decoder_loads_through_the_real_default_bundle_set() -> None:
@@ -391,7 +406,7 @@ def test_happy_path_composes_the_four_step_result(
         "generate_questions",
         "generate_document",
     )
-    assert output == _expected_output()
+    assert output == _with_verdict(_expected_output(), _NOT_READY["en"])
 
     # Code review finding (round #1 xhigh #2): the call sequence alone doesn't prove each step
     # received the *right* data -- a mapping swapped between steps could still leave every
@@ -448,9 +463,79 @@ def test_weak_input_fixtures_are_reachable_end_to_end(
     _, output = _run_to_result(app, request_platform_api, session_factory, WEAK_BRIEF_TEXT, adapter)
 
     assert tuple(call.action_config_id for call in adapter.calls) == STEP_ORDER
-    assert output == _expected_output(".weak_input", WEAK_BRIEF_TEXT)
+    expected = _expected_output(".weak_input", WEAK_BRIEF_TEXT)
+    assert output == _with_verdict(expected, _NOT_READY["en"])
     assert output["brief"]["missing_fields"]  # a vague brief reports gaps instead of failing
     assert adapter.input_payload(-1)["data"]["source_brief"] == WEAK_BRIEF_TEXT
+
+
+def test_contradictory_a10_cannot_change_published_or_restored_questions_and_verdict(
+    app: Any, request_platform_api, session_factory: SessionFactory, tmp_path: Path
+) -> None:
+    legacy = _expected_output(".weak_input", WEAK_BRIEF_TEXT)
+    legacy["questions"][-1]["question"] += "\n  Which option should we use?"
+    legacy["document"]["summary"] = _fixture(SUMMARY + ".no_issues")["summary"]
+    next_steps = legacy["document"]["sections"][-1]
+    assert next_steps["id"] == "next-steps"
+    next_steps["content"] = next_steps["content"].rsplit("\n", 1)[0]
+    responses = (
+        legacy["brief"],
+        {"issues": legacy["issues"]},
+        {"questions": legacy["questions"]},
+        legacy["document"],
+    )
+    for action, output in zip(STEP_ORDER, responses, strict=True):
+        (tmp_path / f"{action}.json").write_text(json.dumps({"response_json": output}))
+    expected = _with_verdict(deepcopy(legacy), _NOT_READY["en"])
+    expected["document"]["sections"][-1]["content"] = "\n".join(
+        f"- {question['question']}" for question in legacy["questions"]
+    )
+
+    adapter = RecordingProviderAdapter(tmp_path)
+    started, output = _run_to_result(
+        app, request_platform_api, session_factory, WEAK_BRIEF_TEXT, adapter
+    )
+    assert output == expected
+    with transaction_boundary(session_factory) as session:
+        artifact_id, content = session.execute(
+            sa.select(artifacts_table.c.id, artifacts_table.c.content_json)
+            .join(jobs_table, jobs_table.c.result_artifact_id == artifacts_table.c.id)
+            .where(jobs_table.c.id == started["job_id"])
+        ).one()
+        assert content == expected
+
+    def call(method: str, path: str, **kwargs: Any) -> httpx.Response:
+        return asyncio.run(
+            request_platform_api(app, method, path, request_id="req_legacy_preview", **kwargs)
+        )
+
+    created = call("POST", "/v1/handoffs", json={
+        "handoff_definition_id": "brief_decoder_to_acceptance_builder_v1",
+        "source_scenario_session_id": started["scenario_session_id"],
+        "source_artifact_id": artifact_id,
+    })
+    assert created.status_code == HTTPStatus.OK
+    path = f"/v1/handoffs/{created.json()['handoff_token']}"
+    expected_preview = {
+        "summary": _NOT_READY["en"],
+        "missing_fields": legacy["brief"]["missing_fields"],
+    }
+    assert call("GET", path).json()["preview"] == expected_preview
+
+    # Simulate records persisted before projection was added, including the already-open consent.
+    with transaction_boundary(session_factory) as session:
+        session.execute(
+            sa.update(artifacts_table)
+            .where(artifacts_table.c.id == artifact_id)
+            .values(content_json=legacy)
+        )
+        session.execute(
+            sa.update(product_handoffs_table)
+            .where(product_handoffs_table.c.id == created.json()["handoff_id"])
+            .values(preview_payload={**expected_preview, "summary": legacy["document"]["summary"]})
+        )
+    assert call("GET", f"/v1/results/{artifact_id}").json()["output"] == expected
+    assert call("GET", path).json()["preview"] == expected_preview
 
 
 @pytest.mark.parametrize(
@@ -468,7 +553,7 @@ def test_missing_task_marker_publishes_with_original_brief_and_empty_questions(
     _, output = _run_to_result(app, request_platform_api, session_factory, brief_text, adapter)
 
     assert tuple(call.action_config_id for call in adapter.calls) == STEP_ORDER
-    assert output == _expected_output(suffix, brief_text)
+    assert output == _with_verdict(_expected_output(suffix, brief_text), _NOT_READY["en"])
     assert output["brief_text"] == brief_text
     (issue,) = output["issues"]
     assert issue["category"] == "missing_task_description"
@@ -542,7 +627,7 @@ def test_no_issues_skips_question_generation_and_still_produces_a_consistent_doc
     assert output["questions"] == []
     assert output["brief"] == _fixture(EXTRACT + ".no_issues")
     assert output["brief"]["missing_fields"] == []
-    assert output["document"] == _fixture(SUMMARY + ".no_issues")
+    assert output["document"] == {**_fixture(SUMMARY + ".no_issues"), "summary": _READY}
     # The empty-issues document must not narrate the happy path's issues/questions, which do not
     # exist in this run's artifact.
     happy_document_text = json.dumps(_fixture(SUMMARY))
@@ -600,10 +685,9 @@ def test_handoff_to_acceptance_builder_feeds_the_original_brief_to_the_draft(
     assert created.status_code == HTTPStatus.OK, created.text
     token = created.json()["handoff_token"]
 
-    summary = _fixture(SUMMARY)["summary"]
     preview = call("GET", f"/v1/handoffs/{token}").json()["preview"]
     assert preview == {
-        "summary": summary,
+        "summary": _NOT_READY["en"],
         "missing_fields": _fixture(EXTRACT)["missing_fields"],
     }
 
@@ -636,10 +720,15 @@ def test_multilingual_canonical_output_and_original_language_source(
     case: dict[str, Any],
 ) -> None:
     expected = write_provider_fixtures(tmp_path, case)
+    language = case["expected_language"]
+    (tmp_path / f"{SUMMARY}.json").write_text(
+        json.dumps({"response_json": {**expected["document"], "summary": language}}),
+        encoding="utf-8",
+    )
     adapter = RecordingProviderAdapter(tmp_path)
     source = case["input"]["brief_text"]
     _, output = _run_to_result(app, request_platform_api, session_factory, source, adapter)
-    assert output == expected  # Includes summary, questions/rationale and every section.
+    assert output == _with_verdict(expected, _NOT_READY[language])
     assert adapter.input_payload(0)["source_text"] == source
     assert adapter.input_payload(1)["source_text"] == source
     assert adapter.input_payload(2)["context"] == source

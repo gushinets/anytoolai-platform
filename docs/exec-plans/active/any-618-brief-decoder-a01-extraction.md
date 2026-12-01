@@ -8,7 +8,7 @@
 - Created: 2026-12-01
 - Last updated: 2026-12-01
 - Review date: 2026-12-01
-- Next action: user review of the verified A01 change.
+- Next action: user review of the verified A01 and A10 changes.
 - Blocker: none.
 
 ## Goal
@@ -19,6 +19,16 @@ missing in B03-3 despite an explicit prohibition against inventing revenue or ma
 The stored A01 outputs showed both omissions before rendering or handoff.
 
 ## Implementation plan
+
+### A10 result consistency
+
+1. Register a Brief Decoder result projector at the composition boundary. Build the questions
+   section from A05 and compute readiness from the structured issues, missing fields and questions.
+   A10 selects the language for the fixed verdict and keeps writing the other sections.
+2. Share the projector across publication, canonical result readback, and consent preview. Resolve
+   already-created previews from their original result and omit stale readiness if it is unavailable.
+3. Inject the contradictory A10 response through the API and worker tests. Verify the persisted
+   result, restored legacy result, and existing consent preview, including multiline questions.
 
 1. Align the Brief Decoder A01 prompt and workflow field descriptions on conditional schedules
    and stated scope exclusions, including exclusions phrased as things the client does not request.
@@ -34,6 +44,21 @@ Brief Decoder's extraction contract. Its result mapping already sends the A01 ou
 summary, clipboard and consent.
 
 ## Validation
+
+### A10 result consistency
+
+- The fake-provider API regression sends A10's false-ready sentence and removes one question.
+  The worker stores all four A05 questions, including the multiline final item, and publishes the
+  computed not-ready verdict. The result API and the consent API agree after both records are
+  replaced by their legacy versions.
+- Passed 1,385 product and prompt tests, 51 focused API and SDK tests, 112 PostgreSQL workflow,
+  result and handoff tests, and 127 frontend tests. The package wheel and config, architecture,
+  documentation and generated-document checks passed. Ruff reported the same four findings as
+  the base commit in the changed files.
+- The projector also preserved all A05 questions in the nine stored Russian live artifacts and
+  selected the Russian verdict for each. This check reused the existing evidence.
+
+### A01 extraction
 
 - Four focused prompt and field-description regressions failed before the change and passed after
   it. The focused product and prompt suites passed 1,385 tests. The API bundle passed 31 tests.

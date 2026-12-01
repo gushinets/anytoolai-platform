@@ -26,6 +26,8 @@ from anytoolai_platform_core.workflows.models import (
     WorkflowStepDefinition,
 )
 
+ResultProjector = Callable[[dict[str, Any]], dict[str, Any]]
+
 
 @dataclass(frozen=True)
 class TenantDefinition:
@@ -240,6 +242,7 @@ class ConfigRegistry:
     handoffs: Mapping[str, HandoffDefinition]
     schema_version: int = 1
     metadata: dict[str, Any] = field(default_factory=dict)
+    result_projectors: Mapping[str, ResultProjector] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """Ensure all mappings are immutable."""
@@ -272,6 +275,13 @@ class ConfigRegistry:
         object.__setattr__(self, "quotas", _freeze_mapping(dict(self.quotas), _freeze_quota_policy))
         object.__setattr__(self, "handoffs", _freeze_mapping(dict(self.handoffs), _freeze_handoff))
         object.__setattr__(self, "metadata", _freeze_value(self.metadata))
+        object.__setattr__(
+            self, "result_projectors", MappingProxyType(dict(self.result_projectors))
+        )
+
+    def project_result(self, workflow_id: str, output: dict[str, Any]) -> dict[str, Any]:
+        projector = self.result_projectors.get(workflow_id)
+        return output if projector is None else projector(output)
 
     def get_action_definition(self, action_type: str) -> ActionDefinition | None:
         """Look up action definition by type."""
