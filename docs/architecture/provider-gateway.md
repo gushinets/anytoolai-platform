@@ -234,10 +234,12 @@ canceled row before re-raising `asyncio.CancelledError`. If either that terminal
 the caller-mode canceled row update cannot complete on the caller session, the gateway marks the
 caller transaction rollback-only before re-raising `asyncio.CancelledError`: normal escaped
 cancellation rolls back and runs rollback recovery unchanged, while any attempt by a caller that
-swallowed `asyncio.CancelledError` to commit the tainted transaction fails closed
-(`ProviderCallEventError` or `ProviderCallLedgerError`) and rolls back instead of committing a
-still-`running` row or an incomplete row/event pair. This keeps the ledger and event-completeness
-contracts intact without swallowing the original exception or cancellation.
+swallowed `asyncio.CancelledError` to commit the tainted transaction fails closed before `COMMIT`
+(`ProviderCallEventError` or `ProviderCallLedgerError`): `transaction_boundary()` and
+`session.begin()` roll back automatically on exit, whereas callers invoking raw `Session.commit()`
+must explicitly roll back or close the session instead of committing a still-`running` row or an
+incomplete row/event pair. This keeps the ledger and event-completeness contracts intact without
+swallowing the original exception or cancellation.
 
 Escaped rollback recovery and lease recovery both enforce an event-completeness contract. Every
 persisted `platform.provider_calls` row with `status=failed` or `status=timed_out` must have a

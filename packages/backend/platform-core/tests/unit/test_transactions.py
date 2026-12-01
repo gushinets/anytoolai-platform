@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from anytoolai_platform_core.storage.transactions import (
     RollbackRecoveryPhase,
@@ -110,26 +111,37 @@ def test_critical_recovery_failure_preserved_when_critical_cleanup_also_fails() 
 
 
 def test_mark_session_rollback_only_blocks_commit_and_clears_after_outer_rollback() -> None:
+    class _Base(DeclarativeBase):
+        pass
+
+    class _Item(_Base):
+        __tablename__ = "items"
+
+        id: Mapped[int] = mapped_column(sa.Integer, primary_key=True)
+        label: Mapped[str] = mapped_column(sa.String)
+
     engine = sa.create_engine("sqlite:///:memory:", future=True)
-    with engine.begin() as conn:
-        conn.execute(sa.text("CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT)"))
+    _Base.metadata.create_all(engine)
     session_factory = build_session_factory(engine)
 
+    # 1) Nested savepoint + ORM flush SUBTRANSACTION rollback (duplicate PK IntegrityError)
+    #    must NOT clear the outer root transaction's rollback-only taint.
     with pytest.raises(RuntimeError, match="tainted transaction"):
         with transaction_boundary(session_factory) as session:
-            session.execute(sa.text("INSERT INTO items VALUES (1, 'uncommitted')"))
+            session.add(_Item(id=1, label="uncommitted"))
+            session.flush()
             mark_session_rollback_only(session, RuntimeError("tainted transaction"))
-            # Nested savepoint rollback must not clear the outer rollback-only taint.
             try:
                 with session.begin_nested():
-                    raise ValueError("nested failure")
-            except ValueError:
+                    session.add(_Item(id=1, label="duplicate"))
+                    session.flush()
+            except sa.exc.IntegrityError:
                 pass
 
     with engine.connect() as conn:
-        assert conn.execute(sa.text("SELECT * FROM items")).fetchall() == []
+        assert conn.execute(sa.text("SELECT id, label FROM items")).fetchall() == []
 
-    # Explicit outer rollback clears the taint so the same session can commit a new transaction.
+    # 2) Explicit outer rollback clears the taint so the same session can commit a new transaction.
     with session_factory() as session:
         with session.begin():
             session.execute(sa.text("INSERT INTO items VALUES (2, 'rolled-back')"))
@@ -138,6 +150,27 @@ def test_mark_session_rollback_only_blocks_commit_and_clears_after_outer_rollbac
         with session.begin():
             session.execute(sa.text("INSERT INTO items VALUES (3, 'committed')"))
 
+    # 3) Raw Session.commit() raises before COMMIT and stays tainted until rollback/close;
+    #    Session.close() ends the root transaction and clears the taint on session reuse.
+    reusable_session = session_factory()
+    try:
+        reusable_session.execute(sa.text("INSERT INTO items VALUES (4, 'raw-uncommitted')"))
+        mark_session_rollback_only(reusable_session, RuntimeError("raw commit blocked"))
+        with pytest.raises(RuntimeError, match="raw commit blocked"):
+            reusable_session.commit()
+        with pytest.raises(RuntimeError, match="raw commit blocked"):
+            reusable_session.commit()
+        reusable_session.close()
+
+        # Reusing the same Session after close() must commit an unrelated transaction cleanly.
+        with reusable_session.begin():
+            reusable_session.execute(sa.text("INSERT INTO items VALUES (5, 'reused-after-close')"))
+    finally:
+        reusable_session.close()
+
     with engine.connect() as conn:
-        assert conn.execute(sa.text("SELECT * FROM items")).fetchall() == [(3, "committed")]
+        assert conn.execute(sa.text("SELECT id, label FROM items ORDER BY id")).fetchall() == [
+            (3, "committed"),
+            (5, "reused-after-close"),
+        ]
     engine.dispose()

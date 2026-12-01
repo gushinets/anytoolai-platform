@@ -92,19 +92,20 @@ def register_transaction_cleanup_callback(
 
 
 def mark_session_rollback_only(session: Session | None, error: Exception) -> None:
-    """Prevent the session's active transaction from committing cleanly.
+    """Prevent the session's active root transaction from committing cleanly.
 
-    Any attempt to commit the tainted transaction (exiting `transaction_boundary()` /
-    `session.begin()` normally or calling `session.commit()`) raises `error` before
-    COMMIT is sent to the database and forces a rollback. Nested savepoint rollbacks
-    preserve the taint; rolling back the outer transaction clears it automatically.
+    Any attempt to commit the tainted transaction raises `error` before COMMIT is sent
+    to the database: `transaction_boundary()` and `session.begin()` automatically roll
+    back on exit, while callers invoking raw `session.commit()` must roll back or close
+    the session. Nested savepoints and internal SQLAlchemy flush subtransactions preserve
+    the taint; ending the root transaction (rollback or `session.close()`) clears it.
     """
     if not isinstance(session, Session):
         return
     session.info.setdefault(_ROLLBACK_ONLY_ERROR_KEY, error)
     if not session.info.get(_ROLLBACK_ONLY_LISTENERS_KEY):
         sa_event.listen(session, "before_commit", _enforce_session_rollback_only)
-        sa_event.listen(session, "after_soft_rollback", _clear_session_rollback_only)
+        sa_event.listen(session, "after_transaction_end", _clear_session_rollback_only)
         session.info[_ROLLBACK_ONLY_LISTENERS_KEY] = True
 
 
@@ -114,8 +115,8 @@ def _enforce_session_rollback_only(session: Session) -> None:
         raise error
 
 
-def _clear_session_rollback_only(session: Session, previous_transaction: Any) -> None:
-    if not getattr(previous_transaction, "nested", False):
+def _clear_session_rollback_only(session: Session, transaction: Any) -> None:
+    if getattr(transaction, "parent", None) is None:
         session.info.pop(_ROLLBACK_ONLY_ERROR_KEY, None)
 
 
