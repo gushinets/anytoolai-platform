@@ -229,10 +229,12 @@ of work, `ProviderGateway` still preserves each already-executed physical attemp
 final `platform.provider_calls` row snapshot in the shared row-recovery phase (`provider_rows`),
 followed by event backfill (`provider_events`).
 
-Bookkeeping persistence faults in caller-transactional mode follow a single fail-closed contract
-across start, success, failure, and cancellation paths (without retrying the provider or invoking
-policy fallback solely for a local row or event write error, while keeping genuine upstream errors
-eligible for configured transport retries and fallback):
+In caller-transactional mode, start-row creation, terminal-row update, and terminal-event emission
+faults follow a single fail-closed contract across start, success, failure, and cancellation paths
+(without retrying the provider or invoking policy fallback solely for those row or terminal-event
+write errors, while keeping genuine upstream errors eligible for configured transport retries and
+fallback; a recoverable pre-insert `provider.request_started` emission failure before the row is
+inserted or any adapter is dispatched can still follow the existing fallback policy):
 
 - **Start-row persistence failure (`repository.create()`):** wraps the fault in
   `ProviderCallLedgerError` (`provider_ledger_start_failed`), records it on the caller session,

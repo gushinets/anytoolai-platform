@@ -549,6 +549,10 @@ class ProviderGateway:
         response: ProviderResponse | None = None,
         error: ProviderGatewayExecutionError | None = None,
     ) -> None:
+        if (response is None) == (error is None):
+            raise ValueError(
+                "_emit_terminal_provider_event requires exactly one of response or error"
+            )
         try:
             if response is not None:
                 emit_provider_succeeded(
@@ -557,8 +561,7 @@ class ProviderGateway:
                     provider_call=provider_call,
                     response=response,
                 )
-            else:
-                assert error is not None
+            elif error is not None:
                 emit_provider_failed(
                     self._event_emitter,
                     context,
