@@ -21,6 +21,8 @@ export {
   isHandoffSourceInvalid,
   isHandoffTargetSchemaInvalid,
   isIdempotencyKeyConflict,
+  isPaidAccessDenied,
+  isPaidAccessUnavailable,
   isQuotaExhausted,
   isQuotaCapacityReserved,
   isResultNotFound,

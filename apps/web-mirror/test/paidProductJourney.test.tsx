@@ -6,6 +6,7 @@ import { ProductRunPage } from "../src/products/runtime/ProductRunPage";
 import { MultiModeProduct } from "../src/products/shared/MultiModeProduct";
 import { createPlatformApiClient, getPlatformApiClient } from "../src/lib/apiClient";
 import { getPaidPersistence, getPortalIdentity, installPortalSession, requirePortalAuthorization, synchronizePortalIdentity, tabStorage } from "../src/lib/portalSession";
+import { LOCALE_STORAGE_KEY } from "../src/i18n/localeStorage";
 import { beginPortalAuthorization, completePortalAuthorization, readPortalContinuation } from "../src/lib/portalAuthorization";
 import { PortalIdentityBoundary } from "../src/components/PortalIdentityBoundary";
 import { PortalSessionFlow } from "../src/components/PortalSessionFlow";
@@ -39,12 +40,12 @@ function parseBody(body: BodyInit | null | undefined): unknown {
 }
 const starts: RequestInit[] = [];
 const events: unknown[] = [];
-function routeFetch(scenarioId = ids.scenarioId) {
+function routeFetch(scenarioId = ids.scenarioId, respondToStart: () => Response = startResponse) {
   const product = { productId: scenarioId.split(".")[0], scenarioId };
   fetcher.mockImplementation(async (url, init) => {
     const path = new URL(typeof url === "string" ? url : url instanceof URL ? url.href : url.url).pathname;
     if (path.endsWith("runtime-config")) return runtimeConfigResponse(product);
-    if (path.endsWith("/start")) { starts.push(init!); return startResponse(); }
+    if (path.endsWith("/start")) { starts.push(init!); return respondToStart(); }
     if (path.startsWith("/v1/scenario-sessions/")) return sessionResponse({ scenario_id: scenarioId });
     if (path.startsWith("/v1/results/")) return resultResponse(product);
     if (path === "/v1/client-events") {
@@ -90,6 +91,130 @@ it.each(scenarios)("reload restores %s with no guest or new key", async (scenari
   expect(readPaidStartRecovery(persistence, productId)).toMatchObject({ kind: "accepted", scenarioSessionId: "session_1" });
   const paths = fetcher.mock.calls.map(([url]) => new URL(typeof url === "string" ? url : url instanceof URL ? url.href : url.url).pathname);
   expect(paths.some((path) => path.includes("identity/guest") || path.endsWith("/quota"))).toBe(false);
+});
+
+async function submitPaidStart(scenarioId = ids.scenarioId) {
+  const client = createPlatformApiClient();
+  const productId = scenarioId.split(".")[0];
+  render(<ProductRunPage client={client} definition={{ ...testProductDefinition, productId, scenarioId }} />);
+  fireEvent.change(await screen.findByLabelText("Text"), { target: { value: "Original input" } });
+  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  return client;
+}
+
+it.each([
+  {
+    scenarioId: "proposal_ai.generate_v1",
+    kernelLocale: "en",
+    portalLocale: "fr",
+    message: "Paid access is not available for this run.",
+    action: "Open product in Portal",
+    section: "Mes produits",
+    hint: "If you have already paid, check your access under Mes produits in your Portal account.",
+    retry: "Try again",
+  },
+  {
+    scenarioId: "brief_decoder.decode_v1",
+    kernelLocale: "en",
+    portalLocale: "ru",
+    message: "Paid access is not available for this run.",
+    action: "Open product in Portal",
+    section: "Мои продукты",
+    hint: "If you have already paid, check your access under Мои продукты in your Portal account.",
+    retry: "Try again",
+  },
+  {
+    scenarioId: "brief_decoder.decode_v1",
+    kernelLocale: "pt",
+    portalLocale: "pt",
+    message: "O acesso pago não está disponível para esta execução.",
+    action: "Abrir o produto no Portal",
+    section: "Meus produtos",
+    hint: "Se já pagou, verifique o acesso na secção «Meus produtos» da sua conta do Portal.",
+    retry: "Tentar novamente",
+  },
+])("explains a definite paid denial for $scenarioId ($kernelLocale → $portalLocale)", async ({
+  scenarioId, kernelLocale, portalLocale, message, action, section, hint, retry,
+}) => {
+  const productId = scenarioId.split(".")[0];
+  window.localStorage.setItem(LOCALE_STORAGE_KEY, kernelLocale);
+  vi.stubEnv("NEXT_PUBLIC_PORTAL_AUTHORIZE_URL", `https://portal.invalid:8443/${portalLocale}/backend/authorize`);
+  routeFetch(scenarioId, () => errorResponse(403, "paid_access_denied"));
+  const client = await submitPaidStart(scenarioId);
+
+  await screen.findByText(message);
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Test result" }));
+  expect(screen.getByRole("link", { name: action }).getAttribute("href"))
+    .toBe(`https://portal.invalid:8443/${portalLocale}/products/${productId}?from=paid-start-denied`);
+  const sectionLabel = screen.getByText(section, { selector: "[lang]" });
+  expect(sectionLabel.getAttribute("lang")).toBe(portalLocale);
+  expect(sectionLabel.parentElement?.textContent).toBe(hint);
+  expect(sectionLabel.parentElement?.closest("[lang]")?.getAttribute("lang")).toBe(kernelLocale);
+  expect(screen.queryByRole("button", { name: retry })).toBeNull();
+  expect((screen.getByLabelText("Text") as HTMLTextAreaElement).value).toBe("Original input");
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Run" }).disabled).toBe(false);
+  expect(readPaidStartRecovery(getPaidPersistence(client)!, productId)).toBeNull();
+  expect(starts).toHaveLength(1);
+});
+
+it.each([
+  undefined,
+  "not a URL",
+  "https://portal.invalid/ru/backend/authorize?unexpected=1",
+  "https://portal.invalid/xx/backend/authorize",
+])(
+  "explains a paid denial with a generic account hint when the Portal URL is invalid or missing (%s)",
+  async (authorizeUrl) => {
+    vi.stubEnv("NEXT_PUBLIC_PORTAL_AUTHORIZE_URL", authorizeUrl);
+    routeFetch(ids.scenarioId, () => errorResponse(403, "paid_access_denied"));
+    await submitPaidStart();
+    await screen.findByText("Paid access is not available for this run.");
+    expect(screen.queryByRole("link", { name: "Open product in Portal" })).toBeNull();
+    expect(screen.getByText("If you have already paid, check your access in your Portal account.")).toBeTruthy();
+  },
+);
+
+it("explains temporary paid-access unavailability and retries the same prepared start", async () => {
+  routeFetch(ids.scenarioId, () => errorResponse(503, "paid_access_unavailable"));
+  const client = await submitPaidStart();
+
+  await screen.findByText("We couldn't check paid access right now. Please try again.");
+  expect(starts).toHaveLength(2);
+  expect(screen.queryByRole("link", { name: "Open product in Portal" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByText("We couldn't check paid access right now. Please try again.");
+
+  expect(starts).toHaveLength(4);
+  const key = new Headers(starts[0].headers).get("Idempotency-Key");
+  expect(key).toBeTruthy();
+  for (const start of starts) {
+    expect(new Headers(start.headers).get("Idempotency-Key")).toBe(key);
+    expect(parseBody(start.body)).toEqual(parseBody(starts[0].body));
+  }
+  expect(readPaidStartRecovery(getPaidPersistence(client)!, ids.productId))
+    .toMatchObject({ kind: "pending", idempotencyKey: key });
+});
+
+it("keeps recovering an uncertain paid start when its retry gets a paid denial", async () => {
+  let loseReply = true;
+  routeFetch(ids.scenarioId, () => {
+    if (loseReply) {
+      loseReply = false;
+      throw new TypeError("lost start response");
+    }
+    return errorResponse(403, "paid_access_denied");
+  });
+  const client = await submitPaidStart();
+
+  await screen.findByText("Could not start Test Product. Please try again.");
+  expect(screen.queryByRole("link", { name: "Open product in Portal" })).toBeNull();
+  expect(starts).toHaveLength(2);
+  const key = new Headers(starts[0].headers).get("Idempotency-Key");
+  expect(key).toBeTruthy();
+  expect(new Headers(starts[1].headers).get("Idempotency-Key")).toBe(key);
+  expect(parseBody(starts[1].body)).toEqual(parseBody(starts[0].body));
+  expect(readPaidStartRecovery(getPaidPersistence(client)!, ids.productId))
+    .toMatchObject({ kind: "pending", idempotencyKey: key });
 });
 
 it("restores the selected mode and accepted result without a start", async () => {

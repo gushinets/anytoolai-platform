@@ -353,6 +353,10 @@ describes the independent reverse connection.
   local acceptance and the PR correction scenarios passed; broader and remote/live
   acceptance remain ANY-767 work. Kernel product handoff is not Portal login handoff;
   shared product IDs do not imply shared origins/routes or sessions.
+- **Paid-start refusal (ANY-934):** the Kernel web host sends the selected
+  product and the `from=paid-start-denied` marker. Portal owns the destination
+  and purchase availability UI described in the
+  [Portal routes](https://github.com/gushinets/payments-portal/blob/main/docs/product/ru-mvp.md#current-routes).
 - **Commercial meaning:** deployed product configuration, guest quota and the
   fixture's `proposal_ai.test_generations` do not approve paid metrics/quantity.
   Live source reads gate new publication/purchase; subscription trust and

@@ -10,7 +10,7 @@ overrides:
   picomatch: "npm:@ryotsu/picomatch@4.0.7-a"
   # next 15.x pins postcss to 8.4.31 exactly (GHSA-6g55/GHSA-r28c/GHSA-fxqj); drop with Next 16.
   "next>postcss": "^8.5.23"
-  # CVE-2026-137199 (cross-spawn < 7.1.0); eslint@10.15.0 allows ^7.0.6.
-  "cross-spawn@^7.0.0": "^7.1.0"
+  # CVE-2026-137199 in the ESLint development dependency chain.
+  "eslint>cross-spawn": "7.1.0"
   # CVE-2026-140009 (ws < 8.23.0); jsdom@25.0.1 allows ^8.18.0.
   "ws@^8.0.0": "^8.23.0"
