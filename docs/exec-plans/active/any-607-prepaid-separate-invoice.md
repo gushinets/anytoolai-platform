@@ -14,9 +14,11 @@
 
 Keep the explicitly stated future delivery of payment details in the client-facing
 prepayment message, without inventing an invoice, channel or payment instruction.
-Only change the registered product prompt and its Python contract test if the
-current live outputs fail. No changes to generic atoms, runtime, DSL, UI or models
-are planned.
+ANY-607 verifies the existing product prompt, strengthens the Python contract
+test against regression of the payment-details grounding rule, and records the
+acceptance handoff. Production behavior remains unchanged. A production prompt
+change is conditional on a confirmed live failure in ANY-608. No changes to
+generic atoms, runtime, DSL, UI or models are planned.
 
 ## Relevant docs
 
@@ -30,6 +32,7 @@ are planned.
 - [x] Confirm the current one-step A06 mapping and run local product/config checks.
 - [x] Freeze positive and control inputs for RU, EN and ES.
 - [x] Obtain the owner’s disclosure-policy confirmation.
+- [x] Strengthen the payment-details regression contract and verify it detects instruction removal.
 - [x] Complete documentation validation.
 - [x] Hand off the frozen matrix and deployment-verification requirements to ANY-608.
 
@@ -139,9 +142,10 @@ an evidence gap, not a semantic pass. Use the existing
 
 **Local verification complete; live acceptance delegated to ANY-608 (0/24
 current attempts executed).** The current prompt already implements the
-confirmed grounding policy. No production prompt, Python runtime, tests, model
-configuration or other product behavior changed. This is an evidence-only
-change, not a claim of current live acceptance.
+confirmed grounding policy. ANY-607 changes documentation and Python
+contract-test coverage only, including the non-invention regression assertion.
+No production prompt, Python runtime, workflow, model configuration or other
+product behavior changed. This is not a claim of current live acceptance.
 
 ## Review P2 — non-invention regression contract
 
@@ -160,3 +164,11 @@ production prompt SHA-256 is unchanged:
 No live submissions were made.
 Ruff reports the same nine pre-existing E501 findings in the test module
 before and after this change; no new lint finding was introduced.
+
+## PR review 1 — scope and status reconciliation
+
+Corrected the scope and acceptance summary to describe the documentation and
+contract-test changes accurately. Rechecked all 78 product tests, four
+in-memory instruction-removal mutations, configuration, architecture, and
+documentation/generated-documentation checks. All passed; the production
+prompt hash is unchanged. No current live acceptance is claimed.
