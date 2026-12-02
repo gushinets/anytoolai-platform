@@ -1,0 +1,26 @@
+{
+  "response_json": {
+    "rewrites": [
+      {
+        "text": "You ignored my message. Please confirm what the next step should be.",
+        "explanation": "Clarifies the request without inventing facts.",
+        "change_made": "Clarified the intended next step."
+      },
+      {
+        "text": "You ignored my message. Could you confirm what we should do next?",
+        "explanation": "Clarifies the request without inventing facts.",
+        "change_made": "Clarified the intended next step."
+      },
+      {
+        "text": "You ignored my message. Please let me know which next step you can confirm.",
+        "explanation": "Clarifies the request without inventing facts.",
+        "change_made": "Clarified the intended next step."
+      }
+    ],
+    "best_pick": 1
+  },
+  "input_tokens": 150,
+  "output_tokens": 100,
+  "latency_ms": 10,
+  "estimated_cost": 0.0
+}

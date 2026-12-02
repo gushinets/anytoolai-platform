@@ -1,0 +1,22 @@
+{
+  "response_json": {
+    "issues": [
+      {
+        "category": "tone",
+        "description": "The opening sounds accusatory.",
+        "severity": "medium",
+        "evidence": "You ignored my message."
+      },
+      {
+        "category": "actionability",
+        "description": "Specify what the recipient should confirm.",
+        "severity": "high",
+        "evidence": "Please confirm."
+      }
+    ]
+  },
+  "input_tokens": 150,
+  "output_tokens": 100,
+  "latency_ms": 10,
+  "estimated_cost": 0.0
+}

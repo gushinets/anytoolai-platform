@@ -93,7 +93,7 @@ def test_guest_policies_and_unbound_products_remain_unchanged(registry: ConfigRe
     assert registry.products["client_update_writer"].quota_policy_ref is None
     for product_id in ("proposal_ai", "brief_decoder", "acceptance_builder"):
         assert registry.products[product_id].quota_policy_ref == f"{product_id}.guest_quota_v1"
-    for product_id in ("kernel_demo", "task_finder"):
+    for product_id in ("kernel_demo", "task_finder", "send_ready"):
         product = registry.products[product_id]
         assert product.usage_metrics == ()
         assert all(registry.scenarios[key].paid_metric_key is None for key in product.scenarios)

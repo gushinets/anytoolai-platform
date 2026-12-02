@@ -1,0 +1,16 @@
+{
+  "response_json": {
+    "issues": [
+      {
+        "category": "actionability",
+        "description": "Clarify what help is needed.",
+        "severity": "medium",
+        "evidence": "Can you help?"
+      }
+    ]
+  },
+  "input_tokens": 150,
+  "output_tokens": 100,
+  "latency_ms": 10,
+  "estimated_cost": 0.0
+}

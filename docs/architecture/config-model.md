@@ -95,7 +95,7 @@ are unique across the complete composed registry, even when disabled. Invalid de
 prevent registry construction with structured file/field diagnostics. Core/SDK mirror these
 typed declarations; the Core registry freezes the metric list and nested definitions.
 
-The ordinary six-product configuration keeps commercial admission disabled for every product.
+The ordinary seven-product configuration keeps commercial admission disabled for every product.
 ProposalAI (`proposal_ai.test_generations`, unit `generation`) and Brief Decoder
 (`brief_decoder.test_analyses`, unit `analysis`) retain their disabled TEST-ONLY metrics.
 ANY-766 also declares four disabled production metrics: `proposal_ai.generations`

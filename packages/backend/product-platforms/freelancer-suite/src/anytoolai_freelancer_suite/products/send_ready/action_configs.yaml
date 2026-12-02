@@ -1,0 +1,15 @@
+action_configs:
+  - action_config_id: send_ready.detect_v1
+    action_type: text.detect_issues_by_taxonomy
+    prompt_ref: send_ready.detect.v1
+    provider_policy_ref: default_fake_provider_v1
+
+  - action_config_id: send_ready.score_v1
+    action_type: text.score_multidimensional_axes
+    prompt_ref: send_ready.score.v1
+    provider_policy_ref: default_fake_provider_v1
+
+  - action_config_id: send_ready.rewrite_v1
+    action_type: text.generate_gap_rewrites
+    prompt_ref: send_ready.rewrite.v1
+    provider_policy_ref: default_fake_provider_v1
