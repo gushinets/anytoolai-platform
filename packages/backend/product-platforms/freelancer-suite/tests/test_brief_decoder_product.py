@@ -22,6 +22,7 @@ import jsonschema
 import pytest
 import yaml
 from anytoolai_freelancer_suite.bundle import FreelancerSuiteBundle
+from anytoolai_platform_sdk.contracts import HandoffDefinition
 
 from tests.support.brief_language import (
     BRIEF_DETAIL_FIELDS,
@@ -605,7 +606,7 @@ def test_summary_prompt_names_gaps_in_words_not_field_keys() -> None:
         assert f'`{key}` as "{readable}"' in prompt, key
     assert "internal field keys" in prompt
     assert "language the document is written in" in prompt
-    assert "section titles and section content" in prompt
+    assert "section titles, section content and `summary`" in prompt
     assert "Preserve literal identifiers and code formatting" in prompt
     assert "even when an identifier matches an internal field key" in prompt
     assert "no snake_case identifiers" not in prompt
@@ -638,11 +639,17 @@ def test_summary_prompt_copies_lists_verbatim() -> None:
     assert "The questions and their rationales must also use that language" not in prompt
 
 
-def test_summary_prompt_supplies_the_language_for_the_product_verdict() -> None:
+def test_standalone_summary_prompt_requires_a_localized_readiness_verdict() -> None:
     prompt = (PRODUCT_DIR / "prompts" / "generate_summary.v1.md").read_text(encoding="utf-8")
     instructions = " ".join(prompt.split())
-    assert "Return only the selected analysis language tag in `summary`" in instructions
-    assert "product writes the readiness sentence and the question list" in instructions
+    assert "Write the readiness verdict" in instructions
+    assert "stating whether the brief is ready to start work now" in instructions
+    assert (
+        "The brief is ready only when `data.issues`, "
+        "`data.brief.missing_fields`, and `data.questions` are all empty."
+    ) in instructions
+    assert "Then explain the verdict in your own words" in instructions
+    assert "Return only the selected analysis language tag in `summary`" not in instructions
 
 
 # Words a section may use that carry no project fact. Deliberately per-section: `overview` is
@@ -2232,6 +2239,7 @@ def test_handoff_route_is_allowlisted_declarative_and_leak_free() -> None:
     target = _test_support.load_yaml(acceptance_dir, "scenarios.yaml")["scenarios"]
     frontends = _test_support.load_yaml(acceptance_dir, "frontends.yaml")["frontends"]
 
+    assert HandoffDefinition.model_validate(route).preview_readiness is True
     assert route["source_scenario_id"] == WORKFLOW_ID
     assert route["target_scenario_id"] in {s["scenario_id"] for s in target}
     assert route["target_frontend_id"] in {f["frontend_id"] for f in frontends if f["enabled"]}

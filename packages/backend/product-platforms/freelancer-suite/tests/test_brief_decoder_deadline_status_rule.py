@@ -68,7 +68,7 @@ def test_summary_prompt_keeps_term_status_in_key_details() -> None:
     ) in text
     assert "Do not drop or upgrade a stated status of a term" in text
     assert (
-        "deadline or budget stays one in every section, "
+        "deadline or budget stays one in every section and in `summary`, "
         "and an agreed one stays agreed."
     ) in text
 

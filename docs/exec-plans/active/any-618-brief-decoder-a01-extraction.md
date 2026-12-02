@@ -8,8 +8,8 @@
 - Created: 2026-12-01
 - Last updated: 2026-12-02
 - Review date: 2026-12-01
-- Next action: review the handoff public contract and schedule v3 live acceptance when authorized.
-- Blocker: v3 live acceptance is pending. This pass was limited to offline checks.
+- Next action: review the round-six fixes and completed v3 live acceptance; verify required CI checks.
+- Blocker: required CI checks on the final revision remain unverified. The scoped v3 live matrix passed.
 
 ## Goal
 
@@ -19,6 +19,15 @@ missing in B03-3 despite an explicit prohibition against inventing revenue or ma
 The stored A01 outputs showed both omissions before rendering or handoff.
 
 ## Implementation plan
+
+### SDK parity and standalone A10
+
+- Align the SDK handoff opt-in field with the loader and Core contract, including its boolean
+  validation and default. Regress the actual product handoff declaration against the SDK.
+- Restore the standalone A10 prompt from the merge base. Assert the meaningful localized
+  readiness summary in the product prompt and the actual Atom Lab catalog, and retain the
+  existing v3 workflow step sequence.
+- Run the SDK/Core parity suite, product, Atom Lab and available baseline checks offline.
 
 ### Handoff public contract and frontend composition
 
@@ -77,6 +86,54 @@ Brief Decoder's extraction contract. Brief Decoder uses the structured A01 resul
 document, clipboard and consent.
 
 ## Validation
+
+### Workflow v3 live acceptance (2 December 2026)
+
+- Ran exactly nine fresh Russian Chromium browser journeys on the isolated local live profile
+  at 16:51–16:54 UTC: three each for the exact B05, B01 and B03 inputs. The tested source
+  was HEAD `055d0e4f` plus the round-six SDK and standalone A10 fixes. Both runtime profile
+  checks passed, the worker key matched the dedicated live env file, and source hashes matched
+  the running worker for the workflow, all four Brief Decoder prompts and the result projector.
+  Profile fingerprint: `99e07123375eace1dbfb1e9b416cce919c85dba6d9be1e3b15f6693b83fc`.
+- All nine passed the scoped source-fact checks, stored A01/result equality, structured result,
+  exact copied text (including the actual plain-text paste), localized labels, question wording/order
+  and count, and the consent preview. B05 preserved script owner, both deadlines, conditional
+  delivery, late-script renegotiation, audio rights and exclusions. B01 preserved the existing
+  domain, missing Tilda access and both exclusions. B03 preserved all four unresolved details
+  and the no-fabrication constraint.
+
+| Case | Attempts passed | Screen / clipboard question counts by attempt | Consent | OpenAI calls |
+| --- | --- | --- | --- | --- |
+| B05 | 3/3 | 1/1, 1/1, 1/1 | 3/3 | 9 |
+| B01 | 3/3 | 3/3, 3/3, 2/2 | 3/3 | 9 |
+| B03 | 3/3 | 5/5, 5/5, 5/5 | 3/3 | 9 |
+
+- PostgreSQL joined the nine sessions to nine successful jobs, 27 successful actions and 27
+  successful physical OpenAI calls (`gpt-6-luna`), each with a distinct response ID and positive
+  token usage. Every session ran A01/A04/A05, without retries or A10. The ledger totals were
+  48,231 input and 12,383 output tokens; estimated cost USD 0.00993848. All nine handoffs were
+  viewed, none accepted, and no Acceptance Builder generation ran.
+- Two non-blocking content observations: B05-2 omitted a mention of the missing contract number
+  while retaining payment uncertainty; B03-3 used unnecessary hyphens between words in A04
+  issue descriptions. Neither violated the scoped criteria or copy/preview parity.
+  Preserve these as product-quality follow-ups rather than treating the live result as flawless.
+- Per-attempt captures and the isolated database ledger were retained locally, without credentials.
+  This is new v3 evidence, separate from the earlier v2 live and offline replay records.
+
+### SDK parity and standalone A10
+
+- The SDK now accepts the same strict boolean `preview_readiness` opt-in as Core. The default is
+  false. The regressions cover default, explicit booleans, invalid types, round-trip serialization,
+  and validation of the actual Brief Decoder handoff configuration.
+- The standalone A10 prompt is byte-for-byte identical to the merge-base prompt. Atom Lab still
+  offers it with the localized readiness-summary instructions. The registered v3 workflow still
+  contains exactly A01/A04/A05, and its YAML was untouched.
+- Passed 1,448 focused tests, 1,737 product tests, and 28 SDK/Core parity and Atom Lab catalog tests.
+  Config, architecture, documentation and generated-document checks passed.
+- Linux quick-check completed with 4,523 passed, 12 skipped and three local runner failures.
+  Two runner tests passed in a clean source archive without the local production env file.
+  The third requires passwordless sudo, which is unavailable here. Windows CI remains pending.
+- No live requests were made during the round-six offline checks. See the later v3 live acceptance above.
 
 ### Handoff public contract and frontend composition
 
