@@ -1467,8 +1467,12 @@ _SECRET_KEYS = frozenset(
 )
 
 
-def _release_terminal_recovery_reservation(
-    session: Session, record: JobRecord, existing: JobRecord | None,
+def _recover_existing_terminal_job(
+    session: Session,
+    record: JobRecord,
+    existing: JobRecord | None,
+    *,
+    ledger_error: ProviderCallLedgerError | None,
 ) -> bool:
     if (
         record.consumption_mode is JobConsumptionMode.reserved
@@ -1476,6 +1480,12 @@ def _release_terminal_recovery_reservation(
         and existing.status in {JobStatus.succeeded, JobStatus.failed, JobStatus.canceled}
     ):
         release_execution(session, record.id)
+        _reconcile_terminal_recovery_job(
+            session,
+            existing,
+            fallback_completed_at=record.completed_at,
+            ledger_error=ledger_error,
+        )
         return True
     return False
 
@@ -1534,23 +1544,15 @@ def _recover_failed_workflow_row_after_rollback(
 ) -> None:
     with transaction_boundary(recovery_session_factory) as recovery_session:
         repository = JobRepository(recovery_session)
-        action_run_repository = ActionRunRepository(recovery_session)
-        artifact_repository = ArtifactRepository(recovery_session)
-
         existing = repository.get(record.id, for_update=True)
-        if _release_terminal_recovery_reservation(recovery_session, record, existing):
-            if existing is not None:
-                _reconcile_terminal_recovery_job(
-                    recovery_session,
-                    existing,
-                    fallback_completed_at=record.completed_at,
-                    ledger_error=ledger_error,
-                )
+        if _recover_existing_terminal_job(
+            recovery_session, record, existing, ledger_error=ledger_error
+        ):
             return
         recovered_record = _rebuild_failed_workflow_record_for_recovery(
             record,
-            action_run_repository=action_run_repository,
-            artifact_repository=artifact_repository,
+            action_run_repository=ActionRunRepository(recovery_session),
+            artifact_repository=ArtifactRepository(recovery_session),
             failed_step=failed_step,
         )
         if existing is None:
@@ -1605,18 +1607,10 @@ def _recover_canceled_workflow_row_after_rollback(
 ) -> None:
     with transaction_boundary(recovery_session_factory) as recovery_session:
         repository = JobRepository(recovery_session)
-        action_run_repository = ActionRunRepository(recovery_session)
-        artifact_repository = ArtifactRepository(recovery_session)
-
         existing = repository.get(record.id, for_update=True)
-        if _release_terminal_recovery_reservation(recovery_session, record, existing):
-            if existing is not None:
-                _reconcile_terminal_recovery_job(
-                    recovery_session,
-                    existing,
-                    fallback_completed_at=record.completed_at,
-                    ledger_error=ledger_error,
-                )
+        if _recover_existing_terminal_job(
+            recovery_session, record, existing, ledger_error=ledger_error
+        ):
             return
         if existing is None or existing.status not in {JobStatus.running, JobStatus.canceled}:
             return
@@ -1625,8 +1619,8 @@ def _recover_canceled_workflow_row_after_rollback(
             **dict(record.metadata),
             "workflow_state": _sanitize_workflow_state_for_recovery(
                 record.metadata.get("workflow_state"),
-                action_run_repository=action_run_repository,
-                artifact_repository=artifact_repository,
+                action_run_repository=ActionRunRepository(recovery_session),
+                artifact_repository=ArtifactRepository(recovery_session),
                 failed_step=failed_step,
             ),
         }

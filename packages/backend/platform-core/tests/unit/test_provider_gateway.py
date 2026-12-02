@@ -1128,6 +1128,31 @@ class _CountingFakeAdapter:
         return await self._delegate.complete(request)
 
 
+class _FailingPrimaryAdapter:
+    def __init__(self) -> None:
+        self.calls: list[ResolvedProviderRequest] = []
+
+    async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:
+        self.calls.append(request)
+        raise RuntimeError("upstream unavailable")
+
+
+class _PersistentRejectEventLogRepository(EventLogRepository):
+    def __init__(self, session: sa.orm.Session, rejected_event_type: str) -> None:
+        super().__init__(session)
+        self._rejected_event_type = rejected_event_type
+
+    def create(
+        self,
+        record: Any,
+        *,
+        allow_existing_event_id: bool = False,
+    ) -> Any:
+        if record.event_type == self._rejected_event_type:
+            raise RuntimeError(f"persistent {self._rejected_event_type} rejection")
+        return super().create(record, allow_existing_event_id=allow_existing_event_id)
+
+
 class _FaultingDurableLedger(DurableProviderCallLedger):
     def __init__(
         self,
@@ -1280,42 +1305,101 @@ def test_gateway_preserves_four_positional_caller_mode_constructor_arguments(
     ]
 
 
-def test_durable_ledger_start_failure_prevents_dispatch_and_skips_fallback(
+@pytest.mark.parametrize(
+    "error_code", [ProviderLedgerErrorCode.start_failed, ProviderLedgerErrorCode.finish_failed]
+)
+def test_caught_durable_ledger_failure_blocks_retry_and_fallback(
     session_factory: sa.orm.sessionmaker[sa.orm.Session],
+    error_code: ProviderLedgerErrorCode,
 ) -> None:
-    # 1) Caught inside transaction_boundary: commit fails closed and rolls back the
-    #    already-flushed provider.request_started event so zero rows and zero events commit.
     primary = _CountingFakeAdapter()
     fallback = _CountingFakeAdapter()
-    cause = RuntimeError("ledger start commit failed")
-    ledger = _FaultingDurableLedger(session_factory, fail_create=cause)
+    cause = RuntimeError("ledger write failed")
+    fail_start = error_code is ProviderLedgerErrorCode.start_failed
+    ledger = _FaultingDurableLedger(
+        session_factory,
+        fail_create=cause if fail_start else None,
+        fail_finish=None if fail_start else cause,
+    )
     scenario_session, job, action_run = seed_committed_running_runtime_chain(session_factory)
 
-    with pytest.raises(ProviderCallLedgerError) as commit_exc_info:
-        with transaction_boundary(session_factory) as session:
-            gateway = ProviderGateway(
-                {"primary_fake": primary, "fallback_fake": fallback},
-                policy_resolver=_durable_retry_and_fallback_policies(),
-                durable_ledger=ledger,
-                event_emitter=EventEmitter(EventLogRepository(session)),
-            )
-            with pytest.raises(ProviderCallLedgerError) as exc_info:
-                asyncio.run(
-                    gateway.request(
-                        build_request(
-                            scenario_session,
-                            job,
-                            action_run,
-                            provider_policy_ref="durable_primary_v1",
-                        ),
-                        session=session,
-                    )
+    with (
+        pytest.raises(ProviderCallLedgerError) as commit_exc_info,
+        transaction_boundary(session_factory) as session,
+    ):
+        gateway = ProviderGateway(
+            {"primary_fake": primary, "fallback_fake": fallback},
+            policy_resolver=_durable_retry_and_fallback_policies(),
+            durable_ledger=ledger,
+            event_emitter=EventEmitter(EventLogRepository(session)),
+        )
+        with pytest.raises(ProviderCallLedgerError) as exc_info:
+            asyncio.run(
+                gateway.request(
+                    build_request(
+                        scenario_session,
+                        job,
+                        action_run,
+                        provider_policy_ref="durable_primary_v1",
+                    ),
+                    session=session,
                 )
+            )
 
-    assert exc_info.value.code == "provider_ledger_start_failed"
+    assert exc_info.value.code == error_code.value
     assert exc_info.value.provider_call_id
     assert exc_info.value.__cause__ is cause
     assert commit_exc_info.value is exc_info.value
+    assert len(primary.calls) == (0 if fail_start else 1)
+    assert len(fallback.calls) == 0
+    with transaction_boundary(session_factory) as session:
+        rows = list(session.execute(sa.select(provider_calls_table)).mappings())
+        if fail_start:
+            events = list(
+                session.execute(
+                    sa.select(event_log_table).where(event_log_table.c.job_id == job.id)
+                ).mappings()
+            )
+            assert rows == []
+            assert events == []
+        else:
+            assert len(rows) == 1
+            assert rows[0]["id"] == exc_info.value.provider_call_id
+            assert rows[0]["status"] is ProviderCallStatus.running
+            assert rows[0]["physical_call_index"] == 1
+
+
+def test_durable_ledger_start_failure_escaping_transaction_prevents_dispatch(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    primary = _CountingFakeAdapter()
+    fallback = _CountingFakeAdapter()
+    ledger = _FaultingDurableLedger(
+        session_factory, fail_create=RuntimeError("ledger start commit failed")
+    )
+    scenario_session, job, action_run = seed_committed_running_runtime_chain(session_factory)
+    with (
+        pytest.raises(ProviderCallLedgerError) as escaped_exc,
+        transaction_boundary(session_factory) as session,
+    ):
+        gateway = ProviderGateway(
+            {"primary_fake": primary, "fallback_fake": fallback},
+            policy_resolver=_durable_retry_and_fallback_policies(),
+            durable_ledger=ledger,
+            event_emitter=EventEmitter(EventLogRepository(session)),
+        )
+        asyncio.run(
+            gateway.request(
+                build_request(
+                    scenario_session,
+                    job,
+                    action_run,
+                    provider_policy_ref="durable_primary_v1",
+                ),
+                session=session,
+            )
+        )
+    assert escaped_exc.value.code == "provider_ledger_start_failed"
     assert len(primary.calls) == 0
     assert len(fallback.calls) == 0
     with transaction_boundary(session_factory) as session:
@@ -1327,84 +1411,6 @@ def test_durable_ledger_start_failure_prevents_dispatch_and_skips_fallback(
         )
     assert rows == []
     assert events == []
-
-    # 2) Escaping transaction_boundary: rolls back cleanly with zero rows and zero events.
-    primary2 = _CountingFakeAdapter()
-    fallback2 = _CountingFakeAdapter()
-    scenario_session2, job2, action_run2 = seed_committed_running_runtime_chain(session_factory)
-    with pytest.raises(ProviderCallLedgerError) as escaped_exc:
-        with transaction_boundary(session_factory) as session:
-            gateway2 = ProviderGateway(
-                {"primary_fake": primary2, "fallback_fake": fallback2},
-                policy_resolver=_durable_retry_and_fallback_policies(),
-                durable_ledger=ledger,
-                event_emitter=EventEmitter(EventLogRepository(session)),
-            )
-            asyncio.run(
-                gateway2.request(
-                    build_request(
-                        scenario_session2,
-                        job2,
-                        action_run2,
-                        provider_policy_ref="durable_primary_v1",
-                    ),
-                    session=session,
-                )
-            )
-    assert escaped_exc.value.code == "provider_ledger_start_failed"
-    assert len(primary2.calls) == 0
-    assert len(fallback2.calls) == 0
-    with transaction_boundary(session_factory) as session:
-        rows2 = list(session.execute(sa.select(provider_calls_table)).mappings())
-        events2 = list(
-            session.execute(
-                sa.select(event_log_table).where(event_log_table.c.job_id == job2.id)
-            ).mappings()
-        )
-    assert rows2 == []
-    assert events2 == []
-
-
-def test_durable_ledger_finish_failure_stops_without_retry_or_fallback_and_retains_running_row(
-    session_factory: sa.orm.sessionmaker[sa.orm.Session],
-) -> None:
-    primary = _CountingFakeAdapter()
-    fallback = _CountingFakeAdapter()
-    cause = RuntimeError("ledger finish rolled back")
-    ledger = _FaultingDurableLedger(session_factory, fail_finish=cause)
-    scenario_session, job, action_run = seed_committed_running_runtime_chain(session_factory)
-
-    with pytest.raises(ProviderCallLedgerError) as commit_exc_info:
-        with transaction_boundary(session_factory) as session:
-            gateway = ProviderGateway(
-                {"primary_fake": primary, "fallback_fake": fallback},
-                policy_resolver=_durable_retry_and_fallback_policies(),
-                durable_ledger=ledger,
-                event_emitter=EventEmitter(EventLogRepository(session)),
-            )
-            with pytest.raises(ProviderCallLedgerError) as exc_info:
-                asyncio.run(
-                    gateway.request(
-                        build_request(
-                            scenario_session,
-                            job,
-                            action_run,
-                            provider_policy_ref="durable_primary_v1",
-                        ),
-                        session=session,
-                    )
-                )
-
-    assert exc_info.value.code == "provider_ledger_finish_failed"
-    assert exc_info.value.__cause__ is cause
-    assert commit_exc_info.value is exc_info.value
-    assert len(primary.calls) == 1
-    assert len(fallback.calls) == 0
-    with transaction_boundary(session_factory) as session:
-        row = session.execute(sa.select(provider_calls_table)).mappings().one()
-    assert row["id"] == exc_info.value.provider_call_id
-    assert row["status"] is ProviderCallStatus.running
-    assert row["physical_call_index"] == 1
 
 
 def test_durable_ledger_ambiguous_finish_verified_by_fresh_readback_returns_original_response(
@@ -1883,14 +1889,6 @@ def test_durable_terminal_event_failure_bypasses_fallback_preserves_outcome_and_
     # 2) One-shot provider.request_failed failure after durable failed finish with transport retry
     #    and fallback enabled: no extra dispatch solely for event failure, failed outcome preserved,
     #    and both started + failed events replayed.
-    class _FailingPrimaryAdapter:
-        def __init__(self) -> None:
-            self.calls: list[ResolvedProviderRequest] = []
-
-        async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:
-            self.calls.append(request)
-            raise RuntimeError("upstream unavailable")
-
     failing_primary = _FailingPrimaryAdapter()
     fallback2 = _CountingFakeAdapter()
     scenario_session2, job2, action_run2 = seed_committed_running_runtime_chain(session_factory)
@@ -2058,17 +2056,6 @@ def test_caller_transactional_caught_cancellation_repairs_missing_terminal_event
     # 2) Persistent terminal-event rejection inside a still-usable caller transaction:
     #    repair also fails, so the session is marked rollback-only and commit fails closed
     #    instead of committing an incomplete row/event pair.
-    class _PersistentRejectEventLogRepository(EventLogRepository):
-        def create(
-            self,
-            record: Any,
-            *,
-            allow_existing_event_id: bool = False,
-        ) -> Any:
-            if record.event_type == "provider.request_failed":
-                raise RuntimeError("persistent provider.request_failed rejection")
-            return super().create(record, allow_existing_event_id=allow_existing_event_id)
-
     primary2 = _CancelPrimaryAdapter()
     fallback2 = _CountingFakeAdapter()
     job_id_2 = ""
@@ -2080,7 +2067,9 @@ def test_caller_transactional_caught_cancellation_repairs_missing_terminal_event
                 {"primary_fake": primary2, "fallback_fake": fallback2},
                 policy_resolver=_durable_retry_and_fallback_policies(),
                 provider_call_repository=ProviderCallRepository(session),
-                event_emitter=EventEmitter(_PersistentRejectEventLogRepository(session)),
+                event_emitter=EventEmitter(
+                    _PersistentRejectEventLogRepository(session, "provider.request_failed")
+                ),
             )
             with pytest.raises(asyncio.CancelledError):
                 asyncio.run(
@@ -2289,14 +2278,6 @@ def test_caller_transactional_completion_update_fault_blocks_fallback_and_fails_
                 self.failed_once = True
                 raise RuntimeError("one-shot caller-mode row update failure")
             return super().update(record)
-
-    class _FailingPrimaryAdapter:
-        def __init__(self) -> None:
-            self.calls: list[ResolvedProviderRequest] = []
-
-        async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:
-            self.calls.append(request)
-            raise RuntimeError("upstream unavailable")
 
     # 1a) One-shot successful UPDATE rejection with injected caller repository (no `session=`):
     #     no fallback dispatch, caught error fails closed at commit, zero stranded `running` rows.
@@ -2641,29 +2622,6 @@ def test_caller_transactional_completion_update_fault_blocks_fallback_and_fails_
 def test_caller_transactional_caught_non_cancellation_terminal_event_error_repairs_or_fails_closed(
     session_factory: sa.orm.sessionmaker[sa.orm.Session],
 ) -> None:
-    class _FailingPrimaryAdapter:
-        def __init__(self) -> None:
-            self.calls: list[ResolvedProviderRequest] = []
-
-        async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:
-            self.calls.append(request)
-            raise RuntimeError("upstream unavailable")
-
-    class _PersistentRejectEventLogRepository(EventLogRepository):
-        def __init__(self, session: sa.orm.Session, rejected_event_type: str) -> None:
-            super().__init__(session)
-            self._rejected_event_type = rejected_event_type
-
-        def create(
-            self,
-            record: Any,
-            *,
-            allow_existing_event_id: bool = False,
-        ) -> Any:
-            if record.event_type == self._rejected_event_type:
-                raise RuntimeError(f"persistent {self._rejected_event_type} rejection")
-            return super().create(record, allow_existing_event_id=allow_existing_event_id)
-
     # 1) One-shot `provider.request_succeeded` emission fault caught inside transaction_boundary:
     #    no fallback dispatch, missing terminal event is repaired on the caller session, and
     #    normal commit persists the complete succeeded row + started/succeeded event pair.
@@ -3252,29 +3210,6 @@ def test_replayed_provider_events_preserve_gateway_backend_and_model_alias(
 def test_durable_direct_caller_caught_terminal_event_error_repairs_or_fails_closed(
     session_factory: sa.orm.sessionmaker[sa.orm.Session],
 ) -> None:
-    class _FailingPrimaryAdapter:
-        def __init__(self) -> None:
-            self.calls: list[ResolvedProviderRequest] = []
-
-        async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:
-            self.calls.append(request)
-            raise RuntimeError("upstream unavailable")
-
-    class _PersistentRejectEventLogRepository(EventLogRepository):
-        def __init__(self, session: sa.orm.Session, rejected_event_type: str) -> None:
-            super().__init__(session)
-            self._rejected_event_type = rejected_event_type
-
-        def create(
-            self,
-            record: Any,
-            *,
-            allow_existing_event_id: bool = False,
-        ) -> Any:
-            if record.event_type == self._rejected_event_type:
-                raise RuntimeError(f"persistent {self._rejected_event_type} rejection")
-            return super().create(record, allow_existing_event_id=allow_existing_event_id)
-
     ledger = DurableProviderCallLedger(session_factory)
 
     # 1) One-shot `provider.request_succeeded` emission fault caught inside transaction_boundary

@@ -1750,6 +1750,66 @@ def _cancel_blocked_worker_job(runtime, job_id: str) -> int:
     return dispatch_count
 
 
+def _assert_canceled_job(runtime, acceptance) -> dict[str, Any]:
+    factory, _, _ = runtime
+    job_rows = rows(factory, jobs_table)
+    assert len(job_rows) == 1
+    assert job_rows[0]["status"] is JobStatus.canceled
+    assert job_rows[0]["error_code"] is None
+    assert rows(factory, scenario_sessions_table)[0]["status"] is ScenarioSessionStatus.failed
+    assert_meter(runtime, acceptance, ReservationState.released, 0, 0)
+    return job_rows[0]
+
+
+def _assert_failed_finish_call(factory: SessionFactory, implicated_call_id: str) -> dict[str, Any]:
+    provider_calls = rows(factory, provider_calls_table)
+    assert len(provider_calls) == 1
+    call = provider_calls[0]
+    assert call["id"] == implicated_call_id
+    assert call["status"] is ProviderCallStatus.failed
+    assert call["failure_kind"] == "outcome_unknown"
+    assert call["error_code"] == "provider_ledger_finish_failed"
+    assert math.isnan(call["estimated_cost"])
+    assert call["completed_at"] is not None
+
+    provider_events = _provider_events_for_call(factory, call["id"])
+    assert [ev["event_type"] for ev in provider_events] == [
+        "provider.request_started",
+        "provider.request_failed",
+    ]
+    assert provider_events[1]["properties"]["failure_kind"] == "outcome_unknown"
+    assert provider_events[1]["properties"]["error_code"] == "provider_ledger_finish_failed"
+    return call
+
+
+def _assert_canceled_action_history(
+    factory: SessionFactory, job: dict[str, Any], call: dict[str, Any],
+) -> list[dict]:
+    action_runs = rows(factory, action_runs_table)
+    assert len(action_runs) == 1
+    action_run_id = action_runs[0]["id"]
+    assert action_runs[0]["error_code"] == "action_execution_cancelled"
+    assert call["action_run_id"] == action_run_id
+    step_state = job["metadata"]["workflow_state"]["steps"][call["step_id"]]
+    assert step_state["last_action_run_id"] == action_run_id
+
+    all_events = _ordered_events(factory)
+    step_failed_events = [
+        ev for ev in all_events if ev["event_type"] == "workflow.step_failed"
+    ]
+    assert len(step_failed_events) == 1
+    assert step_failed_events[0]["action_run_id"] == action_run_id
+
+    provider_events = _provider_events_for_call(factory, call["id"])
+    assert [ev["event_type"] for ev in provider_events] == [
+        "provider.request_started",
+        "provider.request_failed",
+    ]
+    assert provider_events[1]["properties"]["failure_kind"] == "cancelled"
+    assert provider_events[1]["properties"]["error_code"] == "provider_request_cancelled"
+    return all_events
+
+
 def test_cancellation_with_durable_finish_failure_preserves_ledger_error_code_on_provider_call(
     runtime, monkeypatch
 ):
@@ -1788,12 +1848,7 @@ def test_cancellation_with_durable_finish_failure_preserves_ledger_error_code_on
 
     assert dispatch_count == 1
     assert implicated_call_id is not None
-    job_rows = rows(factory, jobs_table)
-    assert len(job_rows) == 1
-    assert job_rows[0]["status"] is JobStatus.canceled
-    assert job_rows[0]["error_code"] is None
-    assert rows(factory, scenario_sessions_table)[0]["status"] is ScenarioSessionStatus.failed
-    assert_meter(runtime, acceptance, ReservationState.released, 0, 0)
+    _assert_canceled_job(runtime, acceptance)
 
     calls_by_id = {call["id"]: call for call in rows(factory, provider_calls_table)}
     assert set(calls_by_id) == {implicated_call_id, sibling_call_id}
@@ -1866,31 +1921,10 @@ def test_handler_cancellation_fallback_preserves_ledger_error_when_rollback_reco
     assert observed_handler_cancellations[0].code == "provider_ledger_finish_failed"
     assert observed_handler_cancellations[0].provider_call_id == implicated_call_id
 
-    job_rows = rows(factory, jobs_table)
-    assert len(job_rows) == 1
-    assert job_rows[0]["status"] is JobStatus.canceled
-    assert job_rows[0]["error_code"] is None
-    assert rows(factory, scenario_sessions_table)[0]["status"] is ScenarioSessionStatus.failed
-    assert_meter(runtime, acceptance, ReservationState.released, 0, 0)
+    _assert_canceled_job(runtime, acceptance)
 
-    provider_calls = rows(factory, provider_calls_table)
-    assert len(provider_calls) == 1
-    call = provider_calls[0]
-    assert call["id"] == implicated_call_id
-    assert call["status"] is ProviderCallStatus.failed
-    assert call["failure_kind"] == "outcome_unknown"
-    assert call["error_code"] == "provider_ledger_finish_failed"
+    call = _assert_failed_finish_call(factory, implicated_call_id)
     assert call["error_message_safe"] == "Provider attempt outcome could not be durably recorded."
-    assert math.isnan(call["estimated_cost"])
-    assert call["completed_at"] is not None
-
-    provider_events = _provider_events_for_call(factory, call["id"])
-    assert [ev["event_type"] for ev in provider_events] == [
-        "provider.request_started",
-        "provider.request_failed",
-    ]
-    assert provider_events[1]["properties"]["error_code"] == "provider_ledger_finish_failed"
-    assert provider_events[1]["properties"]["failure_kind"] == "outcome_unknown"
 
 
 def _terminate_worker_and_lease_backends(
@@ -2199,13 +2233,8 @@ def test_cancellation_terminated_workflow_conn_before_terminal_event_preserves_c
     assert handler_failures == []
     assert handler_cancellations == [None]
 
-    job_rows = rows(factory, jobs_table)
-    assert len(job_rows) == 1
-    assert job_rows[0]["status"] is JobStatus.canceled
-    assert job_rows[0]["error_code"] is None
-    assert job_rows[0]["completed_at"] is not None
-    assert rows(factory, scenario_sessions_table)[0]["status"] is ScenarioSessionStatus.failed
-    assert_meter(runtime, acceptance, ReservationState.released, 0, 0)
+    job = _assert_canceled_job(runtime, acceptance)
+    assert job["completed_at"] is not None
 
     provider_calls = rows(factory, provider_calls_table)
     assert len(provider_calls) == 1
@@ -2215,28 +2244,7 @@ def test_cancellation_terminated_workflow_conn_before_terminal_event_preserves_c
     assert call["error_code"] == "provider_request_cancelled"
     assert call["completed_at"] is not None
 
-    action_runs = rows(factory, action_runs_table)
-    assert len(action_runs) == 1
-    action_run_id = action_runs[0]["id"]
-    assert action_runs[0]["error_code"] == "action_execution_cancelled"
-    assert call["action_run_id"] == action_run_id
-    step_state = job_rows[0]["metadata"]["workflow_state"]["steps"][call["step_id"]]
-    assert step_state["last_action_run_id"] == action_run_id
-
-    all_events = _ordered_events(factory)
-    step_failed_events = [
-        ev for ev in all_events if ev["event_type"] == "workflow.step_failed"
-    ]
-    assert len(step_failed_events) == 1
-    assert step_failed_events[0]["action_run_id"] == action_run_id
-
-    provider_events = _provider_events_for_call(factory, call["id"])
-    assert [ev["event_type"] for ev in provider_events] == [
-        "provider.request_started",
-        "provider.request_failed",
-    ]
-    assert provider_events[1]["properties"]["failure_kind"] == "cancelled"
-    assert provider_events[1]["properties"]["error_code"] == "provider_request_cancelled"
+    all_events = _assert_canceled_action_history(factory, job, call)
     assert any(ev["event_type"] == "workflow.canceled" for ev in all_events)
     assert not any(ev["event_type"] == "workflow.failed" for ev in all_events)
 
@@ -2267,12 +2275,7 @@ def test_cancellation_aborted_workflow_tx_on_terminal_event_preserves_canceled_j
 
     assert aborted_once is True
     assert dispatch_count == 1
-    job_rows = rows(factory, jobs_table)
-    assert len(job_rows) == 1
-    assert job_rows[0]["status"] is JobStatus.canceled
-    assert job_rows[0]["error_code"] is None
-    assert rows(factory, scenario_sessions_table)[0]["status"] is ScenarioSessionStatus.failed
-    assert_meter(runtime, acceptance, ReservationState.released, 0, 0)
+    job = _assert_canceled_job(runtime, acceptance)
 
     provider_calls = rows(factory, provider_calls_table)
     assert len(provider_calls) == 1
@@ -2281,28 +2284,7 @@ def test_cancellation_aborted_workflow_tx_on_terminal_event_preserves_canceled_j
     assert call["failure_kind"] == "cancelled"
     assert call["error_code"] == "provider_request_cancelled"
 
-    action_runs = rows(factory, action_runs_table)
-    assert len(action_runs) == 1
-    action_run_id = action_runs[0]["id"]
-    assert action_runs[0]["error_code"] == "action_execution_cancelled"
-    assert call["action_run_id"] == action_run_id
-    step_state = job_rows[0]["metadata"]["workflow_state"]["steps"][call["step_id"]]
-    assert step_state["last_action_run_id"] == action_run_id
-
-    all_events = _ordered_events(factory)
-    step_failed_events = [
-        ev for ev in all_events if ev["event_type"] == "workflow.step_failed"
-    ]
-    assert len(step_failed_events) == 1
-    assert step_failed_events[0]["action_run_id"] == action_run_id
-
-    provider_events = _provider_events_for_call(factory, call["id"])
-    assert [ev["event_type"] for ev in provider_events] == [
-        "provider.request_started",
-        "provider.request_failed",
-    ]
-    assert provider_events[1]["properties"]["failure_kind"] == "cancelled"
-    assert provider_events[1]["properties"]["error_code"] == "provider_request_cancelled"
+    _assert_canceled_action_history(factory, job, call)
 
 
 def test_cancellation_durable_finish_failure_and_terminated_workflow_conn_preserves_both(
@@ -2369,30 +2351,9 @@ def test_cancellation_durable_finish_failure_and_terminated_workflow_conn_preser
     assert handler_cancellations[0].code == "provider_ledger_finish_failed"
     assert handler_cancellations[0].provider_call_id == implicated_call_id
 
-    job_rows = rows(factory, jobs_table)
-    assert len(job_rows) == 1
-    assert job_rows[0]["status"] is JobStatus.canceled
-    assert job_rows[0]["error_code"] is None
-    assert rows(factory, scenario_sessions_table)[0]["status"] is ScenarioSessionStatus.failed
-    assert_meter(runtime, acceptance, ReservationState.released, 0, 0)
+    _assert_canceled_job(runtime, acceptance)
 
-    provider_calls = rows(factory, provider_calls_table)
-    assert len(provider_calls) == 1
-    call = provider_calls[0]
-    assert call["id"] == implicated_call_id
-    assert call["status"] is ProviderCallStatus.failed
-    assert call["failure_kind"] == "outcome_unknown"
-    assert call["error_code"] == "provider_ledger_finish_failed"
-    assert math.isnan(call["estimated_cost"])
-    assert call["completed_at"] is not None
-
-    provider_events = _provider_events_for_call(factory, call["id"])
-    assert [ev["event_type"] for ev in provider_events] == [
-        "provider.request_started",
-        "provider.request_failed",
-    ]
-    assert provider_events[1]["properties"]["failure_kind"] == "outcome_unknown"
-    assert provider_events[1]["properties"]["error_code"] == "provider_ledger_finish_failed"
+    _assert_failed_finish_call(factory, implicated_call_id)
 
 
 def test_cancellation_terminated_workflow_conn_preserves_committed_terminal_decision(
