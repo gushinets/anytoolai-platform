@@ -142,3 +142,21 @@ current attempts executed).** The current prompt already implements the
 confirmed grounding policy. No production prompt, Python runtime, tests, model
 configuration or other product behavior changed. This is an evidence-only
 change, not a claim of current live acceptance.
+
+## Review P2 — non-invention regression contract
+
+The local review removed the payment-details non-invention instruction in
+memory; all 78 product tests still passed. The owner requested a regression
+assertion without editing the production prompt. Extend the existing normalized
+payment-arrangement contract test, verify that deleting the instruction in
+memory fails that test, and rerun the unmodified-prompt product module and
+configuration/documentation checks. Live acceptance remains in ANY-608.
+
+Verified: the in-memory removal now fails at the added assertion (1 failed,
+77 deselected). Without the mutation, all 78 product tests pass. Configuration,
+architecture, documentation and generated documentation checks passed. The
+production prompt SHA-256 is unchanged:
+`89a2414f9c1c7a57f9def5666ed21aa223bdf9541bd2411bb8fc5ce02674caf6`.
+No live submissions were made.
+Ruff reports the same nine pre-existing E501 findings in the test module
+before and after this change; no new lint finding was introduced.
