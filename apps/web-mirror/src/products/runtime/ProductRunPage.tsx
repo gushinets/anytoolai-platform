@@ -12,6 +12,8 @@ import {
   isAmbiguousFailure,
   isGuestIdentityNotFound,
   isIdempotencyKeyConflict,
+  isPaidAccessDenied,
+  isPaidAccessUnavailable,
   isQuotaExhausted,
   isQuotaCapacityReserved,
   isResultNotFound,
@@ -30,7 +32,7 @@ import {
 } from "@anytoolai/ce-kit";
 import { ErrorState } from "../../components/ErrorState";
 import { DataProcessingNotice, DATA_NOTICE_ID } from "../../components/DataProcessingNotice";
-import { LanguageSwitcher, useHostT, useProductT } from "../../i18n";
+import { LanguageSwitcher, PORTAL_ACCOUNT_PRODUCTS_TITLES, useHostT, useProductT } from "../../i18n";
 import { getClientStorage } from "./clientStorage";
 import { webBaseUrlFromProductLocation } from "../../lib/hostUrls";
 import { forgetChosenAttachSession, preferSavedOwnRun, type AttachProps } from "./attachSession";
@@ -39,6 +41,7 @@ import { callSafely } from "./callSafely";
 import { ProductSelectionStatus, useProductSelection, type ProductSelection } from "./useProductSelection";
 import { isProductEnabled } from "./enabledProducts";
 import { useLatest } from "./useLatest";
+import { portalPaidDenialDestination } from "../../lib/portalUrls";
 import { getPaidPersistence } from "../../lib/portalSession";
 import type { FieldError } from "./fieldValidation";
 import { ProductQuotaStore, UNKNOWN_QUOTA, type QuotaAdmission } from "./quotaAdmission";
@@ -262,7 +265,7 @@ type BootState =
 
 /** Why a run is retryable. A closed reason -- not finished English prose -- so an error already on
  * screen re-renders in the new language when the UI locale changes (`host.errors.<reason>`). */
-type RetryReason = "startFailed" | "timeout" | "connectionLost" | "tryAgain" | "quotaCapacityReserved" | "storageUnavailable" | "savedOperationPending";
+type RetryReason = "startFailed" | "paidAccessUnavailable" | "timeout" | "connectionLost" | "tryAgain" | "quotaCapacityReserved" | "storageUnavailable" | "savedOperationPending";
 
 type Phase<R> =
   | { kind: "idle" }
@@ -270,6 +273,7 @@ type Phase<R> =
   | { kind: "running"; scenarioSessionId: string }
   | { kind: "result"; scenarioSessionId: string; checkpointId: string | null; result: R }
   | { kind: "quota-exhausted" }
+  | { kind: "paid-access-denied" }
   | { kind: "retryable-error"; reason: RetryReason }
   /**
    * The scenario session itself completed successfully (we have a `resultArtifactId`) but the
@@ -449,6 +453,10 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     previousDisplayedRef.current = displayedResult;
   }, [displayedResult, onAttachEndRef]);
   useEffect(() => {
+    if (phase.kind === "paid-access-denied" || (phase.kind === "retryable-error" && phase.reason === "paidAccessUnavailable")) {
+      resultHeadingRef.current?.focus();
+      return;
+    }
     if (phase.kind !== "result" || lastFocusedResultRef.current === phase.scenarioSessionId) {
       return;
     }
@@ -807,7 +815,8 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       // key, enter a paywall, or replace its guest identity while that outcome is unresolved.
       // A key/hash conflict proves this immutable request cannot own the accepted execution.
       if (uncertainStartsRef.current.has(prepared) && !isIdempotencyKeyConflict(result.error)) {
-        setPhase({ kind: "retryable-error", reason: "startFailed" });
+        const reason = paid && isPaidAccessUnavailable(result.error) ? "paidAccessUnavailable" : "startFailed";
+        setPhase({ kind: "retryable-error", reason });
         return;
       }
       if (quotaRejected) {
@@ -848,8 +857,10 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
         // No earlier send is unresolved, or the key belongs to a different request. Editing
         // and a fresh key are safe, including after a sequence of definite capacity rejections.
         setPendingStart(null);
-        setPhase({ kind: "retryable-error", reason: "startFailed" });
         forgetPaidRecovery();
+        setPhase(paid && isPaidAccessDenied(result.error)
+          ? { kind: "paid-access-denied" }
+          : { kind: "retryable-error", reason: "startFailed" });
         return;
       }
       // Ambiguous, not necessarily a clean rejection: a network failure/timeout/5xx on the start
@@ -1533,6 +1544,22 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       break;
     case "quota-exhausted":
       break;
+    case "paid-access-denied": {
+      const destination = portalPaidDenialDestination(productId);
+      const accountHint = destination
+        ? th.rich("errors.paidAccessAccountHint", {
+          section: PORTAL_ACCOUNT_PRODUCTS_TITLES[destination.locale],
+          portalSection: (chunks) => <span lang={destination.locale}>{chunks}</span>,
+        })
+        : th("errors.paidAccessAccountHintGeneric");
+      error = (
+        <ErrorState message={th("errors.paidAccessDenied")} embedded>
+          {destination ? <a href={destination.href} referrerPolicy="no-referrer">{th("errors.openPortalProduct")}</a> : null}
+          <p>{accountHint}</p>
+        </ErrorState>
+      );
+      break;
+    }
     case "retryable-error":
       error = <ErrorState message={th(`errors.${phase.reason}`, { product: title })} onRetry={identityUnavailable && !attachActiveRef.current ? undefined : handleRetry} embedded />;
       break;

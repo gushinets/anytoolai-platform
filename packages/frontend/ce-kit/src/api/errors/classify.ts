@@ -13,6 +13,8 @@ export const BACKEND_ERROR_CODE = {
   scenarioNextActionNotAllowed: "scenario_next_action_not_allowed",
   quotaExhausted: "quota_exhausted",
   quotaCapacityReserved: "quota_capacity_reserved",
+  paidAccessDenied: "paid_access_denied",
+  paidAccessUnavailable: "paid_access_unavailable",
   resultArtifactNotFound: "result_artifact_not_found",
   resultArtifactUnavailable: "result_artifact_unavailable",
   handoffNotFound: "handoff_not_found",
@@ -26,6 +28,9 @@ export const BACKEND_ERROR_CODE = {
   handoffAcceptanceFailed: "handoff_acceptance_failed",
   guestIdentityNotFound: "guest_identity_not_found",
 } as const;
+
+const HTTP_FORBIDDEN = 403;
+const HTTP_SERVICE_UNAVAILABLE = 503;
 
 function _isBackendErrorWithCode(
   error: PlatformApiError,
@@ -74,6 +79,14 @@ export function isQuotaExhausted(error: PlatformApiError): boolean {
 /** Capacity held by in-flight executions: retry the same logical operation; no paywall. */
 export function isQuotaCapacityReserved(error: PlatformApiError): boolean {
   return _isBackendErrorWithCode(error, BACKEND_ERROR_CODE.quotaCapacityReserved);
+}
+
+export function isPaidAccessDenied(error: PlatformApiError): boolean {
+  return _isBackendErrorWithCodeAndStatus(error, BACKEND_ERROR_CODE.paidAccessDenied, HTTP_FORBIDDEN);
+}
+
+export function isPaidAccessUnavailable(error: PlatformApiError): boolean {
+  return _isBackendErrorWithCodeAndStatus(error, BACKEND_ERROR_CODE.paidAccessUnavailable, HTTP_SERVICE_UNAVAILABLE);
 }
 
 /** True only for the 404 that means the result artifact id is unknown, or out of tenant/region scope. */
