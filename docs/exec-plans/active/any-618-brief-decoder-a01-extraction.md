@@ -94,7 +94,7 @@ document, clipboard and consent.
   was HEAD `055d0e4f` plus the round-six SDK and standalone A10 fixes. Both runtime profile
   checks passed, the worker key matched the dedicated live env file, and source hashes matched
   the running worker for the workflow, all four Brief Decoder prompts and the result projector.
-  Profile fingerprint: `99e07123375eace1dbfb1e9b416cce919c85dba6d9be1e3b15f6693b83fc`.
+  Profile fingerprint: `99e07123375eace1dbfb1e9b416cce919c219c85dba6d9be1e3b15f6693b83fc`.
 - All nine passed the scoped source-fact checks, stored A01/result equality, structured result,
   exact copied text (including the actual plain-text paste), localized labels, question wording/order
   and count, and the consent preview. B05 preserved script owner, both deadlines, conditional
