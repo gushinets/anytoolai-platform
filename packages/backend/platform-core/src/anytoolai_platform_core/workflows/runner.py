@@ -40,14 +40,15 @@ from anytoolai_platform_core.providers.gateway.recovery import (
     UNRECORDED_PROVIDER_OUTCOME_MESSAGE,
     WORKER_LEASE_LOST_PROVIDER_MESSAGE,
     clear_session_cancellation,
-    clear_session_cancelled_action_run,
     clear_session_ledger_error,
     clear_session_provider_event_error,
+    clear_session_step_action_run,
     close_and_replay_job_provider_calls,
     extract_ledger_error,
     extract_provider_event_error,
     extract_session_cancellation,
-    extract_session_cancelled_action_run_id,
+    extract_session_step_action_run_id,
+    is_session_step_action_succeeded,
     record_session_cancellation,
     replay_job_provider_events,
 )
@@ -60,6 +61,7 @@ from anytoolai_platform_core.scenarios.correlation import build_scenario_identit
 from anytoolai_platform_core.storage.db import action_runs_table
 from anytoolai_platform_core.storage.transactions import (
     RollbackRecoveryPhase,
+    is_session_rollback_only,
     mark_session_rollback_only,
     register_rollback_recovery_callback,
     transaction_boundary,
@@ -750,7 +752,7 @@ class SequentialWorkflowRunner:
 
         for attempt_index in range(1, step.retry_count + 2):
             action_context = step_event_context
-            clear_session_cancelled_action_run(self._session)
+            clear_session_step_action_run(self._session)
             try:
                 result = await self._action_runner.run(
                     action_config.action_type,
@@ -760,7 +762,7 @@ class SequentialWorkflowRunner:
                 )
             except asyncio.CancelledError as exc:
                 record_session_cancellation(self._session, exc)
-                job = self._record_cancelled_step(
+                job, _ = self._record_failed_step_attempt(
                     job=job,
                     step=step,
                     action_type=action_config.action_type,
@@ -768,12 +770,13 @@ class SequentialWorkflowRunner:
                     state=state,
                     attempt_index=attempt_index,
                     exc=exc,
+                    is_cancellation=True,
                 )
                 raise
             except Exception as exc:
                 cancelled = extract_session_cancellation(exc, session=self._session)
                 if cancelled is not None:
-                    job = self._record_cancelled_step(
+                    job, _ = self._record_failed_step_attempt(
                         job=job,
                         step=step,
                         action_type=action_config.action_type,
@@ -781,54 +784,21 @@ class SequentialWorkflowRunner:
                         state=state,
                         attempt_index=attempt_index,
                         exc=cancelled,
+                        is_cancellation=True,
                     )
                     raise cancelled from exc
-                ledger_error = extract_ledger_error(exc, session=self._session)
-                event_error = extract_provider_event_error(exc, session=self._session)
-                effective_exc = (
-                    ledger_error
-                    if ledger_error is not None
-                    else event_error
-                    if event_error is not None
-                    else exc
-                )
-                error_code = self._error_code_for_exception(effective_exc)
-                last_action_run_id = self._latest_action_run_id(job.id, step.step_id)
-                state.step_state[step.step_id] = self._build_step_state(
+                job, should_retry = self._record_failed_step_attempt(
+                    job=job,
                     step=step,
                     action_type=action_config.action_type,
-                    status=ActionRunStatus.failed.value,
-                    started_event_emitted=True,
-                    attempt_count=attempt_index,
-                    last_action_run_id=last_action_run_id,
-                    output_artifact_id=None,
-                    skip_reason=None,
-                    error_code=error_code,
+                    step_event_context=step_event_context,
+                    state=state,
+                    attempt_index=attempt_index,
+                    exc=exc,
+                    is_cancellation=False,
                 )
-                job = self._persist_job_state(job, state)
-                if (
-                    attempt_index <= step.retry_count
-                    and ledger_error is None
-                    and event_error is None
-                ):
+                if should_retry:
                     continue
-
-                self._remember_failed_step(
-                    state,
-                    step=step,
-                    action_type=action_config.action_type,
-                    attempt_count=attempt_index,
-                    error_code=error_code,
-                    action_run_id=last_action_run_id,
-                    started_event_emitted=True,
-                )
-                self._emit_step_failed(
-                    step_event_context,
-                    step=step,
-                    attempt_count=attempt_index,
-                    error_code=error_code,
-                    action_run_id=last_action_run_id,
-                )
                 raise
 
             state.step_outputs[step.step_id] = _normalize_output_payload(result.output_payload)
@@ -841,6 +811,7 @@ class SequentialWorkflowRunner:
                     scenario_input=state.scenario_input,
                 )
             except Exception as exc:
+                error_code = self._error_code_for_exception(exc)
                 state.step_state[step.step_id] = self._build_step_state(
                     step=step,
                     action_type=action_config.action_type,
@@ -850,25 +821,28 @@ class SequentialWorkflowRunner:
                     last_action_run_id=result.action_run_id,
                     output_artifact_id=result.output_artifact_id,
                     skip_reason=None,
-                    error_code=self._error_code_for_exception(exc),
+                    error_code=error_code,
                 )
-                job = self._persist_job_state(job, state)
                 self._remember_failed_step(
                     state,
                     step=step,
                     action_type=action_config.action_type,
                     attempt_count=attempt_index,
-                    error_code=self._error_code_for_exception(exc),
+                    error_code=error_code,
                     action_run_id=result.action_run_id,
                     started_event_emitted=True,
                 )
-                self._emit_step_failed(
-                    step_event_context,
-                    step=step,
-                    attempt_count=attempt_index,
-                    error_code=self._error_code_for_exception(exc),
-                    action_run_id=result.action_run_id,
-                )
+                try:
+                    job = self._persist_job_state(job, state)
+                    self._emit_step_failed(
+                        step_event_context,
+                        step=step,
+                        attempt_count=attempt_index,
+                        error_code=error_code,
+                        action_run_id=result.action_run_id,
+                    )
+                except Exception as cleanup_error:
+                    mark_session_rollback_only(self._session, cleanup_error)
                 raise
             state.last_successful_step_id = step.step_id
             state.last_successful_output = state.step_outputs[step.step_id]
@@ -1235,7 +1209,7 @@ class SequentialWorkflowRunner:
             phase=RollbackRecoveryPhase.action_rows,
         )
 
-    def _record_cancelled_step(
+    def _record_failed_step_attempt(
         self,
         *,
         job: JobRecord,
@@ -1244,20 +1218,34 @@ class SequentialWorkflowRunner:
         step_event_context: ExecutionContext,
         state: _WorkflowExecutionState,
         attempt_index: int,
-        exc: asyncio.CancelledError,
-    ) -> JobRecord:
-        error_code = self._error_code_for_exception(exc)
+        exc: BaseException,
+        is_cancellation: bool,
+    ) -> tuple[JobRecord, bool]:
+        ledger_error = None if is_cancellation else extract_ledger_error(exc, session=self._session)
+        event_error = (
+            None if is_cancellation else extract_provider_event_error(exc, session=self._session)
+        )
+        effective_exc: BaseException = (
+            ledger_error
+            if ledger_error is not None
+            else event_error
+            if event_error is not None
+            else exc
+        )
+        error_code = self._error_code_for_exception(effective_exc)
         last_action_run_id: str | None = None
         cleanup_error: Exception | None = None
         try:
             last_action_run_id = self._latest_action_run_id(job.id, step.step_id)
         except Exception as err:
             cleanup_error = err
-            last_action_run_id = extract_session_cancelled_action_run_id(
+        if last_action_run_id is None:
+            last_action_run_id = extract_session_step_action_run_id(
                 self._session,
                 job_id=job.id,
                 step_id=step.step_id,
             )
+
         state.step_state[step.step_id] = self._build_step_state(
             step=step,
             action_type=action_type,
@@ -1269,30 +1257,56 @@ class SequentialWorkflowRunner:
             skip_reason=None,
             error_code=error_code,
         )
-        self._remember_failed_step(
-            state,
-            step=step,
-            action_type=action_type,
-            attempt_count=attempt_index,
-            error_code=error_code,
-            action_run_id=last_action_run_id,
-            started_event_emitted=True,
+        will_retry = (
+            not is_cancellation
+            and attempt_index <= step.retry_count
+            and ledger_error is None
+            and event_error is None
+            and cleanup_error is None
+            and not is_session_rollback_only(self._session)
+            and not is_session_step_action_succeeded(
+                self._session,
+                job_id=job.id,
+                step_id=step.step_id,
+            )
         )
+        if not will_retry:
+            self._remember_failed_step(
+                state,
+                step=step,
+                action_type=action_type,
+                attempt_count=attempt_index,
+                error_code=error_code,
+                action_run_id=last_action_run_id,
+                started_event_emitted=True,
+            )
         if cleanup_error is None:
             try:
                 job = self._persist_job_state(job, state)
-                self._emit_step_failed(
-                    step_event_context,
-                    step=step,
-                    attempt_count=attempt_index,
-                    error_code=error_code,
-                    action_run_id=last_action_run_id,
-                )
+                if not will_retry:
+                    self._emit_step_failed(
+                        step_event_context,
+                        step=step,
+                        attempt_count=attempt_index,
+                        error_code=error_code,
+                        action_run_id=last_action_run_id,
+                    )
             except Exception as err:
                 cleanup_error = err
+                if will_retry:
+                    self._remember_failed_step(
+                        state,
+                        step=step,
+                        action_type=action_type,
+                        attempt_count=attempt_index,
+                        error_code=error_code,
+                        action_run_id=last_action_run_id,
+                        started_event_emitted=True,
+                    )
+                    will_retry = False
         if cleanup_error is not None:
             mark_session_rollback_only(self._session, cleanup_error)
-        return job
+        return job, will_retry
 
     @staticmethod
     def _remember_failed_step(

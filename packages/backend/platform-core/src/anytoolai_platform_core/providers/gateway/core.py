@@ -130,15 +130,22 @@ class ProviderGateway:
             if self._durable_ledger is not None
             else self._resolve_provider_call_repository(session)
         )
-        clear_session_ledger_error(session)
-        clear_session_provider_event_error(session)
-        clear_session_cancellation(session)
+        recovery_session = (
+            session
+            if session is not None
+            else self._session_from_event_emitter()
+            if self._durable_ledger is not None
+            else None
+        )
+        clear_session_ledger_error(recovery_session)
+        clear_session_provider_event_error(recovery_session)
+        clear_session_cancellation(recovery_session)
         call_budget = self._call_budgets.setdefault(request.action_run_id, ProviderCallBudget())
         gateway_state = _GatewayAttemptState(
             repository=repository,
             durable_ledger=self._durable_ledger,
             should_persist=self._should_persist_provider_call(request),
-            recovery_session=session,
+            recovery_session=recovery_session,
             call_budget=call_budget,
         )
         initial_policy = request.policy_override or self._policy_resolver.resolve(
@@ -583,13 +590,13 @@ class ProviderGateway:
             return
         except Exception as emit_exc:
             event_error = ProviderCallEventError(provider_call_id=provider_call.id)
-            if gateway_state.durable_ledger is None and self._event_emitter is not None:
-                # In caller-transactional mode, a caller may catch ProviderCallEventError
-                # or CancelledError inside a still-usable transaction and commit without
-                # triggering rollback recovery. Attempt an idempotent repair on that
-                # session; if repair cannot complete, taint the caller session
-                # rollback-only so commit fails closed instead of persisting an
-                # incomplete row/event pair.
+            if self._event_emitter is not None:
+                # In both caller-transactional and durable modes, a direct caller may
+                # catch ProviderCallEventError or CancelledError inside a still-usable
+                # transaction and commit without triggering rollback recovery. Attempt
+                # an idempotent in-session repair from the terminal row; if repair
+                # cannot complete, taint the caller session rollback-only so commit
+                # fails closed instead of committing an incomplete row/event pair.
                 event_log_repository = self._caller_event_log_repository(gateway_state)
                 repaired = False
                 repair_error: Exception = emit_exc
@@ -783,6 +790,16 @@ class ProviderGateway:
         caller_session = self._caller_transactional_session(gateway_state)
         if caller_session is not None:
             return EventLogRepository(caller_session)
+        return None
+
+    def _session_from_event_emitter(self) -> Session | None:
+        emitter_repository = getattr(self._event_emitter, "_repository", None)
+        for candidate in (
+            getattr(emitter_repository, "_session", None),
+            getattr(emitter_repository, "session", None),
+        ):
+            if isinstance(candidate, Session):
+                return candidate
         return None
 
     def _caller_transactional_session(

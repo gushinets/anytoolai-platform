@@ -29,7 +29,8 @@ from anytoolai_platform_core.storage.transactions import transaction_boundary
 _SESSION_LEDGER_ERROR_KEY = "provider_call_ledger_error"
 _SESSION_PROVIDER_EVENT_ERROR_KEY = "provider_call_event_error"
 _SESSION_CANCELLATION_KEY = "execution_cancelled_error"
-_SESSION_CANCELLED_ACTION_RUN_KEY = "execution_cancelled_action_run"
+_SESSION_STEP_ACTION_RUN_KEY = "execution_step_action_run"
+_STEP_ACTION_RUN_TUPLE_LEN = 4
 WORKER_LEASE_LOST_PROVIDER_MESSAGE = "Worker stopped before the provider outcome was recorded."
 UNRECORDED_PROVIDER_OUTCOME_MESSAGE = "Provider call outcome could not be durably recorded."
 
@@ -75,26 +76,31 @@ def record_session_cancellation(
 def clear_session_cancellation(session: Session | None) -> None:
     if session is not None:
         session.info.pop(_SESSION_CANCELLATION_KEY, None)
-        session.info.pop(_SESSION_CANCELLED_ACTION_RUN_KEY, None)
 
 
-def record_session_cancelled_action_run(
+def record_session_step_action_run(
     session: Session | None,
     *,
     job_id: str,
     step_id: str,
     action_run_id: str,
+    succeeded: bool = False,
 ) -> None:
     if session is not None:
-        session.info[_SESSION_CANCELLED_ACTION_RUN_KEY] = (job_id, step_id, action_run_id)
+        session.info[_SESSION_STEP_ACTION_RUN_KEY] = (
+            job_id,
+            step_id,
+            action_run_id,
+            succeeded,
+        )
 
 
-def clear_session_cancelled_action_run(session: Session | None) -> None:
+def clear_session_step_action_run(session: Session | None) -> None:
     if session is not None:
-        session.info.pop(_SESSION_CANCELLED_ACTION_RUN_KEY, None)
+        session.info.pop(_SESSION_STEP_ACTION_RUN_KEY, None)
 
 
-def extract_session_cancelled_action_run_id(
+def extract_session_step_action_run_id(
     session: Session | None,
     *,
     job_id: str,
@@ -102,16 +108,34 @@ def extract_session_cancelled_action_run_id(
 ) -> str | None:
     if session is None:
         return None
-    stored = session.info.get(_SESSION_CANCELLED_ACTION_RUN_KEY)
+    stored = session.info.get(_SESSION_STEP_ACTION_RUN_KEY)
     if (
         isinstance(stored, tuple)
-        and len(stored) == 3
+        and len(stored) == _STEP_ACTION_RUN_TUPLE_LEN
         and stored[0] == job_id
         and stored[1] == step_id
         and isinstance(stored[2], str)
     ):
         return stored[2]
     return None
+
+
+def is_session_step_action_succeeded(
+    session: Session | None,
+    *,
+    job_id: str,
+    step_id: str,
+) -> bool:
+    if session is None:
+        return False
+    stored = session.info.get(_SESSION_STEP_ACTION_RUN_KEY)
+    return (
+        isinstance(stored, tuple)
+        and len(stored) == _STEP_ACTION_RUN_TUPLE_LEN
+        and stored[0] == job_id
+        and stored[1] == step_id
+        and stored[3] is True
+    )
 
 
 def extract_session_cancellation(

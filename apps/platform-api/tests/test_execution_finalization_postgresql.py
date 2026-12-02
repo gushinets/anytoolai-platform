@@ -25,6 +25,7 @@ import sqlalchemy as sa
 from anytoolai_platform_api.paid_access import optional_portal_user
 from anytoolai_platform_api.portal_session import PortalUserPrincipal
 from anytoolai_platform_api.routers.handoffs import _service as handoff_service
+from anytoolai_platform_core.actions.models import ActionRunStatus
 from anytoolai_platform_core.artifacts.canonical import CanonicalArtifactError
 from anytoolai_platform_core.artifacts.models import ArtifactRecord, ArtifactStatus
 from anytoolai_platform_core.artifacts.repository import ArtifactRepository
@@ -1472,6 +1473,27 @@ def test_durable_finish_failure_with_invalidated_workflow_connection_closes_row_
     ]
     assert provider_events[1]["properties"]["failure_kind"] == "outcome_unknown"
 
+    action_runs = rows(factory, action_runs_table)
+    assert len(action_runs) == 1
+    action_run_id = action_runs[0]["id"]
+    assert action_runs[0]["status"] is ActionRunStatus.failed
+    assert action_runs[0]["error_code"] == "provider_ledger_finish_failed"
+    assert call["action_run_id"] == action_run_id
+
+    job_rows = rows(factory, jobs_table)
+    step_state = job_rows[0]["metadata"]["workflow_state"]["steps"][call["step_id"]]
+    assert step_state["last_action_run_id"] == action_run_id
+
+    all_events = _ordered_events(factory)
+    action_failed_events = [ev for ev in all_events if ev["event_type"] == "action.failed"]
+    assert len(action_failed_events) == 1
+    assert action_failed_events[0]["action_run_id"] == action_run_id
+    assert action_failed_events[0]["properties"]["error_code"] == "provider_ledger_finish_failed"
+    step_failed_events = [ev for ev in all_events if ev["event_type"] == "workflow.step_failed"]
+    assert len(step_failed_events) == 1
+    assert step_failed_events[0]["action_run_id"] == action_run_id
+    assert step_failed_events[0]["properties"]["error_code"] == "provider_ledger_finish_failed"
+
 
 def _cancel_blocked_worker_job(runtime, job_id: str) -> int:
     factory, _, registry = runtime
@@ -2217,4 +2239,209 @@ def test_cancellation_terminated_workflow_conn_preserves_committed_terminal_deci
     assert provider_events[1]["properties"]["error_code"] == "provider_request_cancelled"
 
 
+@pytest.mark.parametrize("fault_mode", ["terminated_backend", "aborted_tx"])
+def test_non_cancellation_terminal_provider_event_db_failure_recovers_action_and_step_correlation(
+    runtime,
+    monkeypatch,
+    fault_mode: Literal["terminated_backend", "aborted_tx"],
+):
+    factory, _, registry = runtime
+    acceptance = accepted(runtime)
+    dispatch_count = 0
+    workflow_pid: int | None = None
+    fault_injected = False
+    delegate = FakeProviderAdapter(FIXTURE_ROOT)
 
+    class _CountingAdapter:
+        async def complete(self, request):
+            nonlocal dispatch_count
+            dispatch_count += 1
+            return await delegate.complete(request)
+
+    if fault_mode == "terminated_backend":
+        original_request = ProviderGateway.request
+        original_finish = DurableProviderCallLedger.finish
+
+        async def _capture_workflow_pid(self, request, *, session=None):
+            nonlocal workflow_pid
+            if session is not None and workflow_pid is None:
+                workflow_pid = session.execute(sa.text("SELECT pg_backend_pid()")).scalar_one()
+            return await original_request(self, request, session=session)
+
+        def _finish_then_terminate_workflow_backend(self, record):
+            nonlocal fault_injected
+            finished = original_finish(self, record)
+            if not fault_injected:
+                fault_injected = True
+                assert workflow_pid is not None
+                with transaction_boundary(factory) as killer:
+                    terminated = killer.execute(
+                        sa.text("SELECT pg_terminate_backend(:pid, 5000)"),
+                        {"pid": workflow_pid},
+                    ).scalar_one()
+                assert terminated is True
+            return finished
+
+        monkeypatch.setattr(ProviderGateway, "request", _capture_workflow_pid)
+        monkeypatch.setattr(
+            DurableProviderCallLedger,
+            "finish",
+            _finish_then_terminate_workflow_backend,
+        )
+    else:
+        original_create = EventLogRepository.create
+
+        def _abort_tx_on_first_provider_succeeded(
+            self, record, *, allow_existing_event_id: bool = False
+        ):
+            nonlocal fault_injected
+            if not fault_injected and record.event_type == "provider.request_succeeded":
+                fault_injected = True
+                self._session.execute(sa.text("SELECT 1 / 0"))
+            return original_create(
+                self,
+                record,
+                allow_existing_event_id=allow_existing_event_id,
+            )
+
+        monkeypatch.setattr(EventLogRepository, "create", _abort_tx_on_first_provider_succeeded)
+
+    worker = build_worker(
+        session_factory=factory,
+        config_registry=registry,
+        provider_adapters={"fake": _CountingAdapter()},
+    )
+    try:
+        result = asyncio.run(worker.process_job(acceptance.job_id))
+    finally:
+        worker.dispose()
+
+    assert fault_injected is True
+    assert dispatch_count == 1
+    assert result is not None
+    assert result.status is JobStatus.failed
+    assert result.error_code == "provider_event_emit_failed"
+    assert rows(factory, scenario_sessions_table)[0]["status"] is ScenarioSessionStatus.failed
+    assert_meter(runtime, acceptance, ReservationState.released, 0, 0)
+
+    provider_calls = rows(factory, provider_calls_table)
+    assert len(provider_calls) == 1
+    call = provider_calls[0]
+    assert call["status"] is ProviderCallStatus.succeeded
+    assert call["total_tokens"] > 0
+    assert call["completed_at"] is not None
+
+    provider_events = _provider_events_for_call(factory, call["id"])
+    assert [ev["event_type"] for ev in provider_events] == [
+        "provider.request_started",
+        "provider.request_succeeded",
+    ]
+
+    action_runs = rows(factory, action_runs_table)
+    assert len(action_runs) == 1
+    action_run_id = action_runs[0]["id"]
+    assert action_runs[0]["status"] is ActionRunStatus.failed
+    assert action_runs[0]["error_code"] == "provider_event_emit_failed"
+    assert call["action_run_id"] == action_run_id
+
+    job_rows = rows(factory, jobs_table)
+    assert len(job_rows) == 1
+    step_state = job_rows[0]["metadata"]["workflow_state"]["steps"][call["step_id"]]
+    assert step_state["last_action_run_id"] == action_run_id
+
+    all_events = _ordered_events(factory)
+    action_failed_events = [ev for ev in all_events if ev["event_type"] == "action.failed"]
+    assert len(action_failed_events) == 1
+    assert action_failed_events[0]["action_run_id"] == action_run_id
+    assert action_failed_events[0]["properties"]["error_code"] == "provider_event_emit_failed"
+    step_failed_events = [ev for ev in all_events if ev["event_type"] == "workflow.step_failed"]
+    assert len(step_failed_events) == 1
+    assert step_failed_events[0]["action_run_id"] == action_run_id
+    assert step_failed_events[0]["properties"]["error_code"] == "provider_event_emit_failed"
+    assert any(ev["event_type"] == "workflow.failed" for ev in all_events)
+    assert not any(ev["event_type"] == "workflow.succeeded" for ev in all_events)
+
+
+def test_action_succeeded_event_db_abort_recovers_succeeded_action_and_correlated_step_failure(
+    runtime,
+    monkeypatch,
+):
+    factory, _, registry = runtime
+    acceptance = accepted(runtime)
+    dispatch_count = 0
+    aborted_once = False
+    delegate = FakeProviderAdapter(FIXTURE_ROOT)
+
+    class _CountingAdapter:
+        async def complete(self, request):
+            nonlocal dispatch_count
+            dispatch_count += 1
+            return await delegate.complete(request)
+
+    original_create = EventLogRepository.create
+
+    def _abort_tx_on_first_action_succeeded(
+        self, record, *, allow_existing_event_id: bool = False
+    ):
+        nonlocal aborted_once
+        if not aborted_once and record.event_type == "action.succeeded":
+            aborted_once = True
+            self._session.execute(sa.text("SELECT 1 / 0"))
+        return original_create(self, record, allow_existing_event_id=allow_existing_event_id)
+
+    monkeypatch.setattr(EventLogRepository, "create", _abort_tx_on_first_action_succeeded)
+
+    worker = build_worker(
+        session_factory=factory,
+        config_registry=registry,
+        provider_adapters={"fake": _CountingAdapter()},
+    )
+    try:
+        result = asyncio.run(worker.process_job(acceptance.job_id))
+    finally:
+        worker.dispose()
+
+    assert aborted_once is True
+    assert dispatch_count == 1
+    assert result is not None
+    assert result.status is JobStatus.failed
+    assert rows(factory, scenario_sessions_table)[0]["status"] is ScenarioSessionStatus.failed
+    assert_meter(runtime, acceptance, ReservationState.released, 0, 0)
+
+    provider_calls = rows(factory, provider_calls_table)
+    assert len(provider_calls) == 1
+    call = provider_calls[0]
+    assert call["status"] is ProviderCallStatus.succeeded
+
+    action_runs = rows(factory, action_runs_table)
+    assert len(action_runs) == 1
+    action_run_id = action_runs[0]["id"]
+    assert action_runs[0]["status"] is ActionRunStatus.succeeded
+    assert action_runs[0]["output_artifact_id"] is not None
+    assert call["action_run_id"] == action_run_id
+
+    artifact_rows = rows(factory, artifacts_table)
+    assert any(row["id"] == action_runs[0]["output_artifact_id"] for row in artifact_rows)
+
+    job_rows = rows(factory, jobs_table)
+    step_state = job_rows[0]["metadata"]["workflow_state"]["steps"][call["step_id"]]
+    assert step_state["last_action_run_id"] == action_run_id
+
+    all_events = _ordered_events(factory)
+    event_types = [ev["event_type"] for ev in all_events]
+    for required_event in (
+        "action.started",
+        "provider.request_started",
+        "provider.request_succeeded",
+        "artifact.created",
+        "action.succeeded",
+        "workflow.step_failed",
+        "workflow.failed",
+    ):
+        assert required_event in event_types
+    action_succeeded_events = [ev for ev in all_events if ev["event_type"] == "action.succeeded"]
+    assert len(action_succeeded_events) == 1
+    assert action_succeeded_events[0]["action_run_id"] == action_run_id
+    step_failed_events = [ev for ev in all_events if ev["event_type"] == "workflow.step_failed"]
+    assert len(step_failed_events) == 1
+    assert step_failed_events[0]["action_run_id"] == action_run_id

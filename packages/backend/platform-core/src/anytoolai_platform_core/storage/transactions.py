@@ -109,6 +109,12 @@ def mark_session_rollback_only(session: Session | None, error: Exception) -> Non
         session.info[_ROLLBACK_ONLY_LISTENERS_KEY] = True
 
 
+def is_session_rollback_only(session: Session | None) -> bool:
+    if not isinstance(session, Session):
+        return False
+    return isinstance(session.info.get(_ROLLBACK_ONLY_ERROR_KEY), Exception)
+
+
 def _enforce_session_rollback_only(session: Session) -> None:
     error = session.info.get(_ROLLBACK_ONLY_ERROR_KEY)
     if isinstance(error, Exception):

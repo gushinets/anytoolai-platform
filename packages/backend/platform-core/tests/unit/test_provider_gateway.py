@@ -3247,3 +3247,229 @@ def test_replayed_provider_events_preserve_gateway_backend_and_model_alias(
     assert events[0]["model"] == "anytoolai.default_text"
     assert events[1]["provider"] == "litellm"
     assert events[1]["model"] == "anytoolai.default_text"
+
+
+def test_durable_direct_caller_caught_terminal_event_error_repairs_or_fails_closed(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    class _FailingPrimaryAdapter:
+        def __init__(self) -> None:
+            self.calls: list[ResolvedProviderRequest] = []
+
+        async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:
+            self.calls.append(request)
+            raise RuntimeError("upstream unavailable")
+
+    class _PersistentRejectEventLogRepository(EventLogRepository):
+        def __init__(self, session: sa.orm.Session, rejected_event_type: str) -> None:
+            super().__init__(session)
+            self._rejected_event_type = rejected_event_type
+
+        def create(
+            self,
+            record: Any,
+            *,
+            allow_existing_event_id: bool = False,
+        ) -> Any:
+            if record.event_type == self._rejected_event_type:
+                raise RuntimeError(f"persistent {self._rejected_event_type} rejection")
+            return super().create(record, allow_existing_event_id=allow_existing_event_id)
+
+    ledger = DurableProviderCallLedger(session_factory)
+
+    # 1) One-shot `provider.request_succeeded` emission fault caught inside transaction_boundary
+    #    with explicit `session=`: no fallback dispatch, in-session repair writes the missing
+    #    terminal event, and fresh-session read sees both `provider.request_started` and
+    #    `provider.request_succeeded` alongside the committed `succeeded` durable row.
+    scenario1, job1, action1 = seed_committed_running_runtime_chain(session_factory)
+    primary1 = _CountingFakeAdapter()
+    fallback1 = _CountingFakeAdapter()
+    with transaction_boundary(session_factory) as session:
+        gateway1 = ProviderGateway(
+            {"primary_fake": primary1, "fallback_fake": fallback1},
+            policy_resolver=_durable_retry_and_fallback_policies(),
+            durable_ledger=ledger,
+            event_emitter=_FailFirstEventEmitter(
+                EventLogRepository(session),
+                "provider.request_succeeded",
+            ),
+        )
+        with pytest.raises(ProviderCallEventError) as event_exc_1:
+            asyncio.run(
+                gateway1.request(
+                    build_request(
+                        scenario1,
+                        job1,
+                        action1,
+                        provider_policy_ref="durable_primary_v1",
+                    ),
+                    session=session,
+                )
+            )
+    assert event_exc_1.value.code == "provider_event_emit_failed"
+    assert len(primary1.calls) == 1
+    assert len(fallback1.calls) == 0
+    with transaction_boundary(session_factory) as session:
+        calls1 = ProviderCallRepository(session).list_for_job(job1.id)
+        assert len(calls1) == 1
+        assert calls1[0].status is ProviderCallStatus.succeeded
+        assert calls1[0].total_tokens == 168
+        events1 = list(
+            session.execute(
+                sa.select(event_log_table)
+                .where(event_log_table.c.provider_call_id == calls1[0].id)
+                .order_by(event_log_table.c.timestamp, event_log_table.c.event_id)
+            ).mappings()
+        )
+    assert [row["event_type"] for row in events1] == [
+        "provider.request_started",
+        "provider.request_succeeded",
+    ]
+
+    # 2) Same one-shot fault when the direct durable caller omits `session=` and only passes
+    #    `event_emitter=EventEmitter(EventLogRepository(session))`.
+    scenario2, job2, action2 = seed_committed_running_runtime_chain(session_factory)
+    primary2 = _CountingFakeAdapter()
+    fallback2 = _CountingFakeAdapter()
+    with transaction_boundary(session_factory) as session:
+        gateway2 = ProviderGateway(
+            {"primary_fake": primary2, "fallback_fake": fallback2},
+            policy_resolver=_durable_retry_and_fallback_policies(),
+            durable_ledger=ledger,
+            event_emitter=_FailFirstEventEmitter(
+                EventLogRepository(session),
+                "provider.request_succeeded",
+            ),
+        )
+        with pytest.raises(ProviderCallEventError) as event_exc_2:
+            asyncio.run(
+                gateway2.request(
+                    build_request(
+                        scenario2,
+                        job2,
+                        action2,
+                        provider_policy_ref="durable_primary_v1",
+                    )
+                )
+            )
+    assert event_exc_2.value.code == "provider_event_emit_failed"
+    assert len(primary2.calls) == 1
+    assert len(fallback2.calls) == 0
+    with transaction_boundary(session_factory) as session:
+        calls2 = ProviderCallRepository(session).list_for_job(job2.id)
+        assert len(calls2) == 1
+        assert calls2[0].status is ProviderCallStatus.succeeded
+        events2 = list(
+            session.execute(
+                sa.select(event_log_table)
+                .where(event_log_table.c.provider_call_id == calls2[0].id)
+                .order_by(event_log_table.c.timestamp, event_log_table.c.event_id)
+            ).mappings()
+        )
+    assert [row["event_type"] for row in events2] == [
+        "provider.request_started",
+        "provider.request_succeeded",
+    ]
+
+    # 3) Persistent `provider.request_succeeded` rejection on caller EventLogRepository (both
+    #    with `session=` and omitting `session=`): in-session repair also fails, so the caller
+    #    session is marked rollback-only, outer commit fails closed with ProviderCallEventError,
+    #    and rollback recovery replays both provider events on a clean session.
+    for pass_session in (True, False):
+        scenario3, job3, action3 = seed_committed_running_runtime_chain(session_factory)
+        primary3 = _CountingFakeAdapter()
+        fallback3 = _CountingFakeAdapter()
+        with (
+            pytest.raises(ProviderCallEventError) as commit_exc_3,
+            transaction_boundary(session_factory) as session,
+        ):
+            gateway3 = ProviderGateway(
+                {"primary_fake": primary3, "fallback_fake": fallback3},
+                policy_resolver=_durable_retry_and_fallback_policies(),
+                durable_ledger=ledger,
+                event_emitter=EventEmitter(
+                    _PersistentRejectEventLogRepository(
+                        session,
+                        "provider.request_succeeded",
+                    )
+                ),
+            )
+            request3 = build_request(
+                scenario3,
+                job3,
+                action3,
+                provider_policy_ref="durable_primary_v1",
+            )
+            with pytest.raises(ProviderCallEventError):
+                asyncio.run(
+                    gateway3.request(
+                        request3,
+                        session=session if pass_session else None,
+                    )
+                )
+        assert commit_exc_3.value.code == "provider_event_emit_failed"
+        assert len(primary3.calls) == 1
+        assert len(fallback3.calls) == 0
+        with transaction_boundary(session_factory) as session:
+            calls3 = ProviderCallRepository(session).list_for_job(job3.id)
+            assert len(calls3) == 1
+            assert calls3[0].status is ProviderCallStatus.succeeded
+            assert calls3[0].total_tokens == 168
+            events3 = list(
+                session.execute(
+                    sa.select(event_log_table)
+                    .where(event_log_table.c.provider_call_id == calls3[0].id)
+                    .order_by(event_log_table.c.timestamp, event_log_table.c.event_id)
+                ).mappings()
+            )
+        assert [row["event_type"] for row in events3] == [
+            "provider.request_started",
+            "provider.request_succeeded",
+        ]
+
+    # 4) One-shot `provider.request_failed` emission fault on upstream failure caught inside
+    #    transaction_boundary: no extra retry/fallback, in-session repair emits the failed event.
+    scenario4, job4, action4 = seed_committed_running_runtime_chain(session_factory)
+    primary4 = _FailingPrimaryAdapter()
+    fallback4 = _CountingFakeAdapter()
+    with transaction_boundary(session_factory) as session:
+        gateway4 = ProviderGateway(
+            {"primary_fake": primary4, "fallback_fake": fallback4},
+            policy_resolver=_durable_retry_and_fallback_policies(),
+            durable_ledger=ledger,
+            event_emitter=_FailFirstEventEmitter(
+                EventLogRepository(session),
+                "provider.request_failed",
+            ),
+        )
+        with pytest.raises(ProviderCallEventError) as event_exc_4:
+            asyncio.run(
+                gateway4.request(
+                    build_request(
+                        scenario4,
+                        job4,
+                        action4,
+                        provider_policy_ref="durable_primary_v1",
+                    ),
+                    session=session,
+                )
+            )
+    assert event_exc_4.value.code == "provider_event_emit_failed"
+    assert len(primary4.calls) == 1
+    assert len(fallback4.calls) == 0
+    with transaction_boundary(session_factory) as session:
+        calls4 = ProviderCallRepository(session).list_for_job(job4.id)
+        assert len(calls4) == 1
+        assert calls4[0].status is ProviderCallStatus.failed
+        assert calls4[0].failure_kind == "transport"
+        events4 = list(
+            session.execute(
+                sa.select(event_log_table)
+                .where(event_log_table.c.provider_call_id == calls4[0].id)
+                .order_by(event_log_table.c.timestamp, event_log_table.c.event_id)
+            ).mappings()
+        )
+    assert [row["event_type"] for row in events4] == [
+        "provider.request_started",
+        "provider.request_failed",
+    ]
