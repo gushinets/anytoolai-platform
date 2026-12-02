@@ -19,9 +19,18 @@ from anytoolai_platform_actions.structured_llm.executor import StructuredLlmActi
 from anytoolai_platform_core.actions.executor import ActionExecutorResponse
 from anytoolai_platform_core.actions.models import ActionRunRecord, ActionRunStatus
 from anytoolai_platform_core.actions.repository import ActionRunRepository
-from anytoolai_platform_core.actions.runner import ActionRunner, ActionRunService
+from anytoolai_platform_core.actions.runner import (
+    ActionRunner,
+    ActionRunService,
+    _recover_failed_action_run_row_after_rollback,
+    _recover_succeeded_action_run_row_after_rollback,
+)
+from anytoolai_platform_core.artifacts.models import ArtifactRecord, ArtifactStatus
 from anytoolai_platform_core.artifacts.repository import ArtifactRepository
-from anytoolai_platform_core.artifacts.service import ArtifactService
+from anytoolai_platform_core.artifacts.service import (
+    ArtifactService,
+    _recover_artifact_row_after_rollback,
+)
 from anytoolai_platform_core.bootstrap.registry import build_config_registry
 from anytoolai_platform_core.common.time import utc_now
 from anytoolai_platform_core.config.registry import ConfigRegistry
@@ -68,13 +77,17 @@ from anytoolai_platform_core.workflows.errors import (
     WorkflowConditionEvaluationError,
     WorkflowMappingResolutionError,
 )
-from anytoolai_platform_core.workflows.models import JobRecord, JobStatus
+from anytoolai_platform_core.workflows.models import JobConsumptionMode, JobRecord, JobStatus
 from anytoolai_platform_core.workflows.repository import JobRepository
 from anytoolai_platform_core.workflows.runner import (
     SequentialWorkflowRunner,
     WorkflowJobService,
     _emit_recovered_workflow_events,
+    _recover_canceled_workflow_events_after_rollback,
+    _recover_failed_workflow_events_after_rollback,
     _recover_failed_workflow_row_after_rollback,
+    _recover_skipped_action_run_row_after_rollback,
+    _recover_succeeded_workflow_row_after_rollback,
 )
 
 from tests.action_inputs import extract_input
@@ -3314,3 +3327,180 @@ def test_reconstruct_and_replay_respects_execution_order_when_jsonb_key_order_op
         for ev in legacy_events
     ] == expected_sequence
     _assert_strictly_increasing_event_timestamps(legacy_events)
+
+
+def test_stale_worker_rollback_callbacks_preserve_winning_lease_recovered_unmetered_job(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    """When lease recovery has already committed an unmetered job (e.g., Atom Lab) with
+    `worker_lease_lost` and reconstructed action/step history, late rollback callbacks from the
+    stale worker (artifact, action failure/success/skipped, workflow row/events) must leave the
+    winning terminal state and event history completely untouched."""
+    context = _base_context()
+    t0 = utc_now()
+    action_run_id = "action_run_unmetered_stale_race"
+    provider_call_id = "provider_call_unmetered_stale_race"
+
+    with transaction_boundary(session_factory) as session:
+        _seed_context_scenario(session, context)
+        job = JobRepository(session).create(
+            JobRecord(
+                tenant_id=context.tenant_id,
+                region=context.region,
+                product_id=context.product_id,
+                frontend_id=context.frontend_id,
+                scenario_session_id=context.scenario_session_id or "scenario_session_demo",
+                workflow_id="kernel_demo.single_action_smoke_v1",
+                workflow_version=1,
+                status=JobStatus.running,
+                consumption_mode=JobConsumptionMode.unmetered,
+                started_at=t0,
+                metadata={"guest_id": context.guest_id},
+            )
+        )
+        ProviderCallRepository(session).create(
+            ProviderCallRecord(
+                id=provider_call_id,
+                tenant_id=job.tenant_id,
+                region=job.region,
+                product_id=job.product_id,
+                frontend_id=job.frontend_id,
+                scenario_session_id=job.scenario_session_id,
+                job_id=job.id,
+                workflow_id=job.workflow_id,
+                workflow_version=job.workflow_version,
+                step_id="extract",
+                action_run_id=action_run_id,
+                action_type="text.extract_structured_fields",
+                action_config_id="kernel_demo.extract_structured_fields_v1",
+                provider_policy_ref="default_fake_provider_v1",
+                gateway_backend="fake",
+                gateway_model="fake-json-v1",
+                provider="fake",
+                model="fake-json-v1",
+                physical_call_index=1,
+                semantic_attempt_index=1,
+                transport_attempt_index=1,
+                status=ProviderCallStatus.running,
+                started_at=t0 + timedelta(milliseconds=10),
+                created_at=t0 + timedelta(milliseconds=10),
+                metadata={"request_metadata": {"guest_id": context.guest_id}},
+            )
+        )
+
+    # Winning lease recovery closes the running call and reconstructs action/step/event history.
+    with transaction_boundary(session_factory) as session:
+        job_repo = JobRepository(session)
+        running_job = job_repo.get(job.id, for_update=True)
+        assert running_job is not None
+        WorkflowJobService(job_repo, EventEmitter(EventLogRepository(session))).mark_failed(
+            replace(
+                running_job,
+                status=JobStatus.failed,
+                error_code="worker_lease_lost",
+                error_message_safe="Worker lease lost.",
+                completed_at=t0 + timedelta(seconds=1),
+            ),
+            error_code="worker_lease_lost",
+        )
+
+    with transaction_boundary(session_factory) as session:
+        winning_job = JobRepository(session).get(job.id)
+        winning_actions = ActionRunRepository(session).list_for_job(job.id)
+        winning_artifacts = session.execute(sa.select(artifacts_table)).mappings().all()
+        winning_events = _job_events(session, job.id)
+
+    assert winning_job is not None
+    assert winning_job.status is JobStatus.failed
+    assert winning_job.error_code == "worker_lease_lost"
+    assert len(winning_actions) == 1
+    winning_action = winning_actions[0]
+    assert winning_action.id == action_run_id
+    assert winning_action.status is ActionRunStatus.failed
+    assert winning_action.error_code == "worker_lease_lost"
+    assert winning_action.metadata["reconstructed_from_provider_calls"] is True
+    assert winning_artifacts == []
+
+    # Now replay every late rollback callback a stale worker could run after waking up.
+    stale_artifact = ArtifactRecord(
+        id="artifact_stale_worker",
+        tenant_id=job.tenant_id,
+        region=job.region,
+        product_id=job.product_id,
+        frontend_id=job.frontend_id,
+        scenario_session_id=job.scenario_session_id,
+        job_id=job.id,
+        action_run_id=action_run_id,
+        artifact_type="structured_output",
+        status=ArtifactStatus.stored,
+        content_json={"stale": True},
+        metadata={},
+    )
+    _recover_artifact_row_after_rollback(session_factory, stale_artifact)
+    _recover_failed_action_run_row_after_rollback(
+        session_factory,
+        replace(winning_action, status=ActionRunStatus.running, error_code=None, metadata={}),
+        error_code="provider_ledger_finish_failed",
+        metadata_updates={"error_type": "ProviderCallLedgerError"},
+        output_artifact_id=stale_artifact.id,
+    )
+    _recover_succeeded_action_run_row_after_rollback(
+        session_factory,
+        replace(
+            winning_action,
+            status=ActionRunStatus.succeeded,
+            error_code=None,
+            output_artifact_id=stale_artifact.id,
+            metadata={},
+        ),
+    )
+    _recover_skipped_action_run_row_after_rollback(
+        session_factory,
+        replace(
+            winning_action,
+            id="action_run_stale_skipped",
+            step_id="detect_issues",
+            status=ActionRunStatus.skipped,
+            error_code=None,
+        ),
+    )
+    _recover_failed_workflow_row_after_rollback(
+        session_factory,
+        replace(
+            winning_job,
+            error_code="provider_ledger_finish_failed",
+            error_message_safe="Stale worker error.",
+            metadata={"workflow_state": {"steps": {}, "step_order": []}},
+        ),
+        failed_step=None,
+        ledger_error=ProviderCallLedgerError(
+            error_code=ProviderLedgerErrorCode.finish_failed,
+            provider_call_id=provider_call_id,
+        ),
+    )
+    _recover_succeeded_workflow_row_after_rollback(
+        session_factory,
+        replace(
+            winning_job,
+            status=JobStatus.succeeded,
+            error_code=None,
+            result_artifact_id=stale_artifact.id,
+        ),
+    )
+    _recover_failed_workflow_events_after_rollback(
+        session_factory,
+        job.id,
+        error_code="provider_ledger_finish_failed",
+    )
+    _recover_canceled_workflow_events_after_rollback(session_factory, job.id)
+
+    with transaction_boundary(session_factory) as session:
+        final_job = JobRepository(session).get(job.id)
+        final_actions = ActionRunRepository(session).list_for_job(job.id)
+        final_artifacts = session.execute(sa.select(artifacts_table)).mappings().all()
+        final_events = _job_events(session, job.id)
+
+    assert final_job == winning_job
+    assert final_actions == winning_actions
+    assert final_artifacts == []
+    assert final_events == winning_events

@@ -36,6 +36,7 @@ from anytoolai_platform_core.actions.runner import (
     ActionRunService,
     _recover_action_events_after_rollback,
     _recover_failed_action_run_row_after_rollback,
+    _recover_succeeded_action_run_row_after_rollback,
 )
 from anytoolai_platform_core.artifacts.repository import ArtifactRepository
 from anytoolai_platform_core.artifacts.service import ArtifactService
@@ -2218,3 +2219,116 @@ def test_action_runner_non_cancellation_terminal_persistence_faults_repair_or_re
             "action.failed": 1,
         }
     )
+
+
+def test_late_action_rollback_recovery_preserves_winning_terminal_action_rows(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    """Late phase-30 failure and success callbacks must never overwrite an already-terminal
+    action row (e.g., lease-recovered `worker_lease_lost` or winning `succeeded`), while still
+    updating a non-terminal `running` row."""
+    base_failed = ActionRunRecord(
+        id="action_run_terminal_failed",
+        tenant_id="tenant_demo",
+        region="eu-central",
+        product_id="kernel_demo",
+        frontend_id="kernel_demo_ce",
+        scenario_session_id="scenario_session_demo",
+        job_id="job_terminal_guard_none",
+        workflow_id="kernel_demo.extract_detect_report_v1",
+        step_id="extract",
+        action_type="text.extract_structured_fields",
+        action_config_id="kernel_demo.extract_structured_fields_v1",
+        status=ActionRunStatus.failed,
+        error_code="worker_lease_lost",
+        metadata={
+            "workflow_version": 1,
+            "reconstructed_from_provider_calls": True,
+            "provider": "fake",
+            "model": "fake-json-v1",
+        },
+    )
+    base_succeeded = replace(
+        base_failed,
+        id="action_run_terminal_succeeded",
+        status=ActionRunStatus.succeeded,
+        error_code=None,
+        metadata={"workflow_version": 1, "reconstructed_from_provider_calls": True},
+    )
+    running_for_fail = replace(
+        base_failed,
+        id="action_run_running_to_fail",
+        status=ActionRunStatus.running,
+        error_code=None,
+        metadata={"workflow_version": 1},
+    )
+    running_for_succeed = replace(
+        base_failed,
+        id="action_run_running_to_succeed",
+        status=ActionRunStatus.running,
+        error_code=None,
+        metadata={"workflow_version": 1},
+    )
+
+    with transaction_boundary(session_factory) as session:
+        repo = ActionRunRepository(session)
+        stored_failed = repo.create(base_failed)
+        stored_succeeded = repo.create(base_succeeded)
+        stored_running_fail = repo.create(running_for_fail)
+        stored_running_succeed = repo.create(running_for_succeed)
+
+    # Stale failure callback must not overwrite winning failed or succeeded terminal rows.
+    _recover_failed_action_run_row_after_rollback(
+        session_factory,
+        replace(stored_failed, status=ActionRunStatus.running, error_code=None, metadata={}),
+        error_code="provider_ledger_finish_failed",
+        metadata_updates={"error_type": "ProviderCallLedgerError"},
+        output_artifact_id=None,
+    )
+    _recover_failed_action_run_row_after_rollback(
+        session_factory,
+        replace(stored_succeeded, status=ActionRunStatus.running, error_code=None, metadata={}),
+        error_code="provider_ledger_finish_failed",
+        metadata_updates={"error_type": "ProviderCallLedgerError"},
+        output_artifact_id=None,
+    )
+
+    # Sibling stale success callback must also preserve winning failed and succeeded rows.
+    _recover_succeeded_action_run_row_after_rollback(
+        session_factory,
+        replace(stored_failed, status=ActionRunStatus.succeeded, error_code=None, metadata={}),
+    )
+    _recover_succeeded_action_run_row_after_rollback(
+        session_factory,
+        replace(stored_succeeded, metadata={"stale": True}),
+    )
+
+    # Non-terminal running rows are still recovered normally by both callbacks.
+    _recover_failed_action_run_row_after_rollback(
+        session_factory,
+        stored_running_fail,
+        error_code="provider_request_failed",
+        metadata_updates={"error_type": "RuntimeError"},
+        output_artifact_id=None,
+    )
+    _recover_succeeded_action_run_row_after_rollback(
+        session_factory,
+        replace(stored_running_succeed, status=ActionRunStatus.succeeded),
+    )
+
+    with transaction_boundary(session_factory) as session:
+        repo = ActionRunRepository(session)
+        after_failed = repo.get(stored_failed.id)
+        after_succeeded = repo.get(stored_succeeded.id)
+        after_running_fail = repo.get(stored_running_fail.id)
+        after_running_succeed = repo.get(stored_running_succeed.id)
+
+    assert after_failed == stored_failed
+    assert after_succeeded == stored_succeeded
+    assert after_running_fail is not None
+    assert after_running_fail.status is ActionRunStatus.failed
+    assert after_running_fail.error_code == "provider_request_failed"
+    assert after_running_fail.created_at == stored_running_fail.created_at
+    assert after_running_succeed is not None
+    assert after_running_succeed.status is ActionRunStatus.succeeded
+    assert after_running_succeed.created_at == stored_running_succeed.created_at

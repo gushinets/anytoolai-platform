@@ -2032,6 +2032,8 @@ def test_uncommitted_durable_start_serializes_with_lease_recovery_without_strand
             # finish/rollback/handler code runs), proving the first sweep alone closed the row.
             post_sweep_snapshot["jobs"] = [dict(r) for r in rows(factory, jobs_table)]
             post_sweep_snapshot["calls"] = [dict(r) for r in rows(factory, provider_calls_table)]
+            post_sweep_snapshot["action_runs"] = [dict(r) for r in rows(factory, action_runs_table)]
+            post_sweep_snapshot["artifacts"] = [dict(r) for r in rows(factory, artifacts_table)]
             post_sweep_snapshot["events"] = _ordered_events(factory)
             post_sweep_snapshot["second_sweep"] = sweeper._reconciler.reconcile_once()
             # Even if the stale worker then receives a response and attempts durable finish,
@@ -2138,16 +2140,30 @@ def test_uncommitted_durable_start_serializes_with_lease_recovery_without_strand
     assert reconciled_counts == [1]
     assert post_sweep_snapshot["second_sweep"] == 0
 
-    for label_jobs, label_calls, label_events in (
+    final_jobs = [dict(r) for r in rows(factory, jobs_table)]
+    final_calls = [dict(r) for r in rows(factory, provider_calls_table)]
+    final_action_runs = [dict(r) for r in rows(factory, action_runs_table)]
+    final_artifacts = [dict(r) for r in rows(factory, artifacts_table)]
+    final_events = _ordered_events(factory)
+
+    # Stale worker completion/rollback must preserve the winning lease-recovered history intact.
+    assert final_jobs == post_sweep_snapshot["jobs"]
+    assert final_action_runs == post_sweep_snapshot["action_runs"]
+    assert final_artifacts == post_sweep_snapshot["artifacts"] == []
+    assert final_events == post_sweep_snapshot["events"]
+
+    for label_jobs, label_calls, label_action_runs, label_events in (
         (
             post_sweep_snapshot["jobs"],
             post_sweep_snapshot["calls"],
+            post_sweep_snapshot["action_runs"],
             post_sweep_snapshot["events"],
         ),
         (
-            rows(factory, jobs_table),
-            rows(factory, provider_calls_table),
-            _ordered_events(factory),
+            final_jobs,
+            final_calls,
+            final_action_runs,
+            final_events,
         ),
     ):
         assert len(label_jobs) == 1
@@ -2164,6 +2180,22 @@ def test_uncommitted_durable_start_serializes_with_lease_recovery_without_strand
             == "Worker stopped before the provider outcome was recorded."
         )
         assert call["completed_at"] is not None
+
+        assert len(label_action_runs) == 1
+        action_run = label_action_runs[0]
+        assert action_run["id"] == call["action_run_id"]
+        assert action_run["status"] is ActionRunStatus.failed
+        assert action_run["error_code"] == "worker_lease_lost"
+        assert action_run["output_artifact_id"] is None
+        assert action_run["metadata"]["reconstructed_from_provider_calls"] is True
+
+        workflow_state = label_jobs[0]["metadata"]["workflow_state"]
+        step_state = workflow_state["steps"][call["step_id"]]
+        assert step_state["status"] == ActionRunStatus.failed.value
+        assert step_state["error_code"] == "worker_lease_lost"
+        assert step_state["last_action_run_id"] == action_run["id"]
+        assert step_state["output_artifact_id"] is None
+
         provider_events = [ev for ev in label_events if ev["provider_call_id"] == call["id"]]
         assert [ev["event_type"] for ev in provider_events] == [
             "provider.request_started",
@@ -2171,6 +2203,32 @@ def test_uncommitted_durable_start_serializes_with_lease_recovery_without_strand
         ]
         assert provider_events[1]["properties"]["error_code"] == "worker_lease_lost"
         assert provider_events[1]["properties"]["failure_kind"] == "outcome_unknown"
+
+        action_events = [
+            ev
+            for ev in label_events
+            if ev["event_type"] in {"action.started", "action.failed"}
+            and ev["action_run_id"] == action_run["id"]
+        ]
+        assert [ev["event_type"] for ev in action_events] == [
+            "action.started",
+            "action.failed",
+        ]
+        assert action_events[1]["properties"]["error_code"] == "worker_lease_lost"
+
+        step_failed_events = [
+            ev for ev in label_events if ev["event_type"] == "workflow.step_failed"
+        ]
+        assert len(step_failed_events) == 1
+        assert step_failed_events[0]["action_run_id"] == action_run["id"]
+        assert step_failed_events[0]["properties"]["step_id"] == call["step_id"]
+        assert step_failed_events[0]["properties"]["error_code"] == "worker_lease_lost"
+
+        workflow_failed_events = [
+            ev for ev in label_events if ev["event_type"] == "workflow.failed"
+        ]
+        assert len(workflow_failed_events) == 1
+        assert workflow_failed_events[0]["properties"]["error_code"] == "worker_lease_lost"
 
     assert result is not None
     assert result.status is JobStatus.failed

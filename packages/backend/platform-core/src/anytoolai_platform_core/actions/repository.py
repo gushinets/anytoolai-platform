@@ -27,14 +27,11 @@ class ActionRunRepository:
         stored = self.get(record.id)
         return _require_stored_action_run(stored, record.id, "create")
 
-    def get(self, action_run_id: str) -> ActionRunRecord | None:
-        row = (
-            self._session.execute(
-                sa.select(action_runs_table).where(action_runs_table.c.id == action_run_id)
-            )
-            .mappings()
-            .one_or_none()
-        )
+    def get(self, action_run_id: str, *, for_update: bool = False) -> ActionRunRecord | None:
+        query = sa.select(action_runs_table).where(action_runs_table.c.id == action_run_id)
+        if for_update:
+            query = query.with_for_update()
+        row = self._session.execute(query).mappings().one_or_none()
         return None if row is None else ActionRunRecord(**dict(row))
 
     def update(self, record: ActionRunRecord) -> ActionRunRecord:

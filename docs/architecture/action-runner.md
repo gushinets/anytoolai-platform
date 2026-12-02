@@ -102,7 +102,11 @@ and raw debug artifacts must not become the canonical output pointer. Similarly,
 job recovery (`SIGKILL` / `worker_lease_lost`) reconstructs rolled-back `action_runs` rows from
 surviving durable `provider_calls` dimensions so every provider call remains joinable to an action
 (`PROOF012`), reconstructed rows preserve `output_artifact_id = None` and never invent a missing
-artifact.
+artifact. Late rollback-recovery callbacks (failure, success, skipped action, artifact, and
+caller-mode provider-call row recovery) serialize on the owning `platform.jobs` row lock when
+present and preserve any already-terminal `platform.jobs` or `platform.action_runs` row so a stale
+worker resuming after lease recovery can never overwrite the winning `worker_lease_lost` history or
+inject stale artifacts/actions into a terminal job.
 
 Provider-attempt correlation remains gateway-owned through:
 

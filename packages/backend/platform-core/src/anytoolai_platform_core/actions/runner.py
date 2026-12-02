@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
+import sqlalchemy as sa
 from jsonschema import ValidationError as JsonSchemaValidationError
 from jsonschema import validate as validate_json_schema
 from sqlalchemy.orm import Session
@@ -41,6 +42,7 @@ from anytoolai_platform_core.providers.gateway.recovery import (
     record_session_step_action_run,
 )
 from anytoolai_platform_core.providers.repository import ProviderCallRepository
+from anytoolai_platform_core.storage.db import jobs_table
 from anytoolai_platform_core.storage.transactions import (
     RollbackRecoveryPhase,
     mark_session_rollback_only,
@@ -52,6 +54,7 @@ from anytoolai_platform_core.structured_output.schemas import (
     normalize_mapping,
     normalize_schema_mapping,
 )
+from anytoolai_platform_core.workflows.models import JobStatus
 
 _OUTPUT_ARTIFACT_ID_UNSET = object()
 
@@ -662,6 +665,30 @@ def _build_failed_action_run_record(
     )
 
 
+_TERMINAL_ACTION_RUN_STATUSES = frozenset(
+    {
+        ActionRunStatus.succeeded,
+        ActionRunStatus.failed,
+        ActionRunStatus.canceled,
+        ActionRunStatus.skipped,
+    }
+)
+_TERMINAL_JOB_STATUSES = frozenset(
+    {
+        JobStatus.succeeded,
+        JobStatus.failed,
+        JobStatus.canceled,
+    }
+)
+
+
+def _job_already_terminal(session: Session, job_id: str) -> bool:
+    job_status = session.execute(
+        sa.select(jobs_table.c.status).where(jobs_table.c.id == job_id).with_for_update()
+    ).scalar_one_or_none()
+    return job_status in _TERMINAL_JOB_STATUSES
+
+
 def _recover_failed_action_run_row_after_rollback(
     recovery_session_factory: Any,
     record: ActionRunRecord,
@@ -671,8 +698,14 @@ def _recover_failed_action_run_row_after_rollback(
     output_artifact_id: str | None,
 ) -> None:
     with transaction_boundary(recovery_session_factory) as recovery_session:
+        if _job_already_terminal(recovery_session, record.job_id):
+            return
         action_run_repository = ActionRunRepository(recovery_session)
         artifact_repository = ArtifactRepository(recovery_session)
+
+        existing = action_run_repository.get(record.id, for_update=True)
+        if existing is not None and existing.status in _TERMINAL_ACTION_RUN_STATUSES:
+            return
 
         persisted_artifact_id = output_artifact_id
         if (
@@ -681,7 +714,6 @@ def _recover_failed_action_run_row_after_rollback(
         ):
             persisted_artifact_id = None
 
-        existing = action_run_repository.get(record.id)
         if existing is None:
             failed_record = _build_failed_action_run_record(
                 record,
@@ -711,8 +743,14 @@ def _recover_succeeded_action_run_row_after_rollback(
     record: ActionRunRecord,
 ) -> None:
     with transaction_boundary(recovery_session_factory) as recovery_session:
+        if _job_already_terminal(recovery_session, record.job_id):
+            return
         action_run_repository = ActionRunRepository(recovery_session)
         artifact_repository = ArtifactRepository(recovery_session)
+
+        existing = action_run_repository.get(record.id, for_update=True)
+        if existing is not None and existing.status in _TERMINAL_ACTION_RUN_STATUSES:
+            return
 
         persisted_artifact_id = record.output_artifact_id
         if (
@@ -722,11 +760,17 @@ def _recover_succeeded_action_run_row_after_rollback(
             persisted_artifact_id = None
 
         recovered_record = replace(record, output_artifact_id=persisted_artifact_id)
-        existing = action_run_repository.get(record.id)
         if existing is None:
             action_run_repository.create(recovered_record)
-        else:
-            action_run_repository.update(recovered_record)
+            return
+
+        action_run_repository.update(
+            replace(
+                recovered_record,
+                started_at=existing.started_at or recovered_record.started_at,
+                created_at=existing.created_at,
+            )
+        )
 
 
 def _recover_action_events_after_rollback(
@@ -750,7 +794,13 @@ def _recover_atom_lab_action_link_after_rollback(
     action_run_id: str,
 ) -> None:
     with transaction_boundary(recovery_session_factory) as recovery_session:
-        AtomLabRunRepository(recovery_session).bind_runtime_ids(
+        if ActionRunRepository(recovery_session).get(action_run_id) is None:
+            return
+        atom_lab_repository = AtomLabRunRepository(recovery_session)
+        existing_run = atom_lab_repository.get(run_id)
+        if existing_run is None or existing_run.action_run_id is not None:
+            return
+        atom_lab_repository.bind_runtime_ids(
             run_id,
             action_run_id=action_run_id,
         )

@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
+import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from anytoolai_platform_core.common.metadata import metadata_str
@@ -24,7 +25,9 @@ from anytoolai_platform_core.providers.repository import (
     ProviderCallRepository,
     acquire_provider_ledger_job_xact_lock,
 )
+from anytoolai_platform_core.storage.db import jobs_table
 from anytoolai_platform_core.storage.transactions import transaction_boundary
+from anytoolai_platform_core.workflows.models import JobStatus
 
 _SESSION_LEDGER_ERROR_KEY = "provider_call_ledger_error"
 _SESSION_PROVIDER_EVENT_ERROR_KEY = "provider_call_event_error"
@@ -258,15 +261,40 @@ def close_job_provider_calls(
     return closed
 
 
+_TERMINAL_JOB_STATUSES = frozenset(
+    {
+        JobStatus.succeeded,
+        JobStatus.failed,
+        JobStatus.canceled,
+    }
+)
+_TERMINAL_PROVIDER_CALL_STATUSES = frozenset(
+    {
+        ProviderCallStatus.succeeded,
+        ProviderCallStatus.failed,
+        ProviderCallStatus.timed_out,
+    }
+)
+
+
 def recover_provider_call_row_after_rollback(
     recovery_session_factory: Any,
     record: ProviderCallRecord,
 ) -> None:
     with transaction_boundary(recovery_session_factory) as recovery_session:
+        job_status = recovery_session.execute(
+            sa.select(jobs_table.c.status)
+            .where(jobs_table.c.id == record.job_id)
+            .with_for_update()
+        ).scalar_one_or_none()
+        if job_status in _TERMINAL_JOB_STATUSES:
+            return
         repository = ProviderCallRepository(recovery_session)
         existing = repository.get(record.id)
         if existing is None:
             repository.create(record)
+            return
+        if existing.status in _TERMINAL_PROVIDER_CALL_STATUSES:
             return
         repository.update(record)
 

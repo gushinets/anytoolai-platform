@@ -1467,6 +1467,15 @@ _SECRET_KEYS = frozenset(
 )
 
 
+_TERMINAL_JOB_STATUSES = frozenset(
+    {
+        JobStatus.succeeded,
+        JobStatus.failed,
+        JobStatus.canceled,
+    }
+)
+
+
 def _recover_existing_terminal_job(
     session: Session,
     record: JobRecord,
@@ -1474,12 +1483,9 @@ def _recover_existing_terminal_job(
     *,
     ledger_error: ProviderCallLedgerError | None,
 ) -> bool:
-    if (
-        record.consumption_mode is JobConsumptionMode.reserved
-        and existing is not None
-        and existing.status in {JobStatus.succeeded, JobStatus.failed, JobStatus.canceled}
-    ):
-        release_execution(session, record.id)
+    if existing is not None and existing.status in _TERMINAL_JOB_STATUSES:
+        if record.consumption_mode is JobConsumptionMode.reserved:
+            release_execution(session, record.id)
         _reconcile_terminal_recovery_job(
             session,
             existing,
@@ -1559,8 +1565,6 @@ def _recover_failed_workflow_row_after_rollback(
             repository.create(recovered_record)
         elif existing.status is JobStatus.running:
             repository.mark_failed(recovered_record)
-        elif existing.status is JobStatus.failed:
-            repository.update(recovered_record)
         else:
             raise RuntimeError(
                 f"job {record.id} cannot recover failed workflow from {existing.status.value}"
@@ -1569,14 +1573,7 @@ def _recover_failed_workflow_row_after_rollback(
         matching_ledger_error = (
             ledger_error
             if ledger_error is not None
-            and (
-                existing is None
-                or existing.status is JobStatus.running
-                or (
-                    existing.status is JobStatus.failed
-                    and existing.error_code == ledger_error.code
-                )
-            )
+            and (existing is None or existing.status is JobStatus.running)
             else None
         )
         recovered_error_code = recovered_record.error_code or "workflow_execution_failed"
@@ -1612,7 +1609,7 @@ def _recover_canceled_workflow_row_after_rollback(
             recovery_session, record, existing, ledger_error=ledger_error
         ):
             return
-        if existing is None or existing.status not in {JobStatus.running, JobStatus.canceled}:
+        if existing is None or existing.status is not JobStatus.running:
             return
 
         recovered_metadata = {
@@ -1630,10 +1627,7 @@ def _recover_canceled_workflow_row_after_rollback(
             completed_at=record.completed_at or existing.completed_at or utc_now(),
             metadata=recovered_metadata,
         )
-        if existing.status is JobStatus.running:
-            stored = repository.mark_canceled(recovered_record)
-        else:
-            stored = repository.update(recovered_record)
+        stored = repository.mark_canceled(recovered_record)
 
         close_and_reconcile_job_provider_calls(
             recovery_session,
@@ -1653,8 +1647,11 @@ def _recover_skipped_action_run_row_after_rollback(
     record: ActionRunRecord,
 ) -> None:
     with transaction_boundary(recovery_session_factory) as recovery_session:
+        existing_job = JobRepository(recovery_session).get(record.job_id, for_update=True)
+        if existing_job is not None and existing_job.status in _TERMINAL_JOB_STATUSES:
+            return
         action_run_repository = ActionRunRepository(recovery_session)
-        if action_run_repository.get(record.id) is None:
+        if action_run_repository.get(record.id, for_update=True) is None:
             action_run_repository.create(record)
 
 
@@ -1722,21 +1719,24 @@ def _recover_succeeded_workflow_row_after_rollback(
         repository = JobRepository(recovery_session)
         artifact_repository = ArtifactRepository(recovery_session)
 
+        existing = repository.get(record.id, for_update=True)
+        if _recover_existing_terminal_job(
+            recovery_session, record, existing, ledger_error=None
+        ):
+            return
+
         # jobs.result_artifact_id has no DB-level FK constraint, and unlike
-        # mark_succeeded(), the create()/update() branches below don't validate it on
-        # their own. If the artifact's own recovery callback (phase artifact_rows) fails
+        # mark_succeeded(), the create() branch below doesn't validate it on
+        # its own. If the artifact's own recovery callback (phase artifact_rows) fails
         # or is skipped, this callback still runs afterward (recovery callbacks keep
         # going after a sibling failure) and would otherwise silently persist a
         # succeeded job with a result_artifact_id that points nowhere.
         _require_recoverable_result_artifact(record, artifact_repository)
 
-        existing = repository.get(record.id)
         if existing is None:
             repository.create(record)
         elif existing.status is JobStatus.running:
             repository.mark_succeeded(record)
-        elif existing.status is JobStatus.succeeded:
-            repository.update(record)
         else:
             raise RuntimeError(
                 f"job {record.id} cannot recover succeeded workflow from {existing.status.value}"
@@ -2446,6 +2446,31 @@ def _ordered_recovered_step_ids(
     return ordered
 
 
+def _resolve_recovered_terminal_event(
+    record: JobRecord,
+    *,
+    terminal_event_type: str | None,
+    terminal_error_code: str | None,
+) -> tuple[str | None, str | None]:
+    if terminal_event_type is None:
+        return None, None
+    expected_terminal = {
+        JobStatus.succeeded: "workflow.succeeded",
+        JobStatus.failed: "workflow.failed",
+        JobStatus.canceled: "workflow.canceled",
+    }.get(record.status)
+    if expected_terminal is not None:
+        resolved_error_code = (
+            (record.error_code or terminal_error_code)
+            if record.status is JobStatus.failed
+            else None
+        )
+        return expected_terminal, resolved_error_code
+    if record.consumption_mode is JobConsumptionMode.reserved:
+        return None, None
+    return terminal_event_type, terminal_error_code
+
+
 def _emit_recovered_workflow_events(
     recovery_session: Session,
     *,
@@ -2466,14 +2491,11 @@ def _emit_recovered_workflow_events(
     if record is None:
         return timestamp_sequencer
 
-    expected_terminal = {
-        JobStatus.succeeded: "workflow.succeeded",
-        JobStatus.failed: "workflow.failed",
-        JobStatus.canceled: "workflow.canceled",
-    }.get(record.status)
-    if terminal_event_type is not None and record.consumption_mode is JobConsumptionMode.reserved:
-        terminal_event_type = expected_terminal
-        terminal_error_code = record.error_code if record.status is JobStatus.failed else None
+    terminal_event_type, terminal_error_code = _resolve_recovered_terminal_event(
+        record,
+        terminal_event_type=terminal_event_type,
+        terminal_error_code=terminal_error_code,
+    )
 
     workflow_started_event = event_log_repository.find_event(
         event_type="workflow.started",
