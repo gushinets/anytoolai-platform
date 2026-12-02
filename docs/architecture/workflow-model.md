@@ -248,7 +248,9 @@ jobs retain their earlier row-recovery path. See [quota model](quota-model.md).
 For a failed workflow, the ordered replay contract is:
 
 1. `workflow.started` first when the running job row exists but its start event is missing;
-2. for each persisted step in workflow order:
+2. for each persisted step in execution order (persisted in the `workflow_state.step_order` JSONB
+   array and backed by durable `provider_calls` / `action_runs` chronology — never PostgreSQL JSONB
+   object key order on `workflow_state.steps`):
    - `workflow.step_started` only when the original execution reached that step-start boundary
    - child `action.started`
    - child provider request events in attempt order

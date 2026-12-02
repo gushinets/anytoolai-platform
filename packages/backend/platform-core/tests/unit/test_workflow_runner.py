@@ -3154,3 +3154,163 @@ def test_reconstruct_workflow_retry_same_step_and_preserve_existing_action_run(
         "workflow.failed",
     ]
     _assert_strictly_increasing_event_timestamps(events)
+
+
+def test_reconstruct_and_replay_respects_execution_order_when_jsonb_key_order_opposes_it(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    """PostgreSQL JSONB orders keys as (len(key), key), so 'compare' precedes 'extract'.
+    Reconstruction and event replay must follow durable execution chronology both with
+    persisted `step_order` and on legacy `workflow_state` payloads lacking `step_order`."""
+    t0 = utc_now()
+    t1 = t0 + timedelta(milliseconds=5)
+    with transaction_boundary(session_factory) as session:
+        context = _base_context()
+        _seed_context_scenario(session, context)
+        job = _create_claimed_extract_job(session)
+        ProviderCallRepository(session).create(
+            ProviderCallRecord(
+                tenant_id=job.tenant_id,
+                region=job.region,
+                product_id=job.product_id,
+                frontend_id=job.frontend_id,
+                scenario_session_id=job.scenario_session_id,
+                job_id=job.id,
+                action_run_id="action_run_extract_first",
+                workflow_id=job.workflow_id,
+                workflow_version=job.workflow_version,
+                step_id="extract",
+                action_type="text.extract_structured_fields",
+                action_config_id="kernel_demo.extract_structured_fields_v1",
+                provider_policy_ref="default_fake_provider_v1",
+                provider="fake",
+                model="fake-extract",
+                gateway_backend="fake",
+                gateway_model="fake-extract",
+                semantic_attempt_index=1,
+                transport_attempt_index=1,
+                physical_call_index=1,
+                status=ProviderCallStatus.succeeded,
+                input_tokens=100,
+                output_tokens=20,
+                total_tokens=120,
+                started_at=t0,
+                completed_at=t0 + timedelta(milliseconds=2),
+            )
+        )
+        ProviderCallRepository(session).create(
+            ProviderCallRecord(
+                tenant_id=job.tenant_id,
+                region=job.region,
+                product_id=job.product_id,
+                frontend_id=job.frontend_id,
+                scenario_session_id=job.scenario_session_id,
+                job_id=job.id,
+                action_run_id="action_run_compare_second",
+                workflow_id=job.workflow_id,
+                workflow_version=job.workflow_version,
+                step_id="compare",
+                action_type="text.compare_and_classify",
+                action_config_id="kernel_demo.extract_structured_fields_v1",
+                provider_policy_ref="default_fake_provider_v1",
+                provider="fake",
+                model="fake-compare",
+                gateway_backend="fake",
+                gateway_model="fake-compare",
+                semantic_attempt_index=1,
+                transport_attempt_index=1,
+                physical_call_index=1,
+                status=ProviderCallStatus.running,
+                started_at=t1,
+            )
+        )
+
+    with transaction_boundary(session_factory) as session:
+        stored_job = JobRepository(session).get(job.id)
+        assert stored_job is not None
+        WorkflowJobService(
+            JobRepository(session),
+            EventEmitter(EventLogRepository(session)),
+        ).mark_failed(
+            replace(stored_job, error_message_safe="Worker lease lost."),
+            error_code="worker_lease_lost",
+        )
+
+    expected_sequence = [
+        ("workflow.started", None),
+        ("workflow.step_started", "extract"),
+        ("action.started", "action_run_extract_first"),
+        ("provider.request_started", "action_run_extract_first"),
+        ("provider.request_succeeded", "action_run_extract_first"),
+        ("action.succeeded", "action_run_extract_first"),
+        ("workflow.step_succeeded", "extract"),
+        ("workflow.step_started", "compare"),
+        ("action.started", "action_run_compare_second"),
+        ("provider.request_started", "action_run_compare_second"),
+        ("provider.request_failed", "action_run_compare_second"),
+        ("action.failed", "action_run_compare_second"),
+        ("workflow.step_failed", "compare"),
+        ("workflow.failed", None),
+    ]
+
+    with transaction_boundary(session_factory) as session:
+        final_job = JobRepository(session).get(job.id)
+        events = _job_events(session, job.id)
+
+    assert final_job is not None
+    # Confirm PostgreSQL JSONB actually returned step keys in reverse execution order.
+    assert list(final_job.metadata["workflow_state"]["steps"]) == ["compare", "extract"]
+    assert final_job.metadata["workflow_state"]["step_order"] == ["extract", "compare"]
+    assert [
+        (
+            ev["event_type"],
+            (
+                ev["properties"].get("step_id")
+                if ev["event_type"].startswith("workflow.step_")
+                else ev["action_run_id"]
+            ),
+        )
+        for ev in events
+    ] == expected_sequence
+    _assert_strictly_increasing_event_timestamps(events)
+
+    # Also prove direct _emit_recovered_workflow_events() without step_order and on a legacy
+    # JSONB workflow_state payload lacking `step_order` derives execution order from durable rows.
+    with transaction_boundary(session_factory) as session:
+        legacy_workflow_state = dict(final_job.metadata["workflow_state"])
+        legacy_workflow_state.pop("step_order", None)
+        JobRepository(session).update(
+            replace(
+                final_job,
+                metadata={**dict(final_job.metadata), "workflow_state": legacy_workflow_state},
+            )
+        )
+        session.execute(sa.delete(event_log_table).where(event_log_table.c.job_id == job.id))
+
+    with transaction_boundary(session_factory) as session:
+        reloaded = JobRepository(session).get(job.id)
+        assert reloaded is not None
+        assert "step_order" not in reloaded.metadata["workflow_state"]
+        assert list(reloaded.metadata["workflow_state"]["steps"]) == ["compare", "extract"]
+        _emit_recovered_workflow_events(
+            session,
+            job_id=job.id,
+            terminal_event_type="workflow.failed",
+            terminal_error_code="worker_lease_lost",
+        )
+
+    with transaction_boundary(session_factory) as session:
+        legacy_events = _job_events(session, job.id)
+
+    assert [
+        (
+            ev["event_type"],
+            (
+                ev["properties"].get("step_id")
+                if ev["event_type"].startswith("workflow.step_")
+                else ev["action_run_id"]
+            ),
+        )
+        for ev in legacy_events
+    ] == expected_sequence
+    _assert_strictly_increasing_event_timestamps(legacy_events)

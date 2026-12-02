@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -1057,6 +1057,7 @@ class SequentialWorkflowRunner:
     ) -> dict[str, Any]:
         return {
             "steps": dict(state.step_state),
+            "step_order": list(state.step_state),
             "context": normalize_mapping(state.context),
             "last_successful_step_id": state.last_successful_step_id,
             "last_successful_output_artifact_id": state.last_successful_output_artifact_id,
@@ -1886,8 +1887,18 @@ def _sanitize_workflow_state_for_recovery(
             "started_event_emitted": failed_step.started_event_emitted,
         }
 
+    persisted_step_order = _extract_persisted_step_order(workflow_state)
+    recovered_step_order: list[str] = []
+    for step_id in persisted_step_order or list(recovered_steps):
+        if step_id in recovered_steps and step_id not in recovered_step_order:
+            recovered_step_order.append(step_id)
+    for step_id in recovered_steps:
+        if step_id not in recovered_step_order:
+            recovered_step_order.append(step_id)
+
     return {
         "steps": recovered_steps,
+        "step_order": recovered_step_order,
         "context": (
             normalize_mapping(workflow_state.get("context", {}))
             if isinstance(workflow_state, Mapping)
@@ -2046,6 +2057,7 @@ def reconcile_job_provider_history(
         job_id=job.id,
         terminal_event_type=terminal_event_type,
         terminal_error_code=terminal_error_code,
+        step_order=step_order,
     )
     return job_repository.get(job.id) or job, timestamp_sequencer
 
@@ -2296,11 +2308,24 @@ def _reconstruct_workflow_state_from_action_runs(
         steps[step_id] = step_entry
         changed = True
 
+    existing_step_order = _extract_persisted_step_order(existing_mapping)
+    merged_step_order = _merge_reconstructed_step_order(
+        existing_step_order=existing_step_order,
+        reconstructed_step_order=step_order,
+        steps=steps,
+        job_id=job.id,
+        action_run_repository=action_run_repository,
+        provider_call_repository=ProviderCallRepository(session),
+    )
+    if merged_step_order != existing_step_order:
+        changed = True
+
     if not changed:
         return job
 
     updated_workflow_state = {
         "steps": steps,
+        "step_order": merged_step_order,
         "context": (
             normalize_mapping(existing_mapping.get("context", {}))
             if isinstance(existing_mapping.get("context"), Mapping)
@@ -2323,12 +2348,117 @@ def _reconstruct_workflow_state_from_action_runs(
     )
 
 
+def _merge_reconstructed_step_order(
+    *,
+    existing_step_order: list[str],
+    reconstructed_step_order: Sequence[str],
+    steps: Mapping[str, Any],
+    job_id: str,
+    action_run_repository: ActionRunRepository,
+    provider_call_repository: ProviderCallRepository,
+) -> list[str]:
+    base_order = existing_step_order or (
+        _durable_step_order_for_job(
+            job_id,
+            action_run_repository=action_run_repository,
+            provider_call_repository=provider_call_repository,
+        )
+        if steps
+        else []
+    )
+    merged: list[str] = []
+    for candidate in (*base_order, *reconstructed_step_order, *steps):
+        if candidate in steps and candidate not in merged:
+            merged.append(candidate)
+    return merged
+
+
+def _extract_persisted_step_order(workflow_state: Any) -> list[str]:
+    if not isinstance(workflow_state, Mapping):
+        return []
+    raw_order = workflow_state.get("step_order")
+    if not isinstance(raw_order, list):
+        return []
+    ordered: list[str] = []
+    for item in raw_order:
+        if isinstance(item, str) and item and item not in ordered:
+            ordered.append(item)
+    return ordered
+
+
+def _durable_step_order_for_job(
+    job_id: str,
+    *,
+    action_run_repository: ActionRunRepository,
+    provider_call_repository: ProviderCallRepository,
+) -> list[str]:
+    first_seen: dict[str, tuple[datetime, int, str]] = {}
+    for call in provider_call_repository.list_for_job(job_id):
+        key = (call.started_at or call.created_at, 0, call.id)
+        existing = first_seen.get(call.step_id)
+        if existing is None or key < existing:
+            first_seen[call.step_id] = key
+    for action_run in action_run_repository.list_for_job(job_id):
+        key = (action_run.started_at or action_run.created_at, 1, action_run.id)
+        existing = first_seen.get(action_run.step_id)
+        if existing is None or key < existing:
+            first_seen[action_run.step_id] = key
+    return [step_id for step_id, _ in sorted(first_seen.items(), key=lambda item: item[1])]
+
+
+def _ordered_recovered_step_ids(
+    raw_steps: Mapping[str, Any],
+    *,
+    workflow_state: Mapping[str, Any],
+    job_id: str,
+    action_run_repository: ActionRunRepository,
+    provider_call_repository: ProviderCallRepository,
+    explicit_step_order: Sequence[str] | None = None,
+) -> list[str]:
+    valid_steps = {
+        step_id: raw_step_state
+        for step_id, raw_step_state in raw_steps.items()
+        if isinstance(step_id, str) and isinstance(raw_step_state, Mapping)
+    }
+    ordered: list[str] = []
+
+    def _append_valid(candidates: Sequence[str]) -> None:
+        for step_id in candidates:
+            if step_id in valid_steps and step_id not in ordered:
+                ordered.append(step_id)
+
+    _append_valid(_extract_persisted_step_order(workflow_state))
+    if explicit_step_order:
+        _append_valid(explicit_step_order)
+    if len(ordered) < len(valid_steps):
+        _append_valid(
+            _durable_step_order_for_job(
+                job_id,
+                action_run_repository=action_run_repository,
+                provider_call_repository=provider_call_repository,
+            )
+        )
+    if len(ordered) < len(valid_steps):
+        remaining = [step_id for step_id in valid_steps if step_id not in ordered]
+        remaining.sort(
+            key=lambda step_id: (
+                1
+                if _optional_str(valid_steps[step_id].get("status"))
+                == ActionRunStatus.failed.value
+                else 0
+            )
+        )
+        ordered.extend(remaining)
+    return ordered
+
+
 def _emit_recovered_workflow_events(
     recovery_session: Session,
     *,
     job_id: str,
     terminal_event_type: str | None,
     terminal_error_code: str | None,
+    step_order: Sequence[str] | None = None,
 ) -> ReplayTimestampSequencer:
     repository = JobRepository(recovery_session)
     action_run_repository = ActionRunRepository(recovery_session)
@@ -2373,10 +2503,16 @@ def _emit_recovered_workflow_events(
 
     workflow_state = record.metadata.get("workflow_state")
     raw_steps = workflow_state.get("steps") if isinstance(workflow_state, Mapping) else None
-    if isinstance(raw_steps, Mapping):
-        for step_id, raw_step_state in raw_steps.items():
-            if not isinstance(step_id, str) or not isinstance(raw_step_state, Mapping):
-                continue
+    if isinstance(workflow_state, Mapping) and isinstance(raw_steps, Mapping):
+        for step_id in _ordered_recovered_step_ids(
+            raw_steps,
+            workflow_state=workflow_state,
+            job_id=record.id,
+            action_run_repository=action_run_repository,
+            provider_call_repository=provider_call_repository,
+            explicit_step_order=step_order,
+        ):
+            raw_step_state = raw_steps[step_id]
             _emit_recovered_workflow_step_event(
                 event_log_repository,
                 record,

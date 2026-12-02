@@ -809,25 +809,72 @@ def _normalize_provider_call_snapshot(
 
 
 @pytest.mark.parametrize(
-    ("scenario_id", "kill_on_request", "paid"),
+    (
+        "product_id",
+        "scenario_id",
+        "frontend_id",
+        "input_payload",
+        "kill_on_request",
+        "paid",
+        "second_step_id",
+        "first_step_tokens",
+        "expected_jsonb_step_keys",
+    ),
     [
-        ("kernel_demo.single_action_smoke_v1", 1, True),
-        ("kernel_demo.multi_step_workflow_smoke_v1", 2, False),
+        ("kernel_demo", "kernel_demo.single_action_smoke_v1", "kernel_demo_ce", None, 1, True, None, None, ["extract"]),
+        (
+            "kernel_demo",
+            "kernel_demo.multi_step_workflow_smoke_v1",
+            "kernel_demo_ce",
+            None,
+            2,
+            False,
+            "detect_issues",
+            (120, 48, 168),
+            ["extract", "detect_issues"],
+        ),
+        (
+            "acceptance_builder",
+            "acceptance_builder.check_v1",
+            "web_mirror",
+            {
+                "brief_text": "Deliver automated PDF certificates in brand colors for every course.",
+                "deliverable_text": "Implemented certificate template and PDF generation service.",
+            },
+            2,
+            False,
+            "compare",
+            (220, 90, 310),
+            ["compare", "extract"],
+        ),
     ],
 )
 def test_sigkill_worker_during_provider_call_preserves_ledger_and_reconciles(
     runtime,
+    product_id: str,
     scenario_id: str,
+    frontend_id: str,
+    input_payload: dict[str, object] | None,
     kill_on_request: int,
     paid: bool,
+    second_step_id: str | None,
+    first_step_tokens: tuple[int, int, int] | None,
+    expected_jsonb_step_keys: list[str],
 ):
     factory, _, registry = runtime
+    start_changes: dict[str, object] = {
+        "product_id": product_id,
+        "scenario_id": scenario_id,
+        "frontend_id": frontend_id,
+    }
+    if input_payload is not None:
+        start_changes["input_payload"] = input_payload
     with transaction_boundary(factory) as session:
         acceptance = start(
             session,
             registry,
             allowance() if paid else None,
-            scenario_id=scenario_id,
+            **start_changes,
         )
     database_url = engine_from_session_factory(factory).url.render_as_string(hide_password=False)
     receipts: list[dict[str, object]] = []
@@ -875,8 +922,8 @@ def test_sigkill_worker_during_provider_call_preserves_ledger_and_reconciles(
                 completed_before_kill["input_tokens"],
                 completed_before_kill["output_tokens"],
                 completed_before_kill["total_tokens"],
-            ) == (120, 48, 168)
-            assert interrupted_before_kill["step_id"] == "detect_issues"
+            ) == first_step_tokens
+            assert interrupted_before_kill["step_id"] == second_step_id
             assert interrupted_before_kill["action_run_id"] != completed_before_kill["action_run_id"]
 
         assert worker._reconciler.reconcile_once() == 0
@@ -938,6 +985,13 @@ def test_sigkill_worker_during_provider_call_preserves_ledger_and_reconciles(
         assert interrupted_action["completed_at"] is not None
 
         workflow_state_after_first = job_row["metadata"]["workflow_state"]
+        assert list(workflow_state_after_first["steps"]) == expected_jsonb_step_keys
+        expected_step_order = (
+            [completed_before_kill["step_id"], interrupted_before_kill["step_id"]]
+            if completed_before_kill is not None
+            else [interrupted_before_kill["step_id"]]
+        )
+        assert workflow_state_after_first["step_order"] == expected_step_order
         assert workflow_state_after_first["result_artifact_id"] is None
         assert workflow_state_after_first["last_successful_output_artifact_id"] is None
         interrupted_step_state = workflow_state_after_first["steps"][
@@ -1028,34 +1082,44 @@ def test_sigkill_worker_during_provider_call_preserves_ledger_and_reconciles(
         ]
         expected_lifecycle = (
             [
-                "workflow.started",
-                "workflow.step_started",
-                "action.started",
-                "provider.request_started",
-                "provider.request_succeeded",
-                "action.succeeded",
-                "workflow.step_succeeded",
-                "workflow.step_started",
-                "action.started",
-                "provider.request_started",
-                "provider.request_failed",
-                "action.failed",
-                "workflow.step_failed",
-                "workflow.failed",
+                ("workflow.started", None),
+                ("workflow.step_started", completed_before_kill["step_id"]),
+                ("action.started", completed_before_kill["action_run_id"]),
+                ("provider.request_started", completed_before_kill["action_run_id"]),
+                ("provider.request_succeeded", completed_before_kill["action_run_id"]),
+                ("action.succeeded", completed_before_kill["action_run_id"]),
+                ("workflow.step_succeeded", completed_before_kill["step_id"]),
+                ("workflow.step_started", interrupted_before_kill["step_id"]),
+                ("action.started", interrupted_before_kill["action_run_id"]),
+                ("provider.request_started", interrupted_before_kill["action_run_id"]),
+                ("provider.request_failed", interrupted_before_kill["action_run_id"]),
+                ("action.failed", interrupted_before_kill["action_run_id"]),
+                ("workflow.step_failed", interrupted_before_kill["step_id"]),
+                ("workflow.failed", None),
             ]
             if completed_before_kill is not None
             else [
-                "workflow.started",
-                "workflow.step_started",
-                "action.started",
-                "provider.request_started",
-                "provider.request_failed",
-                "action.failed",
-                "workflow.step_failed",
-                "workflow.failed",
+                ("workflow.started", None),
+                ("workflow.step_started", interrupted_before_kill["step_id"]),
+                ("action.started", interrupted_before_kill["action_run_id"]),
+                ("provider.request_started", interrupted_before_kill["action_run_id"]),
+                ("provider.request_failed", interrupted_before_kill["action_run_id"]),
+                ("action.failed", interrupted_before_kill["action_run_id"]),
+                ("workflow.step_failed", interrupted_before_kill["step_id"]),
+                ("workflow.failed", None),
             ]
         )
-        assert [e["event_type"] for e in lifecycle_events] == expected_lifecycle
+        assert [
+            (
+                e["event_type"],
+                (
+                    e["properties"].get("step_id")
+                    if e["event_type"].startswith("workflow.step_")
+                    else e["action_run_id"]
+                ),
+            )
+            for e in lifecycle_events
+        ] == expected_lifecycle
         for earlier, later in zip(lifecycle_events, lifecycle_events[1:], strict=False):
             assert earlier["timestamp"] < later["timestamp"]
         if completed_before_kill is not None:
