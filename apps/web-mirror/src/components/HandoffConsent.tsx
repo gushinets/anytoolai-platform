@@ -27,8 +27,6 @@ import { chooseAttachSession, rememberAttachSession } from "../products/runtime/
 import { getClientStorage } from "../products/runtime/clientStorage";
 import { useIsomorphicLayoutEffect } from "../lib/useIsomorphicLayoutEffect";
 import { LanguageSwitcher, useHostT, useLocale, useProductT, type Locale } from "../i18n";
-import { readBriefPresentation } from "../products/briefDecoder/parseBriefDecoder";
-import { briefAnalysisLocale, briefMissingFields, briefReadiness } from "../products/briefDecoder/presentation";
 import styles from "./HandoffConsent.module.css";
 
 export type HandoffConsentProps = {
@@ -38,6 +36,7 @@ export type HandoffConsentProps = {
    * a page that can show that session (the route supplies it; this component must not import the
    * product registry). */
   canOpenTarget?: (productId: string, scenarioId: string) => boolean;
+  formatPreview?: (preview: HandoffPreview, locale: Locale) => Record<string, unknown>;
 };
 
 // A `Record<HandoffStatus, boolean>` literal, not a hand-written `Set` -- this fails to typecheck
@@ -138,9 +137,9 @@ function formatPreviewValue(value: unknown): string {
  * State machine for the backend-owned handoff consent page. Renders only the fields the backend
  * safe preview carries -- no provider/model, prompt, or raw artifact data ever reaches this
  * component. `preview.preview` is a bounded, config-mapped `dict[str, Any]` on the wire, so it is
- * rendered as key/value pairs, with typed presentation for Brief Decoder.
+ * rendered as key/value pairs, with optional formatting supplied by the host.
  */
-export function HandoffConsent({ client, handoffToken, canOpenTarget }: HandoffConsentProps) {
+export function HandoffConsent({ client, handoffToken, canOpenTarget, formatPreview }: HandoffConsentProps) {
   const paid = client.portalIdentity !== undefined;
   const identityCurrent = () => !client.portalIdentity || client.portalIdentity.isCurrent();
   const t = useProductT();
@@ -392,22 +391,7 @@ export function HandoffConsent({ client, handoffToken, canOpenTarget }: HandoffC
   }
 
   const { preview } = state;
-  const previewFields = Object.entries(preview.preview);
-  const briefPresentation = preview.sourceProductId === "brief_decoder"
-    ? readBriefPresentation(preview.preview.presentation)
-    : undefined;
-  const briefLocale = (briefPresentation && briefAnalysisLocale(briefPresentation)) ?? locale;
-  const previewEntries = briefPresentation
-    ? previewFields.filter(([key]) => key !== "presentation").map(([key, value]) => {
-        if (key === "summary") {
-          return [key, briefReadiness(briefPresentation, briefLocale)] as const;
-        }
-        if (key === "missing_fields") {
-          return [key, briefMissingFields(value, briefLocale).join(", ")] as const;
-        }
-        return [key, value] as const;
-      })
-    : previewFields;
+  const previewEntries = Object.entries(formatPreview?.(preview, locale) ?? preview.preview);
   return (
     <HandoffShell>
       <dl className={styles.details}>

@@ -6,9 +6,9 @@
 - Owner: agent
 - Linear: ANY-618
 - Created: 2026-12-01
-- Last updated: 2026-12-01
+- Last updated: 2026-12-02
 - Review date: 2026-12-01
-- Next action: review the compatibility fix and schedule the current v3 live acceptance when authorized.
+- Next action: review the handoff public contract and schedule v3 live acceptance when authorized.
 - Blocker: v3 live acceptance is pending. This pass was limited to offline checks.
 
 ## Goal
@@ -19,6 +19,17 @@ missing in B03-3 despite an explicit prohibition against inventing revenue or ma
 The stored A01 outputs showed both omissions before rendering or handoff.
 
 ## Implementation plan
+
+### Handoff public contract and frontend composition
+
+- Keep artifact and stored preview formats compatible with v2. Each route keeps its existing
+  content mapping and may explicitly opt into a closed readiness presentation contract
+  (boolean readiness and nullable validated language tag). Apply the shared public-field
+  validation and preview bounds to the selected payload.
+- Use product-owned preview formatting supplied through the consent route composition,
+  just as attach targets are supplied. Other products retain generic rendering.
+- Verify route opt-in, safe extra fields, invalid types, forbidden nested keys, legacy snapshots,
+  real Brief Decoder handoffs and locale switches. Preserve archived evidence and run offline.
 
 ### Result, presentation and evidence compatibility
 
@@ -66,6 +77,23 @@ Brief Decoder's extraction contract. Brief Decoder uses the structured A01 resul
 document, clipboard and consent.
 
 ## Validation
+
+### Handoff public contract and frontend composition
+
+- The route opts into a fixed readiness presentation contract. Projector metadata for
+  unselected routes remains private, and opted-in routes reject invalid types and internal
+  keys. The stored preview mapping and its byte budget remain independent of presentation.
+  Creation and readback use the same selection policy.
+- The shared consent consumes a formatter supplied by the route composition. Brief Decoder
+  owns the language and missing-field formatting. An architecture test guards shared imports
+  across all product directories.
+- Passed 68 handoff and preview-boundary tests (including PostgreSQL), 34 Brief Decoder API
+  tests, 1,247 product and evaluator tests, 134 frontend tests and 11 Chromium smoke tests.
+  Chromium covered the restored Russian result and unsupported-language German consent;
+  the final public-field validation and storage-bounds changes were rechecked through backend
+  tests. Config, architecture, documentation and generated-document checks passed.
+- The test ledger contained only 42 fake provider calls. Current v3 live acceptance remains
+  pending. No archived evidence was changed.
 
 ### Result, presentation and evidence compatibility
 

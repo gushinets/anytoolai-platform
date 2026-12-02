@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -12,6 +13,7 @@ from jsonschema import validate as validate_json_schema
 
 from anytoolai_platform_core.artifacts.canonical import (
     CanonicalArtifactError,
+    CanonicalWorkflowResult,
     resolve_canonical_workflow_result,
 )
 from anytoolai_platform_core.artifacts.repository import ArtifactRepository
@@ -23,6 +25,7 @@ from anytoolai_platform_core.common.literal_source import (
 )
 from anytoolai_platform_core.config.registry import ConfigRegistry
 from anytoolai_platform_core.handoffs.models import HandoffDefinition, HandoffRecord
+from anytoolai_platform_core.results.validation import contains_forbidden_key
 from anytoolai_platform_core.scenarios.models import ScenarioSessionStatus
 from anytoolai_platform_core.scenarios.repository import ScenarioSessionRepository
 from anytoolai_platform_core.structured_output.schemas import normalize_schema_mapping
@@ -105,9 +108,8 @@ class HandoffPayloadBuilder:
         context_payload = _apply_mapping(
             definition.context_mapping, normalized_artifact, allow_literal=True
         )
-        preview_payload = _safe_preview(
-            _apply_mapping(definition.preview_mapping, normalized_artifact, allow_literal=False)
-        )
+        # The persisted snapshot retains the original mapping and its size budget.
+        preview_payload = _public_preview(definition, canonical, for_storage=True)
         target_scenario = self._registry.get_scenario(definition.target_scenario_id)
         if target_scenario is None:
             raise HandoffPayloadError("target scenario is unavailable")
@@ -138,13 +140,25 @@ class HandoffPayloadBuilder:
 
     def preview_for_record(self, record: HandoffRecord) -> dict[str, Any]:
         scenario = self._registry.get_scenario(record.source_scenario_id)
-        if scenario is None or scenario.workflow_id not in self._registry.result_projectors:
+        definition = self._registry.get_handoff(record.handoff_definition_id)
+        has_projection = (
+            scenario is not None and scenario.workflow_id in self._registry.result_projectors
+        )
+        if not has_projection and not (definition and definition.preview_readiness):
+            if contains_forbidden_key(record.preview_payload):
+                return {}
             return dict(record.preview_payload)
 
-        definition = self._registry.get_handoff(record.handoff_definition_id)
+        if scenario is None:
+            return {}
         job = self._jobs.get(record.source_job_id)
         if (
             definition is None
+            or definition.source_product_id != record.source_product_id
+            or definition.source_scenario_id != record.source_scenario_id
+            or definition.target_product_id != record.target_product_id
+            or definition.target_scenario_id != record.target_scenario_id
+            or definition.target_frontend_id != record.target_frontend_id
             or job is None
             or job.workflow_id != scenario.workflow_id
             or job.product_id != record.source_product_id
@@ -158,15 +172,39 @@ class HandoffPayloadBuilder:
             canonical = resolve_canonical_workflow_result(
                 artifact=artifact, job=job, config_registry=self._registry
             )
-            preview = _apply_mapping(
-                definition.preview_mapping, canonical.normalized_output, allow_literal=False
-            )
-            if canonical.presentation:
-                preview["presentation"] = canonical.presentation
-            return _safe_preview(preview)
+            return _public_preview(definition, canonical)
         except (CanonicalArtifactError, HandoffPayloadError):
             # A saved preview may predate projection. It must not be used as a fallback verdict.
             return {}
+
+
+def _public_preview(
+    definition: HandoffDefinition, canonical: CanonicalWorkflowResult, *, for_storage: bool = False
+) -> dict[str, Any]:
+    preview = _apply_mapping(
+        definition.preview_mapping, canonical.normalized_output, allow_literal=False
+    )
+    if definition.preview_readiness:
+        presentation = canonical.presentation
+        if not isinstance(presentation, Mapping):
+            raise HandoffPayloadError("invalid public readiness presentation")
+        language = presentation.get("analysis_language")
+        ready = presentation.get("ready")
+        if (
+            "presentation" in preview
+            or contains_forbidden_key(presentation)
+            or type(ready) is not bool
+            or "analysis_language" not in presentation
+            or (language is not None and (
+                not isinstance(language, str)
+                or len(language) > PREVIEW_MAX_STRING_LENGTH
+                or not re.fullmatch(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*", language)
+            ))
+        ):
+            raise HandoffPayloadError("invalid public readiness presentation")
+        if not for_storage:
+            preview["presentation"] = {"ready": ready, "analysis_language": language}
+    return _safe_preview(preview)
 
 
 def _apply_mapping(
@@ -225,6 +263,8 @@ def _safe_preview(value: dict[str, Any]) -> dict[str, Any]:
     encoded = json.dumps(sanitized, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(encoded) > PREVIEW_MAX_BYTES:
         return {"summary": TRUNCATED}
+    if contains_forbidden_key(sanitized):
+        raise HandoffPayloadError("handoff preview contains internal fields")
     return sanitized
 
 

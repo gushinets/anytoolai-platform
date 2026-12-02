@@ -13,8 +13,8 @@ from anytoolai_platform_core.artifacts.models import ArtifactRecord
 from anytoolai_platform_core.config.registry import ConfigRegistry
 from anytoolai_platform_core.workflows.models import JobRecord
 
-# Defense-in-depth backstop: unlike handoffs (which only ever expose an explicit per-field
-# allowlist mapping), this endpoint returns the full normalized output object, and shipped
+# Defense-in-depth backstop for public results and consent previews. The Result API
+# returns the full normalized output object, and shipped
 # workflow output schemas may still declare `additionalProperties: true`. Reject output
 # containing a key name that matches an internal/unsafe marker at any nesting depth.
 #
@@ -106,16 +106,16 @@ _FORBIDDEN_OUTPUT_KEYS_CANONICAL = frozenset(
 )
 
 
-def _contains_forbidden_key(value: Any) -> bool:
+def contains_forbidden_key(value: Any) -> bool:
     if isinstance(value, Mapping):
         for key, nested in value.items():
             if _canonical_key(key) in _FORBIDDEN_OUTPUT_KEYS_CANONICAL:
                 return True
-            if _contains_forbidden_key(nested):
+            if contains_forbidden_key(nested):
                 return True
         return False
-    if isinstance(value, list):
-        return any(_contains_forbidden_key(item) for item in value)
+    if isinstance(value, (list, tuple)):
+        return any(contains_forbidden_key(item) for item in value)
     return False
 
 
@@ -126,7 +126,7 @@ def resolve_available_workflow_result(
     canonical = resolve_canonical_workflow_result(
         artifact=artifact, job=job, config_registry=config_registry
     )
-    if _contains_forbidden_key(canonical.normalized_output) or _contains_forbidden_key(
+    if contains_forbidden_key(canonical.normalized_output) or contains_forbidden_key(
         canonical.presentation
     ):
         raise CanonicalArtifactError("workflow result contains internal fields")

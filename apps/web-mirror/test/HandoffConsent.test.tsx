@@ -7,6 +7,7 @@ import { makeRoutedFetchClient } from "@anytoolai/ce-kit/test/testUtils/routedFe
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HandoffConsent } from "../src/components/HandoffConsent";
+import { formatHandoffPreview } from "../src/products/handoffPreviews";
 import { readAttachSessionId, rememberAttachSession } from "../src/products/runtime/attachSession";
 import { HANDOFF_MESSAGES } from "../src/components/handoffMessages";
 import { LOCALES } from "../src/i18n";
@@ -101,10 +102,37 @@ describe("HandoffConsent", () => {
         },
       }))],
     });
-    render(<HandoffConsent client={client} handoffToken="token_abc" />);
+    render(<HandoffConsent client={client} handoffToken="token_abc" formatPreview={formatHandoffPreview} />);
     await screen.findByText(summary);
     expect(screen.getByText(missing)).toBeTruthy();
     expect(screen.queryByText(/target_audience|analysis_language|[△✓]/)).toBeNull();
+  });
+
+  it("localizes named gaps in an old two-field Brief Decoder preview", async () => {
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, "de");
+    const { client } = makeRoutedClient({
+      [GUEST_IDENTITY_ROUTE]: [guestIdentityResponse()],
+      [PREVIEW_ROUTE]: [jsonResponse(200, previewPayload({
+        source_product_id: "brief_decoder",
+        preview: { summary: "Existing summary", missing_fields: ["budget", "target_audience"] },
+      }))],
+    });
+    render(<HandoffConsent client={client} handoffToken="token_abc" formatPreview={formatHandoffPreview} />);
+    await screen.findByText("Existing summary");
+    expect(screen.getByText("Budget, Zielgruppe")).toBeTruthy();
+  });
+
+  it("keeps generic previews intact for other products", async () => {
+    const { client } = makeRoutedClient({
+      [GUEST_IDENTITY_ROUTE]: [guestIdentityResponse()],
+      [PREVIEW_ROUTE]: [jsonResponse(200, previewPayload({
+        source_product_id: "kernel_demo",
+        preview: { summary: "Original summary", missing_fields: ["budget"] },
+      }))],
+    });
+    render(<HandoffConsent client={client} handoffToken="token_abc" formatPreview={formatHandoffPreview} />);
+    await screen.findByText("Original summary");
+    expect(screen.getByText("budget")).toBeTruthy();
   });
 
   it("re-localizes the capacity error and keeps the same handoff and guest retryable", async () => {

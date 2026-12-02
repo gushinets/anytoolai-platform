@@ -1,6 +1,6 @@
 import { isLocale, type Locale } from "../../i18n";
 import { BRIEF_DECODER_MESSAGES } from "./messages";
-import { BRIEF_FIELDS, type BriefDecoderResult, type BriefPresentation } from "./parseBriefDecoder";
+import { BRIEF_FIELDS, readBriefPresentation, type BriefDecoderResult, type BriefPresentation } from "./parseBriefDecoder";
 
 export function briefAnalysisLocale(presentation: BriefPresentation): Locale | undefined {
   const language = presentation.analysis_language?.split("-")[0]?.toLowerCase();
@@ -60,4 +60,20 @@ export function briefDocumentForDisplay(result: BriefDecoderResult, locale: Loca
         : section
     )),
   };
+}
+
+export function formatBriefConsentPreview(
+  preview: Record<string, unknown>, locale: Locale,
+): Record<string, unknown> {
+  const presentation = readBriefPresentation(preview.presentation);
+  const analysisLocale = (presentation && briefAnalysisLocale(presentation)) ?? locale;
+  const formatted = { ...preview };
+  delete formatted.presentation;
+  if (presentation && Object.hasOwn(formatted, "summary")) {
+    formatted.summary = briefReadiness(presentation, analysisLocale);
+  }
+  if (Object.hasOwn(formatted, "missing_fields")) {
+    formatted.missing_fields = briefMissingFields(formatted.missing_fields, analysisLocale).join(", ");
+  }
+  return formatted;
 }
