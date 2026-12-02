@@ -2519,6 +2519,7 @@ def test_downstream_rollback_commits_terminal_provider_events_atomically_in_phas
     with transaction_boundary(session_factory) as session:
         job = JobRepository(session).get(claimed_job.id)
         calls = ProviderCallRepository(session).list_for_job(claimed_job.id)
+        action_run = ActionRunRepository(session).get(calls[0].action_run_id)
         events = _event_rows(session)
 
     assert job is not None
@@ -2527,10 +2528,20 @@ def test_downstream_rollback_commits_terminal_provider_events_atomically_in_phas
     assert len(calls) == 1
     call = calls[0]
     assert call.status is ProviderCallStatus.succeeded
-    assert [ev["event_type"] for ev in events if ev["provider_call_id"] == call.id] == [
+    assert action_run is not None and action_run.status is ActionRunStatus.succeeded
+    assert [
+        ev["event_type"]
+        for ev in events
+        if ev["provider_call_id"] == call.id and ev["event_type"].startswith("provider.")
+    ] == [
         "provider.request_started",
         "provider.request_succeeded",
     ]
+    assert [
+        ev["event_type"]
+        for ev in events
+        if ev["provider_call_id"] == call.id and ev["event_type"] == "artifact.created"
+    ] == ["artifact.created"]
 
     monkeypatch.undo()
     recover_provider_call_events_after_rollback(session_factory, call.id)
@@ -2540,10 +2551,15 @@ def test_downstream_rollback_commits_terminal_provider_events_atomically_in_phas
         events_after_restart = [
             ev for ev in _event_rows(session) if ev["provider_call_id"] == call.id
         ]
-    assert [ev["event_type"] for ev in events_after_restart] == [
+    assert [
+        ev["event_type"] for ev in events_after_restart if ev["event_type"].startswith("provider.")
+    ] == [
         "provider.request_started",
         "provider.request_succeeded",
     ]
+    assert [
+        ev["event_type"] for ev in events_after_restart if ev["event_type"] == "artifact.created"
+    ] == ["artifact.created"]
 
 
 def test_cancel_and_success_rollback_commit_provider_events_atomically_in_phase_40(
@@ -2628,20 +2644,37 @@ def test_cancel_and_success_rollback_commit_provider_events_atomically_in_phase_
         persisted_success = JobRepository(session).get(success_job.id)
         cancel_call = ProviderCallRepository(session).list_for_job(cancel_job.id)[0]
         success_call = ProviderCallRepository(session).list_for_job(success_job.id)[0]
+        cancel_action = ActionRunRepository(session).get(cancel_call.action_run_id)
+        success_action = ActionRunRepository(session).get(success_call.action_run_id)
         events = _event_rows(session)
 
     assert persisted_cancel is not None and persisted_cancel.status is JobStatus.canceled
     assert persisted_success is not None and persisted_success.status is JobStatus.succeeded
     assert cancel_call.status is ProviderCallStatus.failed
     assert success_call.status is ProviderCallStatus.succeeded
-    assert [ev["event_type"] for ev in events if ev["provider_call_id"] == cancel_call.id] == [
+    assert cancel_action is not None and cancel_action.status is ActionRunStatus.failed
+    assert success_action is not None and success_action.status is ActionRunStatus.succeeded
+    assert [
+        ev["event_type"]
+        for ev in events
+        if ev["provider_call_id"] == cancel_call.id and ev["event_type"].startswith("provider.")
+    ] == [
         "provider.request_started",
         "provider.request_failed",
     ]
-    assert [ev["event_type"] for ev in events if ev["provider_call_id"] == success_call.id] == [
+    assert [
+        ev["event_type"]
+        for ev in events
+        if ev["provider_call_id"] == success_call.id and ev["event_type"].startswith("provider.")
+    ] == [
         "provider.request_started",
         "provider.request_succeeded",
     ]
+    assert [
+        ev["event_type"]
+        for ev in events
+        if ev["provider_call_id"] == success_call.id and ev["event_type"] == "artifact.created"
+    ] == ["artifact.created"]
 
 
 def test_workflow_runner_bypasses_step_retry_on_terminal_provider_event_error_and_replays_events(
@@ -2814,4 +2847,310 @@ def test_workflow_runner_normal_success_commit_backfills_missing_provider_events
     ]
 
 
+def test_mark_failed_after_hard_crash_post_provider_finish_marks_step_failed_without_artifact(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    """If SIGKILL happens after durable provider finish(succeeded) on the sole step,
+    the provider call stays succeeded while reconstructed action/step rows fail cleanly
+    with output_artifact_id=None and correlated workflow.step_failed."""
+    with transaction_boundary(session_factory) as session:
+        context = _base_context()
+        _seed_context_scenario(session, context)
+        job = _create_claimed_extract_job(session)
+        call = ProviderCallRepository(session).create(
+            ProviderCallRecord(
+                tenant_id=job.tenant_id,
+                region=job.region,
+                product_id=job.product_id,
+                frontend_id=job.frontend_id,
+                scenario_session_id=job.scenario_session_id,
+                job_id=job.id,
+                action_run_id="action_run_post_finish_kill",
+                workflow_id=job.workflow_id,
+                workflow_version=job.workflow_version,
+                step_id="extract",
+                action_type="text.extract_structured_fields",
+                action_config_id="kernel_demo.extract_structured_fields_v1",
+                provider_policy_ref="default_fake_provider_v1",
+                provider="fake",
+                model="fake-extract",
+                gateway_backend="fake",
+                gateway_model="fake-extract",
+                semantic_attempt_index=1,
+                transport_attempt_index=1,
+                physical_call_index=1,
+                status=ProviderCallStatus.succeeded,
+                input_tokens=100,
+                output_tokens=25,
+                total_tokens=125,
+                started_at=utc_now(),
+                completed_at=utc_now(),
+            )
+        )
 
+    with transaction_boundary(session_factory) as session:
+        stored_job = JobRepository(session).get(job.id)
+        assert stored_job is not None
+        WorkflowJobService(
+            JobRepository(session),
+            EventEmitter(EventLogRepository(session)),
+        ).mark_failed(
+            replace(stored_job, error_message_safe="Worker lease lost."),
+            error_code="worker_lease_lost",
+        )
+
+    with transaction_boundary(session_factory) as session:
+        final_job = JobRepository(session).get(job.id)
+        action_run = ActionRunRepository(session).get(call.action_run_id)
+        stored_call = ProviderCallRepository(session).get(call.id)
+        events = _job_events(session, job.id)
+
+    assert final_job is not None and final_job.status is JobStatus.failed
+    assert stored_call is not None and stored_call.status is ProviderCallStatus.succeeded
+    assert action_run is not None
+    assert action_run.status is ActionRunStatus.failed
+    assert action_run.error_code == "worker_lease_lost"
+    assert action_run.output_artifact_id is None
+    step_state = final_job.metadata["workflow_state"]["steps"]["extract"]
+    assert step_state["status"] == ActionRunStatus.failed.value
+    assert step_state["last_action_run_id"] == call.action_run_id
+    assert step_state["output_artifact_id"] is None
+    assert step_state["error_code"] == "worker_lease_lost"
+    assert [ev["event_type"] for ev in events] == [
+        "workflow.started",
+        "workflow.step_started",
+        "action.started",
+        "provider.request_started",
+        "provider.request_succeeded",
+        "action.failed",
+        "workflow.step_failed",
+        "workflow.failed",
+    ]
+    _assert_strictly_increasing_event_timestamps(events)
+    step_failed = next(ev for ev in events if ev["event_type"] == "workflow.step_failed")
+    assert step_failed["action_run_id"] == call.action_run_id
+    assert step_failed["artifact_id"] is None
+    assert step_failed["properties"].get("output_artifact_id") is None
+
+
+def test_mark_canceled_reconstructs_missing_action_runs_and_step_events_idempotently(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    with transaction_boundary(session_factory) as session:
+        context = _base_context()
+        _seed_context_scenario(session, context)
+        job = _create_claimed_extract_job(session)
+        call = ProviderCallRepository(session).create(
+            ProviderCallRecord(
+                tenant_id=job.tenant_id,
+                region=job.region,
+                product_id=job.product_id,
+                frontend_id=job.frontend_id,
+                scenario_session_id=job.scenario_session_id,
+                job_id=job.id,
+                action_run_id="action_run_canceled_reconstruct",
+                workflow_id=job.workflow_id,
+                workflow_version=job.workflow_version,
+                step_id="extract",
+                action_type="text.extract_structured_fields",
+                action_config_id="kernel_demo.extract_structured_fields_v1",
+                provider_policy_ref="default_fake_provider_v1",
+                provider="fake",
+                model="fake-extract",
+                gateway_backend="fake",
+                gateway_model="fake-extract",
+                semantic_attempt_index=1,
+                transport_attempt_index=1,
+                physical_call_index=1,
+                status=ProviderCallStatus.running,
+                started_at=utc_now(),
+            )
+        )
+
+    with transaction_boundary(session_factory) as session:
+        stored_job = JobRepository(session).get(job.id)
+        assert stored_job is not None
+        WorkflowJobService(
+            JobRepository(session),
+            EventEmitter(EventLogRepository(session)),
+        ).mark_canceled(stored_job)
+
+    with transaction_boundary(session_factory) as session:
+        final_job = JobRepository(session).get(job.id)
+        action_run = ActionRunRepository(session).get(call.action_run_id)
+        stored_call = ProviderCallRepository(session).get(call.id)
+        events_first = _job_events(session, job.id)
+
+    assert final_job is not None and final_job.status is JobStatus.canceled
+    assert stored_call is not None and stored_call.status is ProviderCallStatus.failed
+    assert stored_call.error_code == "workflow_execution_cancelled"
+    assert action_run is not None
+    assert action_run.status is ActionRunStatus.failed
+    assert action_run.error_code == "action_execution_cancelled"
+    assert action_run.output_artifact_id is None
+    step_state = final_job.metadata["workflow_state"]["steps"]["extract"]
+    assert step_state["status"] == ActionRunStatus.failed.value
+    assert step_state["last_action_run_id"] == call.action_run_id
+    assert step_state["output_artifact_id"] is None
+    assert step_state["error_code"] == "workflow_execution_cancelled"
+    assert [ev["event_type"] for ev in events_first] == [
+        "workflow.started",
+        "workflow.step_started",
+        "action.started",
+        "provider.request_started",
+        "provider.request_failed",
+        "action.failed",
+        "workflow.step_failed",
+        "workflow.canceled",
+    ]
+    _assert_strictly_increasing_event_timestamps(events_first)
+
+    # Repeat reconciliation must be completely idempotent.
+    with transaction_boundary(session_factory) as session:
+        runner_module.close_and_reconcile_job_provider_calls(
+            session,
+            job_id=job.id,
+            completed_at=final_job.completed_at,
+            fallback_error_code="workflow_execution_cancelled",
+            emit_terminal_workflow_event=True,
+        )
+    with transaction_boundary(session_factory) as session:
+        assert _job_events(session, job.id) == events_first
+
+
+def test_reconstruct_workflow_retry_same_step_and_preserve_existing_action_run(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    """Two action_runs on the same step (workflow retry) reconstruct attempt_count=2,
+    retry_count=1, mark the earlier retry attempt failed even if its provider call
+    succeeded, and never overwrite an already-persisted terminal action_run row."""
+    t0 = utc_now()
+    with transaction_boundary(session_factory) as session:
+        context = _base_context()
+        _seed_context_scenario(session, context)
+        job = _create_claimed_extract_job(session)
+        # First attempt already exists in action_runs with specific custom error_code
+        existing_first = ActionRunRepository(session).create(
+            ActionRunRecord(
+                id="action_run_retry_1",
+                tenant_id=job.tenant_id,
+                region=job.region,
+                product_id=job.product_id,
+                frontend_id=job.frontend_id,
+                scenario_session_id=job.scenario_session_id,
+                job_id=job.id,
+                workflow_id=job.workflow_id,
+                step_id="extract",
+                action_type="text.extract_structured_fields",
+                action_config_id="kernel_demo.extract_structured_fields_v1",
+                status=ActionRunStatus.failed,
+                error_code="structured_output_validation_failed",
+                created_at=t0,
+                started_at=t0,
+                completed_at=t0,
+                metadata={"workflow_version": job.workflow_version},
+            )
+        )
+        repo = ProviderCallRepository(session)
+        repo.create(
+            ProviderCallRecord(
+                tenant_id=job.tenant_id,
+                region=job.region,
+                product_id=job.product_id,
+                frontend_id=job.frontend_id,
+                scenario_session_id=job.scenario_session_id,
+                job_id=job.id,
+                action_run_id=existing_first.id,
+                workflow_id=job.workflow_id,
+                workflow_version=job.workflow_version,
+                step_id="extract",
+                action_type="text.extract_structured_fields",
+                action_config_id="kernel_demo.extract_structured_fields_v1",
+                provider_policy_ref="default_fake_provider_v1",
+                provider="fake",
+                model="fake-extract",
+                gateway_backend="fake",
+                gateway_model="fake-extract",
+                semantic_attempt_index=1,
+                transport_attempt_index=1,
+                physical_call_index=1,
+                status=ProviderCallStatus.succeeded,
+                started_at=t0,
+                completed_at=t0,
+            )
+        )
+        # Second attempt has no action_run row (rolled back) and its call is stranded running
+        repo.create(
+            ProviderCallRecord(
+                tenant_id=job.tenant_id,
+                region=job.region,
+                product_id=job.product_id,
+                frontend_id=job.frontend_id,
+                scenario_session_id=job.scenario_session_id,
+                job_id=job.id,
+                action_run_id="action_run_retry_2",
+                workflow_id=job.workflow_id,
+                workflow_version=job.workflow_version,
+                step_id="extract",
+                action_type="text.extract_structured_fields",
+                action_config_id="kernel_demo.extract_structured_fields_v1",
+                provider_policy_ref="default_fake_provider_v1",
+                provider="fake",
+                model="fake-extract",
+                gateway_backend="fake",
+                gateway_model="fake-extract",
+                semantic_attempt_index=1,
+                transport_attempt_index=1,
+                physical_call_index=1,
+                status=ProviderCallStatus.running,
+                started_at=t0 + timedelta(seconds=1),
+            )
+        )
+
+    with transaction_boundary(session_factory) as session:
+        stored_job = JobRepository(session).get(job.id)
+        assert stored_job is not None
+        WorkflowJobService(
+            JobRepository(session),
+            EventEmitter(EventLogRepository(session)),
+        ).mark_failed(
+            replace(stored_job, error_message_safe="Worker lease lost."),
+            error_code="worker_lease_lost",
+        )
+
+    with transaction_boundary(session_factory) as session:
+        final_job = JobRepository(session).get(job.id)
+        first_after = ActionRunRepository(session).get("action_run_retry_1")
+        second_after = ActionRunRepository(session).get("action_run_retry_2")
+        events = _job_events(session, job.id)
+
+    assert final_job is not None
+    # Existing terminal action_run row was preserved untouched.
+    assert first_after is not None
+    assert first_after.error_code == "structured_output_validation_failed"
+    # Second missing action_run row was reconstructed.
+    assert second_after is not None
+    assert second_after.status is ActionRunStatus.failed
+    assert second_after.error_code == "worker_lease_lost"
+    assert second_after.output_artifact_id is None
+    expected_attempts = 2
+    step_state = final_job.metadata["workflow_state"]["steps"]["extract"]
+    assert step_state["attempt_count"] == expected_attempts
+    assert step_state["retry_count"] == 1
+    assert step_state["last_action_run_id"] == "action_run_retry_2"
+    assert step_state["output_artifact_id"] is None
+    assert [ev["event_type"] for ev in events] == [
+        "workflow.started",
+        "workflow.step_started",
+        "action.started",
+        "provider.request_started",
+        "provider.request_succeeded",
+        "action.failed",
+        "action.started",
+        "provider.request_started",
+        "provider.request_failed",
+        "action.failed",
+        "workflow.step_failed",
+        "workflow.failed",
+    ]
+    _assert_strictly_increasing_event_timestamps(events)

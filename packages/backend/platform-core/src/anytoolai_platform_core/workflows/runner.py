@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import sqlalchemy as sa
@@ -21,6 +21,7 @@ from anytoolai_platform_core.artifacts.correlation import (
 from anytoolai_platform_core.artifacts.models import ArtifactRecord, ArtifactStatus
 from anytoolai_platform_core.artifacts.repository import ArtifactRepository
 from anytoolai_platform_core.artifacts.service import ArtifactService
+from anytoolai_platform_core.atom_lab.repository import AtomLabRunRepository
 from anytoolai_platform_core.common.errors import PlatformError
 from anytoolai_platform_core.common.metadata import metadata_str
 from anytoolai_platform_core.common.time import utc_now
@@ -43,7 +44,7 @@ from anytoolai_platform_core.providers.gateway.recovery import (
     clear_session_ledger_error,
     clear_session_provider_event_error,
     clear_session_step_action_run,
-    close_and_replay_job_provider_calls,
+    close_job_provider_calls,
     extract_ledger_error,
     extract_provider_event_error,
     extract_session_cancellation,
@@ -52,6 +53,7 @@ from anytoolai_platform_core.providers.gateway.recovery import (
     record_session_cancellation,
     replay_job_provider_events,
 )
+from anytoolai_platform_core.providers.models import ProviderCallRecord, ProviderCallStatus
 from anytoolai_platform_core.providers.repository import ProviderCallRepository
 from anytoolai_platform_core.quotas.exhaustion import enqueue_exhaustion
 from anytoolai_platform_core.quotas.finalization import finalize_success, release_execution
@@ -175,28 +177,12 @@ class WorkflowJobService:
     ) -> JobRecord:
         replay = self._metered_terminal_replay(record, expected=JobStatus.running)
         if replay is not None:
-            if replay.status is JobStatus.failed:
-                matching_ledger_error = (
-                    ledger_error
-                    if ledger_error is not None and replay.error_code == ledger_error.code
-                    else None
-                )
-                replay_error_code = replay.error_code or error_code
-                close_and_replay_job_provider_calls(
-                    self._repository.session,
-                    job_id=replay.id,
-                    completed_at=replay.completed_at or record.completed_at,
-                    ledger_error=matching_ledger_error,
-                    fallback_error_code=replay_error_code,
-                    fallback_error_message_safe=(
-                        WORKER_LEASE_LOST_PROVIDER_MESSAGE
-                        if replay_error_code == "worker_lease_lost"
-                        else UNRECORDED_PROVIDER_OUTCOME_MESSAGE
-                    ),
-                )
-            else:
-                replay_job_provider_events(self._repository.session, job_id=replay.id)
-            return replay
+            return self._reconcile_already_terminal_job(
+                replay,
+                fallback_error_code=error_code,
+                completed_at=replay.completed_at or record.completed_at,
+                ledger_error=ledger_error,
+            )
 
         if ledger_error is not None and record.consumption_mode is not JobConsumptionMode.reserved:
             current = self._repository.get(record.id, for_update=True)
@@ -205,14 +191,12 @@ class WorkflowJobService:
                 and current.status is JobStatus.failed
                 and current.error_code == ledger_error.code
             ):
-                close_and_replay_job_provider_calls(
-                    self._repository.session,
-                    job_id=current.id,
+                return self._reconcile_already_terminal_job(
+                    current,
+                    fallback_error_code=current.error_code or error_code,
                     completed_at=current.completed_at or record.completed_at,
                     ledger_error=ledger_error,
-                    fallback_error_code=current.error_code or error_code,
                 )
-                return current
 
         failed_record = replace(
             record,
@@ -222,7 +206,7 @@ class WorkflowJobService:
             completed_at=record.completed_at or utc_now(),
         )
         updated = self._repository.mark_failed(failed_record)
-        close_and_replay_job_provider_calls(
+        reconciliation = close_and_reconcile_job_provider_calls(
             self._repository.session,
             job_id=updated.id,
             completed_at=updated.completed_at,
@@ -233,9 +217,15 @@ class WorkflowJobService:
                 if error_code == "worker_lease_lost"
                 else UNRECORDED_PROVIDER_OUTCOME_MESSAGE
             ),
+            emit_terminal_workflow_event=False,
         )
+        if reconciliation.job is not None:
+            updated = reconciliation.job
         if updated.consumption_mode is JobConsumptionMode.reserved:
             release_execution(self._repository.session, updated.id)
+        updated, terminal_timestamp = self._advance_terminal_timestamp(
+            updated, reconciliation.timestamp_sequencer
+        )
         self._event_emitter.emit(
             "workflow.failed",
             _context_from_record(updated),
@@ -244,6 +234,7 @@ class WorkflowJobService:
                 "error_code": error_code,
                 "workflow_version": updated.workflow_version,
             },
+            timestamp=terminal_timestamp,
         )
         return updated
 
@@ -281,54 +272,96 @@ class WorkflowJobService:
     ) -> JobRecord:
         replay = self._metered_terminal_replay(record, expected=JobStatus.running)
         if replay is not None:
-            if replay.status is JobStatus.canceled:
-                close_and_replay_job_provider_calls(
-                    self._repository.session,
-                    job_id=replay.id,
-                    completed_at=replay.completed_at or record.completed_at,
-                    ledger_error=ledger_error,
-                    fallback_error_code="workflow_execution_cancelled",
-                )
-            elif replay.status is JobStatus.failed:
-                matching_ledger_error = (
-                    ledger_error
-                    if ledger_error is not None and replay.error_code == ledger_error.code
-                    else None
-                )
-                replay_error_code = replay.error_code or "workflow_execution_failed"
-                close_and_replay_job_provider_calls(
-                    self._repository.session,
-                    job_id=replay.id,
-                    completed_at=replay.completed_at or record.completed_at,
-                    ledger_error=matching_ledger_error,
-                    fallback_error_code=replay_error_code,
-                    fallback_error_message_safe=(
-                        WORKER_LEASE_LOST_PROVIDER_MESSAGE
-                        if replay_error_code == "worker_lease_lost"
-                        else UNRECORDED_PROVIDER_OUTCOME_MESSAGE
-                    ),
-                )
-            else:
-                replay_job_provider_events(self._repository.session, job_id=replay.id)
-            return replay
+            return self._reconcile_already_terminal_job(
+                replay,
+                fallback_error_code="workflow_execution_cancelled",
+                completed_at=replay.completed_at or record.completed_at,
+                ledger_error=ledger_error,
+            )
 
         updated = self._repository.mark_canceled(record)
-        close_and_replay_job_provider_calls(
+        reconciliation = close_and_reconcile_job_provider_calls(
             self._repository.session,
             job_id=updated.id,
             completed_at=updated.completed_at,
             ledger_error=ledger_error,
             fallback_error_code="workflow_execution_cancelled",
+            emit_terminal_workflow_event=False,
         )
+        if reconciliation.job is not None:
+            updated = reconciliation.job
         if updated.consumption_mode is JobConsumptionMode.reserved:
             release_execution(self._repository.session, updated.id)
+        updated, terminal_timestamp = self._advance_terminal_timestamp(
+            updated, reconciliation.timestamp_sequencer
+        )
         self._event_emitter.emit(
             "workflow.canceled",
             _context_from_record(updated),
             result_status=updated.status.value,
             properties={"workflow_version": updated.workflow_version},
+            timestamp=terminal_timestamp,
         )
         return updated
+
+    def _reconcile_already_terminal_job(
+        self,
+        stored: JobRecord,
+        *,
+        fallback_error_code: str,
+        completed_at: datetime | None,
+        ledger_error: ProviderCallLedgerError | None,
+    ) -> JobRecord:
+        if stored.status is JobStatus.failed:
+            matching_ledger_error = (
+                ledger_error
+                if ledger_error is not None and stored.error_code == ledger_error.code
+                else None
+            )
+            replay_error_code = stored.error_code or fallback_error_code
+            reconciliation = close_and_reconcile_job_provider_calls(
+                self._repository.session,
+                job_id=stored.id,
+                completed_at=completed_at,
+                ledger_error=matching_ledger_error,
+                fallback_error_code=replay_error_code,
+                fallback_error_message_safe=(
+                    WORKER_LEASE_LOST_PROVIDER_MESSAGE
+                    if replay_error_code == "worker_lease_lost"
+                    else UNRECORDED_PROVIDER_OUTCOME_MESSAGE
+                ),
+                emit_terminal_workflow_event=True,
+            )
+            return reconciliation.job or stored
+        if stored.status is JobStatus.canceled:
+            reconciliation = close_and_reconcile_job_provider_calls(
+                self._repository.session,
+                job_id=stored.id,
+                completed_at=completed_at,
+                ledger_error=ledger_error,
+                fallback_error_code="workflow_execution_cancelled",
+                emit_terminal_workflow_event=True,
+            )
+            return reconciliation.job or stored
+        reconciled_job, _ = reconcile_job_provider_history(
+            self._repository.session,
+            job_id=stored.id,
+            fallback_error_code=fallback_error_code,
+            emit_terminal_workflow_event=True,
+        )
+        return reconciled_job or stored
+
+    def _advance_terminal_timestamp(
+        self,
+        updated: JobRecord,
+        timestamp_sequencer: ReplayTimestampSequencer | None,
+    ) -> tuple[JobRecord, datetime | None]:
+        if timestamp_sequencer is None:
+            return updated, None
+        terminal_timestamp = timestamp_sequencer.next(updated.completed_at or utc_now())
+        if updated.completed_at is None or updated.completed_at < terminal_timestamp:
+            updated = self._repository.update(replace(updated, completed_at=terminal_timestamp))
+        return updated, terminal_timestamp
 
     def _metered_terminal_replay(
         self, record: JobRecord, *, expected: JobStatus
@@ -1446,6 +1479,51 @@ def _release_terminal_recovery_reservation(
     return False
 
 
+def _reconcile_terminal_recovery_job(
+    session: Session,
+    existing: JobRecord,
+    *,
+    fallback_completed_at: datetime | None,
+    ledger_error: ProviderCallLedgerError | None,
+) -> None:
+    if existing.status is JobStatus.failed:
+        matching_ledger_error = (
+            ledger_error
+            if ledger_error is not None and existing.error_code == ledger_error.code
+            else None
+        )
+        replay_error_code = existing.error_code or "workflow_execution_failed"
+        close_and_reconcile_job_provider_calls(
+            session,
+            job_id=existing.id,
+            completed_at=existing.completed_at or fallback_completed_at,
+            ledger_error=matching_ledger_error,
+            fallback_error_code=replay_error_code,
+            fallback_error_message_safe=(
+                WORKER_LEASE_LOST_PROVIDER_MESSAGE
+                if replay_error_code == "worker_lease_lost"
+                else UNRECORDED_PROVIDER_OUTCOME_MESSAGE
+            ),
+            emit_terminal_workflow_event=False,
+        )
+        return
+    if existing.status is JobStatus.canceled:
+        close_and_reconcile_job_provider_calls(
+            session,
+            job_id=existing.id,
+            completed_at=existing.completed_at or fallback_completed_at,
+            ledger_error=ledger_error,
+            fallback_error_code="workflow_execution_cancelled",
+            emit_terminal_workflow_event=False,
+        )
+        return
+    reconcile_job_provider_history(
+        session,
+        job_id=existing.id,
+        emit_terminal_workflow_event=False,
+    )
+
+
 def _recover_failed_workflow_row_after_rollback(
     recovery_session_factory: Any,
     record: JobRecord,
@@ -1460,27 +1538,13 @@ def _recover_failed_workflow_row_after_rollback(
 
         existing = repository.get(record.id, for_update=True)
         if _release_terminal_recovery_reservation(recovery_session, record, existing):
-            if existing is not None and existing.status is JobStatus.failed:
-                matching_ledger_error = (
-                    ledger_error
-                    if ledger_error is not None and existing.error_code == ledger_error.code
-                    else None
-                )
-                replay_error_code = existing.error_code or "workflow_execution_failed"
-                close_and_replay_job_provider_calls(
+            if existing is not None:
+                _reconcile_terminal_recovery_job(
                     recovery_session,
-                    job_id=record.id,
-                    completed_at=existing.completed_at or record.completed_at,
-                    ledger_error=matching_ledger_error,
-                    fallback_error_code=replay_error_code,
-                    fallback_error_message_safe=(
-                        WORKER_LEASE_LOST_PROVIDER_MESSAGE
-                        if replay_error_code == "worker_lease_lost"
-                        else UNRECORDED_PROVIDER_OUTCOME_MESSAGE
-                    ),
+                    existing,
+                    fallback_completed_at=record.completed_at,
+                    ledger_error=ledger_error,
                 )
-            elif existing is not None:
-                replay_job_provider_events(recovery_session, job_id=record.id)
             return
         recovered_record = _rebuild_failed_workflow_record_for_recovery(
             record,
@@ -1513,7 +1577,7 @@ def _recover_failed_workflow_row_after_rollback(
             else None
         )
         recovered_error_code = recovered_record.error_code or "workflow_execution_failed"
-        close_and_replay_job_provider_calls(
+        close_and_reconcile_job_provider_calls(
             recovery_session,
             job_id=record.id,
             completed_at=recovered_record.completed_at,
@@ -1524,6 +1588,7 @@ def _recover_failed_workflow_row_after_rollback(
                 if recovered_error_code == "worker_lease_lost"
                 else UNRECORDED_PROVIDER_OUTCOME_MESSAGE
             ),
+            emit_terminal_workflow_event=False,
         )
 
         if record.consumption_mode is JobConsumptionMode.reserved:
@@ -1544,35 +1609,13 @@ def _recover_canceled_workflow_row_after_rollback(
 
         existing = repository.get(record.id, for_update=True)
         if _release_terminal_recovery_reservation(recovery_session, record, existing):
-            if existing is not None and existing.status is JobStatus.canceled:
-                close_and_replay_job_provider_calls(
+            if existing is not None:
+                _reconcile_terminal_recovery_job(
                     recovery_session,
-                    job_id=record.id,
-                    completed_at=existing.completed_at or record.completed_at,
+                    existing,
+                    fallback_completed_at=record.completed_at,
                     ledger_error=ledger_error,
-                    fallback_error_code="workflow_execution_cancelled",
                 )
-            elif existing is not None and existing.status is JobStatus.failed:
-                matching_ledger_error = (
-                    ledger_error
-                    if ledger_error is not None and existing.error_code == ledger_error.code
-                    else None
-                )
-                replay_error_code = existing.error_code or "workflow_execution_failed"
-                close_and_replay_job_provider_calls(
-                    recovery_session,
-                    job_id=record.id,
-                    completed_at=existing.completed_at or record.completed_at,
-                    ledger_error=matching_ledger_error,
-                    fallback_error_code=replay_error_code,
-                    fallback_error_message_safe=(
-                        WORKER_LEASE_LOST_PROVIDER_MESSAGE
-                        if replay_error_code == "worker_lease_lost"
-                        else UNRECORDED_PROVIDER_OUTCOME_MESSAGE
-                    ),
-                )
-            elif existing is not None:
-                replay_job_provider_events(recovery_session, job_id=record.id)
             return
         if existing is None or existing.status not in {JobStatus.running, JobStatus.canceled}:
             return
@@ -1597,12 +1640,13 @@ def _recover_canceled_workflow_row_after_rollback(
         else:
             stored = repository.update(recovered_record)
 
-        close_and_replay_job_provider_calls(
+        close_and_reconcile_job_provider_calls(
             recovery_session,
             job_id=record.id,
             completed_at=stored.completed_at,
             ledger_error=ledger_error,
             fallback_error_code="workflow_execution_cancelled",
+            emit_terminal_workflow_event=False,
         )
 
         if record.consumption_mode is JobConsumptionMode.reserved:
@@ -1655,7 +1699,11 @@ def _recover_succeeded_workflow_row_after_rollback(
                             failed_step=None,
                         )
                     )
-                replay_job_provider_events(recovery_session, job_id=record.id)
+                reconcile_job_provider_history(
+                    recovery_session,
+                    job_id=record.id,
+                    emit_terminal_workflow_event=False,
+                )
         except Exception:
             # A failed/unknown recovery is resolved from durable state again. Preserve child
             # history and causal backfill even when publication itself cannot be recovered.
@@ -1698,7 +1746,11 @@ def _recover_succeeded_workflow_row_after_rollback(
             raise RuntimeError(
                 f"job {record.id} cannot recover succeeded workflow from {existing.status.value}"
             )
-        replay_job_provider_events(recovery_session, job_id=record.id)
+        reconcile_job_provider_history(
+            recovery_session,
+            job_id=record.id,
+            emit_terminal_workflow_event=False,
+        )
 
 
 def _require_recoverable_result_artifact(
@@ -1899,13 +1951,385 @@ def _sanitize_workflow_step_state_for_recovery(
     return recovered_step
 
 
+@dataclass(frozen=True)
+class JobProviderReconciliationResult:
+    closed_calls: int
+    job: JobRecord | None
+    timestamp_sequencer: ReplayTimestampSequencer | None
+
+
+def close_and_reconcile_job_provider_calls(
+    session: Session,
+    *,
+    job_id: str,
+    completed_at: datetime | None,
+    ledger_error: ProviderCallLedgerError | None = None,
+    fallback_error_code: str = "workflow_execution_failed",
+    fallback_error_message_safe: str = UNRECORDED_PROVIDER_OUTCOME_MESSAGE,
+    emit_terminal_workflow_event: bool = False,
+) -> JobProviderReconciliationResult:
+    """Close stranded running provider calls and reconcile rolled-back action/step history.
+
+    Must be called under the job row lock inside the transaction committing job failure,
+    cancellation, or already-terminal replay. Acquires the per-job ledger advisory lock,
+    closes any still-`running` durable `provider_calls` rows, reconstructs any missing
+    `action_runs` and `jobs.metadata.workflow_state` steps from durable provider call
+    dimensions (never inventing missing artifacts), and replays missing workflow/step/
+    action/provider lifecycle events in causal order within the same transaction.
+    """
+    closed = close_job_provider_calls(
+        session,
+        job_id=job_id,
+        completed_at=completed_at,
+        ledger_error=ledger_error,
+        fallback_error_code=fallback_error_code,
+        fallback_error_message_safe=fallback_error_message_safe,
+    )
+    reconciled_job, timestamp_sequencer = reconcile_job_provider_history(
+        session,
+        job_id=job_id,
+        fallback_error_code=fallback_error_code,
+        emit_terminal_workflow_event=emit_terminal_workflow_event,
+    )
+    return JobProviderReconciliationResult(
+        closed_calls=closed,
+        job=reconciled_job,
+        timestamp_sequencer=timestamp_sequencer,
+    )
+
+
+def reconcile_job_provider_history(
+    session: Session,
+    *,
+    job_id: str,
+    fallback_error_code: str = "workflow_execution_failed",
+    emit_terminal_workflow_event: bool = False,
+) -> tuple[JobRecord | None, ReplayTimestampSequencer | None]:
+    """Idempotently reconstruct missing action/step ledger rows and replay correlated events."""
+    job_repository = JobRepository(session)
+    job = job_repository.get(job_id)
+    provider_calls = ProviderCallRepository(session).list_for_job(job_id)
+    if not provider_calls:
+        return job, None
+    if job is None:
+        replay_job_provider_events(session, job_id=job_id)
+        return None, None
+
+    action_groups = _group_provider_calls_by_action_run(provider_calls)
+    step_order = _reconstruct_missing_action_runs_from_provider_calls(
+        session,
+        job=job,
+        action_groups=action_groups,
+        fallback_error_code=fallback_error_code,
+    )
+    _bind_reconstructed_atom_lab_action_run(session, job=job)
+    job = _reconstruct_workflow_state_from_action_runs(
+        session,
+        job=job,
+        step_order=step_order,
+        fallback_error_code=fallback_error_code,
+    )
+
+    terminal_event_type: str | None = None
+    terminal_error_code: str | None = None
+    if emit_terminal_workflow_event:
+        terminal_event_type = {
+            JobStatus.succeeded: "workflow.succeeded",
+            JobStatus.failed: "workflow.failed",
+            JobStatus.canceled: "workflow.canceled",
+        }.get(job.status)
+        if job.status is JobStatus.failed:
+            terminal_error_code = job.error_code or fallback_error_code
+
+    timestamp_sequencer = _emit_recovered_workflow_events(
+        session,
+        job_id=job.id,
+        terminal_event_type=terminal_event_type,
+        terminal_error_code=terminal_error_code,
+    )
+    return job_repository.get(job.id) or job, timestamp_sequencer
+
+
+def _group_provider_calls_by_action_run(
+    provider_calls: list[ProviderCallRecord],
+) -> list[tuple[str, str, list[ProviderCallRecord]]]:
+    calls_by_action_run: dict[str, list[ProviderCallRecord]] = {}
+    for call in provider_calls:
+        calls_by_action_run.setdefault(call.action_run_id, []).append(call)
+    groups: list[tuple[str, str, list[ProviderCallRecord]]] = []
+    for action_run_id, calls in calls_by_action_run.items():
+        ordered_calls = sorted(
+            calls,
+            key=lambda c: (c.physical_call_index, c.created_at, c.id),
+        )
+        groups.append((action_run_id, ordered_calls[0].step_id, ordered_calls))
+    return groups
+
+
+def _reconstruct_missing_action_runs_from_provider_calls(
+    session: Session,
+    *,
+    job: JobRecord,
+    action_groups: list[tuple[str, str, list[ProviderCallRecord]]],
+    fallback_error_code: str,
+) -> list[str]:
+    action_run_repository = ActionRunRepository(session)
+    step_order: list[str] = []
+    for index, (action_run_id, step_id, action_calls) in enumerate(action_groups):
+        later_groups = action_groups[index + 1 :]
+        has_later_attempt_same_step = any(
+            later_step_id == step_id for _, later_step_id, _ in later_groups
+        )
+        has_later_step = any(later_step_id != step_id for _, later_step_id, _ in later_groups)
+        status, error_code = _reconstructed_action_run_outcome(
+            action_calls,
+            job=job,
+            fallback_error_code=fallback_error_code,
+            has_later_attempt_same_step=has_later_attempt_same_step,
+            has_later_step=has_later_step,
+        )
+        first_call = action_calls[0]
+        last_call = action_calls[-1]
+        existing = action_run_repository.get(action_run_id)
+        if existing is None:
+            started_at = first_call.started_at or first_call.created_at
+            completed_at = (
+                last_call.completed_at or job.completed_at or last_call.started_at or started_at
+            )
+            created = action_run_repository.create(
+                ActionRunRecord(
+                    id=action_run_id,
+                    tenant_id=first_call.tenant_id,
+                    region=first_call.region,
+                    product_id=first_call.product_id,
+                    frontend_id=first_call.frontend_id,
+                    scenario_session_id=first_call.scenario_session_id,
+                    job_id=first_call.job_id,
+                    workflow_id=first_call.workflow_id,
+                    step_id=first_call.step_id,
+                    action_type=first_call.action_type,
+                    action_config_id=first_call.action_config_id,
+                    status=status,
+                    input_artifact_id=None,
+                    output_artifact_id=None,
+                    error_code=error_code,
+                    created_at=started_at,
+                    started_at=started_at,
+                    completed_at=completed_at,
+                    metadata=_reconstructed_action_run_metadata(first_call, last_call, job),
+                )
+            )
+            resolved_step_id = created.step_id
+        else:
+            if existing.status in {
+                ActionRunStatus.created,
+                ActionRunStatus.running,
+            } and job.status in {JobStatus.failed, JobStatus.canceled}:
+                action_run_repository.update(
+                    replace(
+                        existing,
+                        status=status,
+                        error_code=error_code,
+                        completed_at=(
+                            existing.completed_at
+                            or last_call.completed_at
+                            or job.completed_at
+                            or utc_now()
+                        ),
+                    )
+                )
+            resolved_step_id = existing.step_id
+        if resolved_step_id not in step_order:
+            step_order.append(resolved_step_id)
+    return step_order
+
+
+def _reconstructed_action_run_outcome(
+    action_calls: list[ProviderCallRecord],
+    *,
+    job: JobRecord,
+    fallback_error_code: str,
+    has_later_attempt_same_step: bool,
+    has_later_step: bool,
+) -> tuple[ActionRunStatus, str | None]:
+    last_call = action_calls[-1]
+    if last_call.status in {ProviderCallStatus.failed, ProviderCallStatus.timed_out}:
+        if job.status is JobStatus.canceled and last_call.error_code in {
+            None,
+            "workflow_execution_cancelled",
+        }:
+            return ActionRunStatus.failed, "action_execution_cancelled"
+        return (
+            ActionRunStatus.failed,
+            last_call.error_code or job.error_code or fallback_error_code,
+        )
+    if has_later_attempt_same_step:
+        return ActionRunStatus.failed, "action_execution_failed"
+    if has_later_step or job.status is JobStatus.succeeded:
+        return ActionRunStatus.succeeded, None
+    if job.status is JobStatus.canceled:
+        return ActionRunStatus.failed, "action_execution_cancelled"
+    return ActionRunStatus.failed, job.error_code or fallback_error_code
+
+
+def _reconstructed_action_run_metadata(
+    first_call: ProviderCallRecord,
+    last_call: ProviderCallRecord,
+    job: JobRecord,
+) -> dict[str, Any]:
+    request_metadata = first_call.metadata.get("request_metadata")
+    if not isinstance(request_metadata, Mapping):
+        request_metadata = {}
+    metadata: dict[str, Any] = {
+        "workflow_version": first_call.workflow_version,
+        "guest_id": metadata_str(request_metadata, "guest_id")
+        or metadata_str(job.metadata, "guest_id"),
+        "user_id": metadata_str(request_metadata, "user_id")
+        or metadata_str(job.metadata, "user_id"),
+        "scenario_chain_id": (
+            metadata_str(request_metadata, "scenario_chain_id")
+            or metadata_str(job.metadata, "scenario_chain_id")
+        ),
+        "handoff_id": (
+            metadata_str(request_metadata, "handoff_id")
+            or metadata_str(job.metadata, "handoff_id")
+        ),
+        "acquisition_source": (
+            metadata_str(request_metadata, "acquisition_source")
+            or metadata_str(job.metadata, "acquisition_source")
+        ),
+        "provider_policy_ref": last_call.provider_policy_ref,
+        "provider": last_call.provider,
+        "model": last_call.model,
+        "reconstructed_from_provider_calls": True,
+    }
+    prompt_ref = metadata_str(first_call.metadata, "prompt_ref")
+    if prompt_ref is not None:
+        metadata["prompt_ref"] = prompt_ref
+    return metadata
+
+
+def _bind_reconstructed_atom_lab_action_run(
+    session: Session,
+    *,
+    job: JobRecord,
+) -> None:
+    atom_lab_repository = AtomLabRunRepository(session)
+    atom_lab_run = atom_lab_repository.get_by_job_id(job.id)
+    if atom_lab_run is None or atom_lab_run.action_run_id is not None:
+        return
+    step_runs = ActionRunRepository(session).list_for_job_step(job.id, atom_lab_run.step_id)
+    if step_runs:
+        atom_lab_repository.bind_runtime_ids(atom_lab_run.id, action_run_id=step_runs[-1].id)
+
+
+def _reconstruct_workflow_state_from_action_runs(
+    session: Session,
+    *,
+    job: JobRecord,
+    step_order: list[str],
+    fallback_error_code: str,
+) -> JobRecord:
+    action_run_repository = ActionRunRepository(session)
+    existing_workflow_state = job.metadata.get("workflow_state")
+    existing_mapping = (
+        existing_workflow_state if isinstance(existing_workflow_state, Mapping) else {}
+    )
+    raw_steps = existing_mapping.get("steps")
+    steps: dict[str, dict[str, Any]] = {}
+    if isinstance(raw_steps, Mapping):
+        for step_id, step_state in raw_steps.items():
+            if isinstance(step_id, str) and isinstance(step_state, Mapping):
+                steps[step_id] = dict(step_state)
+
+    last_successful_step_id = _optional_str(existing_mapping.get("last_successful_step_id"))
+    last_successful_output_artifact_id = _optional_str(
+        existing_mapping.get("last_successful_output_artifact_id")
+    )
+    changed = not isinstance(existing_workflow_state, Mapping)
+
+    for step_id in step_order:
+        step_action_runs = action_run_repository.list_for_job_step(job.id, step_id)
+        if not step_action_runs:
+            continue
+        last_action_run = step_action_runs[-1]
+        existing_step = steps.get(step_id)
+        existing_status = (
+            _optional_str(existing_step.get("status")) if existing_step is not None else None
+        )
+        existing_attempts = (
+            (_optional_int(existing_step.get("attempt_count")) or 0)
+            if existing_step is not None
+            else 0
+        )
+        needs_reconcile = (
+            existing_step is None
+            or existing_step.get("last_action_run_id") is None
+            or existing_status in {ActionRunStatus.created.value, ActionRunStatus.running.value}
+            or (
+                len(step_action_runs) > existing_attempts
+                and existing_step.get("last_action_run_id") != last_action_run.id
+            )
+        )
+        if not needs_reconcile:
+            continue
+        step_entry: dict[str, Any] = {
+            "status": last_action_run.status.value,
+            "retry_count": max(0, len(step_action_runs) - 1),
+            "attempt_count": len(step_action_runs),
+            "action_type": last_action_run.action_type,
+            "action_config_id": last_action_run.action_config_id,
+            "last_action_run_id": last_action_run.id,
+            "output_artifact_id": last_action_run.output_artifact_id,
+            "skip_reason": None,
+            "started_event_emitted": True,
+        }
+        if last_action_run.status is ActionRunStatus.failed:
+            step_entry["error_code"] = (
+                "workflow_execution_cancelled"
+                if job.status is JobStatus.canceled
+                else (last_action_run.error_code or job.error_code or fallback_error_code)
+            )
+        elif last_action_run.status is ActionRunStatus.succeeded:
+            last_successful_step_id = step_id
+            last_successful_output_artifact_id = last_action_run.output_artifact_id
+        steps[step_id] = step_entry
+        changed = True
+
+    if not changed:
+        return job
+
+    updated_workflow_state = {
+        "steps": steps,
+        "context": (
+            normalize_mapping(existing_mapping.get("context", {}))
+            if isinstance(existing_mapping.get("context"), Mapping)
+            else {}
+        ),
+        "last_successful_step_id": last_successful_step_id,
+        "last_successful_output_artifact_id": last_successful_output_artifact_id,
+        "final_output_source": _optional_str(existing_mapping.get("final_output_source")),
+        "result_artifact_id": (
+            _optional_str(existing_mapping.get("result_artifact_id"))
+            if "result_artifact_id" in existing_mapping
+            else job.result_artifact_id
+        ),
+    }
+    return JobRepository(session).update(
+        replace(
+            job,
+            metadata={**dict(job.metadata), "workflow_state": updated_workflow_state},
+        )
+    )
+
+
 def _emit_recovered_workflow_events(
     recovery_session: Session,
     *,
     job_id: str,
     terminal_event_type: str | None,
     terminal_error_code: str | None,
-) -> None:
+) -> ReplayTimestampSequencer:
     repository = JobRepository(recovery_session)
     action_run_repository = ActionRunRepository(recovery_session)
     provider_call_repository = ProviderCallRepository(recovery_session)
@@ -1916,14 +2340,14 @@ def _emit_recovered_workflow_events(
 
     record = repository.get(job_id)
     if record is None:
-        return
+        return timestamp_sequencer
 
     expected_terminal = {
         JobStatus.succeeded: "workflow.succeeded",
         JobStatus.failed: "workflow.failed",
         JobStatus.canceled: "workflow.canceled",
     }.get(record.status)
-    if record.consumption_mode is JobConsumptionMode.reserved:
+    if terminal_event_type is not None and record.consumption_mode is JobConsumptionMode.reserved:
         terminal_event_type = expected_terminal
         terminal_error_code = record.error_code if record.status is JobStatus.failed else None
 
@@ -1965,7 +2389,7 @@ def _emit_recovered_workflow_events(
             )
 
     if terminal_event_type is None:
-        return
+        return timestamp_sequencer
     terminal_event = event_log_repository.find_event(
         event_type=terminal_event_type,
         job_id=record.id,
@@ -1978,7 +2402,7 @@ def _emit_recovered_workflow_events(
         )
         if record.completed_at is None or record.completed_at < terminal_event.timestamp:
             repository.update(replace(record, completed_at=terminal_event.timestamp))
-        return
+        return timestamp_sequencer
 
     terminal_timestamp = timestamp_sequencer.next(
         record.completed_at or record.started_at or record.created_at
@@ -1999,6 +2423,7 @@ def _emit_recovered_workflow_events(
         timestamp=terminal_timestamp,
         replay=True,
     )
+    return timestamp_sequencer
 
 
 def _emit_recovered_workflow_step_event(

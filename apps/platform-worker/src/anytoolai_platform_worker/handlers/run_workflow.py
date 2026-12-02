@@ -29,11 +29,9 @@ from anytoolai_platform_core.providers.gateway import (
 from anytoolai_platform_core.providers.gateway.recovery import (
     UNRECORDED_PROVIDER_OUTCOME_MESSAGE,
     WORKER_LEASE_LOST_PROVIDER_MESSAGE,
-    close_and_replay_job_provider_calls,
     extract_ledger_error,
     extract_provider_event_error,
     extract_session_cancellation,
-    replay_job_provider_events,
 )
 from anytoolai_platform_core.quotas.finalization import SCENARIO_TERMINAL_ERROR
 from anytoolai_platform_core.scenarios.correlation import (
@@ -53,6 +51,8 @@ from anytoolai_platform_core.workflows.repository import JobRepository
 from anytoolai_platform_core.workflows.runner import (
     SequentialWorkflowRunner,
     WorkflowJobService,
+    close_and_reconcile_job_provider_calls,
+    reconcile_job_provider_history,
 )
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -524,7 +524,22 @@ class RunWorkflowHandler:
                 )
                 scenario_error_code = error_code
             elif job.status is JobStatus.succeeded:
+                reconcile_job_provider_history(
+                    session,
+                    job_id=job.id,
+                    emit_terminal_workflow_event=True,
+                )
                 reconcile_succeeded_job = True
+            elif job.status is JobStatus.canceled:
+                close_and_reconcile_job_provider_calls(
+                    session,
+                    job_id=job.id,
+                    completed_at=job.completed_at,
+                    ledger_error=ledger_error,
+                    fallback_error_code="workflow_execution_cancelled",
+                    emit_terminal_workflow_event=True,
+                )
+                return
             elif job.status is not JobStatus.failed:
                 return
             else:
@@ -534,7 +549,7 @@ class RunWorkflowHandler:
                     else None
                 )
                 replay_error_code = job.error_code or error_code
-                close_and_replay_job_provider_calls(
+                close_and_reconcile_job_provider_calls(
                     session,
                     job_id=job.id,
                     completed_at=job.completed_at,
@@ -545,6 +560,7 @@ class RunWorkflowHandler:
                         if replay_error_code == "worker_lease_lost"
                         else UNRECORDED_PROVIDER_OUTCOME_MESSAGE
                     ),
+                    emit_terminal_workflow_event=True,
                 )
                 # A different error_code than what's already stored means this call
                 # didn't come from a repeat `terminate_orphaned_job` on the same
@@ -694,12 +710,13 @@ class RunWorkflowHandler:
                     ledger_error=ledger_error,
                 )
             elif job.status is JobStatus.canceled:
-                close_and_replay_job_provider_calls(
+                close_and_reconcile_job_provider_calls(
                     session,
                     job_id=job.id,
                     completed_at=job.completed_at,
                     ledger_error=ledger_error,
                     fallback_error_code="workflow_execution_cancelled",
+                    emit_terminal_workflow_event=True,
                 )
             elif job.status is JobStatus.failed:
                 matching_ledger_error = (
@@ -708,7 +725,7 @@ class RunWorkflowHandler:
                     else None
                 )
                 replay_error_code = job.error_code or "workflow_execution_failed"
-                close_and_replay_job_provider_calls(
+                close_and_reconcile_job_provider_calls(
                     session,
                     job_id=job.id,
                     completed_at=job.completed_at,
@@ -719,10 +736,15 @@ class RunWorkflowHandler:
                         if replay_error_code == "worker_lease_lost"
                         else UNRECORDED_PROVIDER_OUTCOME_MESSAGE
                     ),
+                    emit_terminal_workflow_event=True,
                 )
                 return
             elif job.status is JobStatus.succeeded:
-                replay_job_provider_events(session, job_id=job.id)
+                reconcile_job_provider_history(
+                    session,
+                    job_id=job.id,
+                    emit_terminal_workflow_event=True,
+                )
                 return
             else:
                 return

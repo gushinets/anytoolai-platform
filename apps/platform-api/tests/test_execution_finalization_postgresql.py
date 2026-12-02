@@ -920,6 +920,55 @@ def test_sigkill_worker_during_provider_call_preserves_ledger_and_reconciles(
         assert_meter(runtime, acceptance, ReservationState.released, 0, 0)
         assert rows(factory, artifacts_table) == []
 
+        action_runs_after_first = {r["id"]: dict(r) for r in rows(factory, action_runs_table)}
+        assert len(action_runs_after_first) == len(receipts)
+        for call in after_first_sweep.values():
+            joined_action = action_runs_after_first[call["action_run_id"]]
+            assert joined_action["job_id"] == call["job_id"]
+            assert joined_action["scenario_session_id"] == call["scenario_session_id"]
+            assert joined_action["step_id"] == call["step_id"]
+            assert joined_action["action_type"] == call["action_type"]
+            assert joined_action["action_config_id"] == call["action_config_id"]
+            assert joined_action["input_artifact_id"] is None
+            assert joined_action["output_artifact_id"] is None
+
+        interrupted_action = action_runs_after_first[interrupted_before_kill["action_run_id"]]
+        assert interrupted_action["status"] is ActionRunStatus.failed
+        assert interrupted_action["error_code"] == "worker_lease_lost"
+        assert interrupted_action["completed_at"] is not None
+
+        workflow_state_after_first = job_row["metadata"]["workflow_state"]
+        assert workflow_state_after_first["result_artifact_id"] is None
+        assert workflow_state_after_first["last_successful_output_artifact_id"] is None
+        interrupted_step_state = workflow_state_after_first["steps"][
+            interrupted_before_kill["step_id"]
+        ]
+        assert interrupted_step_state["status"] == ActionRunStatus.failed.value
+        assert interrupted_step_state["last_action_run_id"] == interrupted_before_kill[
+            "action_run_id"
+        ]
+        assert interrupted_step_state["output_artifact_id"] is None
+        assert interrupted_step_state["error_code"] == "worker_lease_lost"
+
+        if completed_before_kill is not None:
+            completed_action = action_runs_after_first[completed_before_kill["action_run_id"]]
+            assert completed_action["status"] is ActionRunStatus.succeeded
+            assert completed_action["error_code"] is None
+            assert completed_action["completed_at"] is not None
+            completed_step_state = workflow_state_after_first["steps"][
+                completed_before_kill["step_id"]
+            ]
+            assert completed_step_state["status"] == ActionRunStatus.succeeded.value
+            assert completed_step_state["last_action_run_id"] == completed_before_kill[
+                "action_run_id"
+            ]
+            assert completed_step_state["output_artifact_id"] is None
+            assert workflow_state_after_first["last_successful_step_id"] == completed_before_kill[
+                "step_id"
+            ]
+        else:
+            assert workflow_state_after_first["last_successful_step_id"] is None
+
         interrupted_events = _provider_events_for_call(factory, interrupted_before_kill["id"])
         assert [e["event_type"] for e in interrupted_events] == [
             "provider.request_started",
@@ -934,11 +983,119 @@ def test_sigkill_worker_during_provider_call_preserves_ledger_and_reconciles(
                 "provider.request_succeeded",
             ]
 
+        all_events_after_first = _ordered_events(factory)
+        action_events = [
+            e for e in all_events_after_first if e["event_type"].startswith("action.")
+        ]
+        assert {e["action_run_id"] for e in action_events} == set(action_runs_after_first)
+        provider_events = [
+            e for e in all_events_after_first if e["event_type"].startswith("provider.request_")
+        ]
+        assert {e["provider_call_id"] for e in provider_events} == set(after_first_sweep)
+        for ev in provider_events:
+            assert ev["action_run_id"] == after_first_sweep[ev["provider_call_id"]]["action_run_id"]
+
+        interrupted_action_events = [
+            e for e in action_events if e["action_run_id"] == interrupted_before_kill["action_run_id"]
+        ]
+        assert [e["event_type"] for e in interrupted_action_events] == [
+            "action.started",
+            "action.failed",
+        ]
+        assert interrupted_action_events[1]["properties"]["error_code"] == "worker_lease_lost"
+
+        interrupted_step_events = [
+            e
+            for e in all_events_after_first
+            if e["event_type"].startswith("workflow.step_")
+            and e["properties"].get("step_id") == interrupted_before_kill["step_id"]
+        ]
+        assert [e["event_type"] for e in interrupted_step_events] == [
+            "workflow.step_started",
+            "workflow.step_failed",
+        ]
+        assert interrupted_step_events[1]["action_run_id"] == interrupted_before_kill[
+            "action_run_id"
+        ]
+        assert interrupted_step_events[1]["artifact_id"] is None
+        assert interrupted_step_events[1]["properties"].get("output_artifact_id") is None
+        assert interrupted_step_events[1]["properties"]["error_code"] == "worker_lease_lost"
+
+        lifecycle_events = [
+            e
+            for e in all_events_after_first
+            if e["event_type"].startswith(("workflow.", "action.", "provider."))
+        ]
+        expected_lifecycle = (
+            [
+                "workflow.started",
+                "workflow.step_started",
+                "action.started",
+                "provider.request_started",
+                "provider.request_succeeded",
+                "action.succeeded",
+                "workflow.step_succeeded",
+                "workflow.step_started",
+                "action.started",
+                "provider.request_started",
+                "provider.request_failed",
+                "action.failed",
+                "workflow.step_failed",
+                "workflow.failed",
+            ]
+            if completed_before_kill is not None
+            else [
+                "workflow.started",
+                "workflow.step_started",
+                "action.started",
+                "provider.request_started",
+                "provider.request_failed",
+                "action.failed",
+                "workflow.step_failed",
+                "workflow.failed",
+            ]
+        )
+        assert [e["event_type"] for e in lifecycle_events] == expected_lifecycle
+        for earlier, later in zip(lifecycle_events, lifecycle_events[1:], strict=False):
+            assert earlier["timestamp"] < later["timestamp"]
+        if completed_before_kill is not None:
+            completed_action_events = [
+                e
+                for e in action_events
+                if e["action_run_id"] == completed_before_kill["action_run_id"]
+            ]
+            assert [e["event_type"] for e in completed_action_events] == [
+                "action.started",
+                "action.succeeded",
+            ]
+            completed_step_events = [
+                e
+                for e in all_events_after_first
+                if e["event_type"].startswith("workflow.step_")
+                and e["properties"].get("step_id") == completed_before_kill["step_id"]
+            ]
+            assert [e["event_type"] for e in completed_step_events] == [
+                "workflow.step_started",
+                "workflow.step_succeeded",
+            ]
+            assert completed_step_events[1]["action_run_id"] == completed_before_kill[
+                "action_run_id"
+            ]
+            assert completed_step_events[1]["artifact_id"] is None
+            assert completed_step_events[1]["properties"]["output_artifact_id"] is None
+
         assert worker._reconciler.reconcile_once() == 0
         after_second_sweep = {r["id"]: dict(r) for r in rows(factory, provider_calls_table)}
         assert _normalize_provider_call_snapshot(
             after_second_sweep
         ) == _normalize_provider_call_snapshot(after_first_sweep)
+        assert {r["id"]: dict(r) for r in rows(factory, action_runs_table)} == (
+            action_runs_after_first
+        )
+        assert rows(factory, jobs_table)[0]["metadata"]["workflow_state"] == (
+            workflow_state_after_first
+        )
+        assert _ordered_events(factory) == all_events_after_first
         assert len(_provider_events_for_call(factory, interrupted_before_kill["id"])) == 2
         if completed_before_kill is not None:
             assert len(_provider_events_for_call(factory, completed_before_kill["id"])) == 2

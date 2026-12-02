@@ -228,8 +228,11 @@ code does not rely on ad hoc callback registration order to repair durable histo
 Instead, the shared rollback executor runs explicit recovery phases:
 
 1. recover durable runtime rows and terminal decisions (in durable PostgreSQL mode, closing any
-   stranded `running` provider calls on failure/cancellation and replaying missing provider events
-   atomically with job terminalization rather than overwriting committed ledger rows);
+   stranded `running` provider calls on failure/cancellation, idempotently reconstructing any
+   rolled-back `action_runs` and `jobs.metadata.workflow_state.steps` entries from durable
+   `provider_calls` dimensions without inventing missing `output_artifact_id` pointers, and
+   replaying missing workflow/step/action/provider events in causal order atomically with job
+   terminalization rather than overwriting committed ledger rows);
 2. replay only the missing lifecycle events in causal order.
 
 For reserved jobs, final artifact publication, job/scenario success and consumption recover through
@@ -238,9 +241,9 @@ has no independent artifact-only recovery commit. Recovery reads durable termina
 consumed/released decisions cannot be reversed. Action and debug-artifact recovery (as well as
 caller-transactional `provider_calls` row recovery) remain separate; in durable PostgreSQL worker
 mode, `platform.provider_calls` rows commit independently through `DurableProviderCallLedger` while
-missing provider events are backfilled atomically inside that terminalization / `finalize_success`
-recovery transaction. Legacy/unmetered jobs retain their earlier row-recovery path. See
-[quota model](quota-model.md).
+missing rolled-back action/step ledger rows and lifecycle events are reconstructed and backfilled
+atomically inside that terminalization / `finalize_success` recovery transaction. Legacy/unmetered
+jobs retain their earlier row-recovery path. See [quota model](quota-model.md).
 
 For a failed workflow, the ordered replay contract is:
 

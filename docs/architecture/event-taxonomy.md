@@ -157,13 +157,15 @@ and terminal states commit on an independent ledger connection so attempts survi
 kills (`SIGKILL`) while provider events remain workflow-transactional on the normal path; a crash
 between a durable ledger commit and workflow commit can therefore leave a committed
 `provider_calls` row temporarily visible without its corresponding event until recovery runs.
-Normal terminal job commits, rollback recovery, and worker lease recovery all idempotently backfill
-any missing `provider.request_started` and terminal provider events from those committed rows
-atomically in the same transaction as job terminalization and reservation finalization, where
-applicable (consumption on successful canonical publication; release without debit on failure,
-cancellation, or lease loss; preserving any already-terminal idempotent decision), with
-`provider_events` (phase 70) as an idempotent replay callback (a no-op once workflow
-terminalization has backfilled them, and the replay path for non-workflow callers) (see
+Normal terminal job commits, rollback recovery, and worker lease recovery all idempotently
+reconstruct any rolled-back `platform.action_runs` and `jobs.metadata.workflow_state.steps`
+entries from surviving durable `provider_calls` rows (without inventing missing artifacts) and
+backfill missing `workflow.step_*`, `action.*`, and `provider.request_*` events in causal
+monotonic order atomically in the same transaction as job terminalization and reservation
+finalization, where applicable (consumption on successful canonical publication; release without
+debit on failure, cancellation, or lease loss; preserving any already-terminal idempotent
+decision), with `provider_events` (phase 70) as an idempotent replay callback (a no-op once
+workflow terminalization has backfilled them, and the replay path for non-workflow callers) (see
 [provider gateway](provider-gateway.md) and [runtime storage](runtime-storage.md)).
 
 Escaped rollback recovery is part of this durability contract, not a best-effort convenience. When

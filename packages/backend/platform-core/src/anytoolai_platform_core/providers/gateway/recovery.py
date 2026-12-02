@@ -219,7 +219,7 @@ def replay_job_provider_events(
         emit_recovered_provider_events(event_log_repository, call)
 
 
-def close_and_replay_job_provider_calls(
+def close_job_provider_calls(
     session: Session,
     *,
     job_id: str,
@@ -228,14 +228,15 @@ def close_and_replay_job_provider_calls(
     fallback_error_code: str = "workflow_execution_failed",
     fallback_error_message_safe: str = UNRECORDED_PROVIDER_OUTCOME_MESSAGE,
 ) -> int:
-    """Close stranded running provider calls for `job_id` and replay events in the same transaction.
+    """Close stranded running provider calls for `job_id` under the per-job ledger lock.
 
     Must be called under the job row lock inside the transaction committing job failure,
-    cancellation, or already-terminal replay so neither running durable rows nor missing
-    provider events can be orphaned by a crash between recovery phases. Acquires the
-    per-job ledger advisory transaction lock first so concurrent independent durable starts
-    either commit before our close UPDATE or wait until after our commit and reject the
-    now-terminal job.
+    cancellation, or already-terminal replay. Acquires the per-job ledger advisory
+    transaction lock first so concurrent independent durable starts either commit before
+    our close UPDATE or wait until after our commit and reject the now-terminal job.
+    Job-level callers should invoke `close_and_reconcile_job_provider_calls()` so any
+    rolled-back `action_runs`, `workflow_state`, and lifecycle events are reconstructed
+    before provider events are replayed.
     """
     acquire_provider_ledger_job_xact_lock(session, job_id)
     provider_call_repository = ProviderCallRepository(session)
@@ -254,7 +255,6 @@ def close_and_replay_job_provider_calls(
         error_message_safe=fallback_error_message_safe,
         completed_at=completed_at,
     )
-    replay_job_provider_events(session, job_id=job_id)
     return closed
 
 

@@ -98,7 +98,11 @@ cannot commit a still-`running` action row or a missing action lifecycle event.
 
 Canonical artifact linkage is also runner-owned: `output_artifact_id` may reference only an
 existing `structured_output` artifact for the same `action_run`. Arbitrary executor metadata values
-and raw debug artifacts must not become the canonical output pointer.
+and raw debug artifacts must not become the canonical output pointer. Similarly, when hard-crash
+job recovery (`SIGKILL` / `worker_lease_lost`) reconstructs rolled-back `action_runs` rows from
+surviving durable `provider_calls` dimensions so every provider call remains joinable to an action
+(`PROOF012`), reconstructed rows preserve `output_artifact_id = None` and never invent a missing
+artifact.
 
 Provider-attempt correlation remains gateway-owned through:
 

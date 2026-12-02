@@ -190,21 +190,31 @@ Because PostgreSQL workers execute workflows inside a long-lived workflow transa
   - `failure_kind = 'outcome_unknown'` (also recording unknown non-finite `estimated_cost`) with the
     job's failure `error_code` (or `'workflow_execution_cancelled'` during cancellation) for any
     other still-`running` row of the job.
-- On worker lease recovery (`worker_lease_lost`), under the job row lock in the same transaction as
-  job failure, scenario failure, and reservation release (where applicable), only that job's
-  still-`running` ledger rows are closed to `status = 'failed'`, `failure_kind = 'outcome_unknown'`,
-  `error_code = 'worker_lease_lost'` with unknown non-finite `estimated_cost`, and all missing
-  started/terminal provider events for the job are replayed in start order, preserving all earlier
-  completed rows byte-for-byte.
+- On worker lease recovery (`worker_lease_lost`) and any terminalization/recovery path
+  (`close_and_reconcile_job_provider_calls()`), under the job row lock in the same transaction as
+  job failure/cancellation, scenario failure, and reservation release (where applicable):
+  1. only that job's still-`running` ledger rows are closed to `status = 'failed'`,
+     `failure_kind = 'outcome_unknown'`, `error_code = 'worker_lease_lost'` (or the applicable
+     failure/cancellation code) with unknown non-finite `estimated_cost`, preserving all earlier
+     completed rows byte-for-byte;
+  2. any rolled-back `platform.action_runs` rows (and missing `atom_lab_runs.action_run_id` links
+     where applicable) and `jobs.metadata.workflow_state.steps` entries are idempotently
+     reconstructed and terminalized from durable `provider_calls` dimensions without overwriting
+     existing terminal rows or inventing missing `output_artifact_id` values (`output_artifact_id`
+     stays `None`);
+  3. missing `workflow.started`, `workflow.step_*`, `action.*`, and `provider.request_*` events
+     are replayed in causal monotonic order strictly before the terminal `workflow.failed` /
+     `workflow.canceled` event, keeping every `provider_calls.action_run_id` joinable to
+     `platform.action_runs` (`PROOF012`) and every replayed event correlated (`PROOF014`/`PROOF015`).
 - To prevent a stale worker's independent durable start from racing with lease recovery or any other
-  terminalization, both `DurableProviderCallLedger.create()` and
-  `close_and_replay_job_provider_calls()` acquire a domain-separated per-job transaction-scoped
-  advisory lock (`pg_advisory_xact_lock`, independent of `platform.jobs` row locks so live workflow
-  transactions never self-deadlock). Under that lock, `create()` requires an existing committed
-  `platform.jobs` row with `status = 'running'` and rejects missing, uncommitted, or non-`running`
-  jobs before inserting or dispatching; any in-flight start that acquired the lock first commits
-  before terminalization's close `UPDATE` runs, so no `running` row can be stranded after a terminal
-  job commit.
+  terminalization, both `DurableProviderCallLedger.create()` and `close_job_provider_calls()`
+  (invoked inside `close_and_reconcile_job_provider_calls()`) acquire a domain-separated per-job
+  transaction-scoped advisory lock (`pg_advisory_xact_lock`, independent of `platform.jobs` row
+  locks so live workflow transactions never self-deadlock). Under that lock, `create()` requires an
+  existing committed `platform.jobs` row with `status = 'running'` and rejects missing, uncommitted,
+  or non-`running` jobs before inserting or dispatching; any in-flight start that acquired the lock
+  first commits before terminalization's close `UPDATE` runs, so no `running` row can be stranded
+  after a terminal job commit.
 
 Querying ambiguous or interrupted attempts:
 
