@@ -2,7 +2,7 @@
 
 ## Status
 
-- State: active
+- State: completed
 - Owner: agent
 - Linear: ANY-618
 - Created: 2026-12-01
