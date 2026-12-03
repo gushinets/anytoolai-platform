@@ -29,6 +29,7 @@ from tests.support.brief_language import (
     EMPTY_BRIEF_DETAILS,
     DocumentLanguage,
     assert_brief_overview,
+    assert_issue_evidence,
     assert_summary_matches_sources,
     assert_summary_readiness,
     labeled_brief_value,
@@ -857,6 +858,14 @@ def test_summary_fixtures_copy_lists_verbatim(summary_suffix: str) -> None:
     assert_summary_matches_sources(document, brief, issues, questions, language)
 
 
+@pytest.mark.parametrize("suffix", [".ru", ".es"])
+def test_localized_bakery_absence_issues_have_no_evidence(suffix: str) -> None:
+    issues = _fixture_response("brief_decoder.detect_issues_v1" + suffix)["issues"]
+    # These two specific findings concern absent timing and audience, not the bakery goal.
+    assert [issue["category"] for issue in issues] == ["timeline_risk", "ambiguity"]
+    assert all("evidence" not in issue for issue in issues)
+
+
 @pytest.fixture
 def mixed_language_summary() -> dict[str, Any]:
     path = REPO_ROOT / "tests/fixtures/brief_decoder_eval/russian_analysis_english_sources.json"
@@ -869,6 +878,21 @@ def test_russian_analysis_preserves_english_sources(mixed_language_summary: dict
     assert_summary_matches_sources(
         case["document"], case["brief"], case["issues"], case["questions"], "ru"
     )
+
+
+def test_missing_audio_rights_has_no_evidence(mixed_language_summary: dict[str, Any]) -> None:
+    (issue,) = mixed_language_summary["issues"]
+    assert issue["description"] == "The audio rights are not specified."
+    assert "evidence" not in issue
+
+
+def test_unrelated_exact_quote_fails_audio_rights_guard(
+    mixed_language_summary: dict[str, Any]
+) -> None:
+    mixed_language_summary["issues"][0]["evidence"] = "Нужна одна аудиозапись."
+    assert_issue_evidence(mixed_language_summary["issues"], mixed_language_summary["brief_text"])
+    with pytest.raises(AssertionError):
+        test_missing_audio_rights_has_no_evidence(mixed_language_summary)
 
 
 @pytest.mark.parametrize(

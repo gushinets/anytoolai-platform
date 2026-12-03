@@ -329,6 +329,14 @@ def assert_summary_matches_sources(
     assert next_steps == "\n".join(question_lines), "next-steps"
 
 
+def assert_issue_evidence(issues: list[dict[str, Any]], source_text: str) -> None:
+    """Check authored A04 fixtures against the input, without normalizing either string."""
+    for issue in issues:
+        if "evidence" in issue:
+            evidence = issue["evidence"]
+            assert evidence.strip() and evidence in source_text, evidence
+
+
 def golden_cases(product: str) -> list[dict[str, Any]]:
     return [
         case

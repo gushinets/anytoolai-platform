@@ -41,6 +41,7 @@ from anytoolai_platform_core.workflows.models import JobStatus
 from anytoolai_platform_worker.composition import build_worker
 
 from tests.support.brief_language import (
+    assert_issue_evidence,
     assert_summary_matches_sources,
     golden_cases,
     write_provider_fixtures,
@@ -373,6 +374,7 @@ def _run_to_result(
     body = result.json()
     assert body["schema_ref"] == OUTPUT_SCHEMA_REF
     assert body["schema_version"] == OUTPUT_SCHEMA_VERSION
+    assert_issue_evidence(body["output"]["issues"], brief_text)
     return started, body["output"]
 
 
@@ -392,6 +394,7 @@ def test_happy_path_composes_the_four_step_result(
         "generate_document",
     )
     assert output == _expected_output()
+    assert output["issues"][2]["evidence"] == "let customers order cakes online."
 
     # Code review finding (round #1 xhigh #2): the call sequence alone doesn't prove each step
     # received the *right* data -- a mapping swapped between steps could still leave every
@@ -437,6 +440,14 @@ def test_happy_path_composes_the_four_step_result(
         "checkpoint_id": RESULT_READY_CHECKPOINT_ID,
         "next_action_id": "copy_result",
     }
+
+
+def test_evidence_guard_rejects_changed_quote_case() -> None:
+    issues = _fixture(DETECT)["issues"]
+    assert_issue_evidence(issues, BRIEF_TEXT)
+    issues[2]["evidence"] = "Let customers order cakes online."
+    with pytest.raises(AssertionError):
+        assert_issue_evidence(issues, BRIEF_TEXT)
 
 
 def test_weak_input_fixtures_are_reachable_end_to_end(

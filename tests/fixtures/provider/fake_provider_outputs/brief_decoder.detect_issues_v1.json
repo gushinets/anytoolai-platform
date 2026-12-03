@@ -17,7 +17,7 @@
         "category": "scope_risk",
         "description": "Online cake ordering may imply payment processing and order management, which the brief does not mention.",
         "severity": "medium",
-        "evidence": "Let customers order cakes online."
+        "evidence": "let customers order cakes online."
       }
     ]
   },
