@@ -22,7 +22,17 @@ from anytoolai_platform_core.config.registry import ConfigRegistry
 from anytoolai_platform_core.context.execution_context import ExecutionContext
 from anytoolai_platform_core.events.emitter import EventEmitter
 from anytoolai_platform_core.events.repository import EventLogRepository
-from anytoolai_platform_core.providers.gateway import ProviderGatewayExecutionError
+from anytoolai_platform_core.providers.gateway import (
+    ProviderCallLedgerError,
+    ProviderGatewayExecutionError,
+)
+from anytoolai_platform_core.providers.gateway.recovery import (
+    UNRECORDED_PROVIDER_OUTCOME_MESSAGE,
+    WORKER_LEASE_LOST_PROVIDER_MESSAGE,
+    extract_ledger_error,
+    extract_provider_event_error,
+    extract_session_cancellation,
+)
 from anytoolai_platform_core.quotas.finalization import SCENARIO_TERMINAL_ERROR
 from anytoolai_platform_core.scenarios.correlation import (
     build_scenario_identity_metadata,
@@ -41,6 +51,8 @@ from anytoolai_platform_core.workflows.repository import JobRepository
 from anytoolai_platform_core.workflows.runner import (
     SequentialWorkflowRunner,
     WorkflowJobService,
+    close_and_reconcile_job_provider_calls,
+    reconcile_job_provider_history,
 )
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -94,12 +106,14 @@ class RunWorkflowHandler:
         lease: JobLease | None = None,
         config_registry: ConfigRegistry | None = None,
         enabled_product_ids: frozenset[str] | None = None,
+        on_dispose: Callable[[], None] | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._runner_factory = runner_factory
         self._lease = lease if lease is not None else NullJobLease()
         self._config_registry = config_registry
         self._enabled_product_ids = enabled_product_ids
+        self._on_dispose = on_dispose
 
     async def handle(self, job_id: str) -> JobRecord | None:
         try:
@@ -119,8 +133,10 @@ class RunWorkflowHandler:
             self._sync_atom_lab_runtime_ids(job_id)
             return self._get(job_id)
 
+        active_session: Session | None = None
         try:
             with transaction_boundary(self._session_factory) as session:
+                active_session = session
                 job = JobRepository(session).get(job_id)
                 if job is None:
                     raise LookupError(f"job not found after claim: {job_id}")
@@ -150,11 +166,31 @@ class RunWorkflowHandler:
                     self._complete_scenario_if_still_running(
                         session, updated_job, refreshed_scenario
                     )
-        except asyncio.CancelledError:
-            self._persist_handler_cancellation(job_id)
+        except asyncio.CancelledError as exc:
+            self._persist_handler_cancellation(
+                job_id,
+                ledger_error=extract_ledger_error(exc, session=active_session),
+            )
             raise
         except Exception as exc:
-            self._persist_handler_failure(job_id, exc)
+            ledger_error = extract_ledger_error(exc, session=active_session)
+            cancelled = extract_session_cancellation(exc, session=active_session)
+            if cancelled is not None:
+                self._persist_handler_cancellation(
+                    job_id,
+                    ledger_error=ledger_error,
+                )
+                raise cancelled from exc
+            provider_event_error = (
+                None
+                if ledger_error is not None
+                else extract_provider_event_error(exc, session=active_session)
+            )
+            self._persist_handler_failure(
+                job_id,
+                provider_event_error if provider_event_error is not None else exc,
+                ledger_error=ledger_error,
+            )
         finally:
             self._lease.release(job_id)
             self._sync_atom_lab_runtime_ids(job_id)
@@ -206,8 +242,12 @@ class RunWorkflowHandler:
             return self._get(job_id)
 
     def dispose(self) -> None:
-        """Release resources owned by this handler's lease. Call once at shutdown."""
-        self._lease.dispose()
+        """Release handler-owned lease and ledger pools. Call once at shutdown."""
+        try:
+            self._lease.dispose()
+        finally:
+            if self._on_dispose is not None:
+                self._on_dispose()
 
     def _claim(self, job_id: str) -> JobRecord | None:
         # `lease_acquired` is tracked outside the transaction below so the except
@@ -423,11 +463,29 @@ class RunWorkflowHandler:
             run_local_action_settings=run_local_settings,
         )
 
-    def _persist_handler_failure(self, job_id: str, exc: Exception) -> None:
+    def _persist_handler_failure(
+        self,
+        job_id: str,
+        exc: Exception,
+        *,
+        ledger_error: ProviderCallLedgerError | None = None,
+    ) -> None:
+        effective_ledger_error = ledger_error or extract_ledger_error(exc)
+        effective_event_error = (
+            None if effective_ledger_error is not None else extract_provider_event_error(exc)
+        )
+        effective_exc = (
+            effective_ledger_error
+            if effective_ledger_error is not None
+            else effective_event_error
+            if effective_event_error is not None
+            else exc
+        )
         self._persist_running_failure(
             job_id,
-            error_code=_safe_error_code(exc),
-            error_message_safe=_safe_error_message(exc),
+            error_code=_safe_error_code(effective_exc),
+            error_message_safe=_safe_error_message(effective_exc),
+            ledger_error=effective_ledger_error,
         )
 
     def _persist_running_failure(
@@ -436,6 +494,7 @@ class RunWorkflowHandler:
         *,
         error_code: str,
         error_message_safe: str,
+        ledger_error: ProviderCallLedgerError | None = None,
     ) -> None:
         # The runner's own rollback-recovery callback may already have restored the job
         # to succeeded in an independent transaction (e.g. mark_completed itself raised
@@ -461,13 +520,48 @@ class RunWorkflowHandler:
                         completed_at=job.completed_at or utc_now(),
                     ),
                     error_code=error_code,
+                    ledger_error=ledger_error,
                 )
                 scenario_error_code = error_code
             elif job.status is JobStatus.succeeded:
+                reconcile_job_provider_history(
+                    session,
+                    job_id=job.id,
+                    emit_terminal_workflow_event=True,
+                )
                 reconcile_succeeded_job = True
+            elif job.status is JobStatus.canceled:
+                close_and_reconcile_job_provider_calls(
+                    session,
+                    job_id=job.id,
+                    completed_at=job.completed_at,
+                    ledger_error=ledger_error,
+                    fallback_error_code="workflow_execution_cancelled",
+                    emit_terminal_workflow_event=True,
+                )
+                return
             elif job.status is not JobStatus.failed:
                 return
             else:
+                matching_ledger_error = (
+                    ledger_error
+                    if ledger_error is not None and job.error_code == ledger_error.code
+                    else None
+                )
+                replay_error_code = job.error_code or error_code
+                close_and_reconcile_job_provider_calls(
+                    session,
+                    job_id=job.id,
+                    completed_at=job.completed_at,
+                    ledger_error=matching_ledger_error,
+                    fallback_error_code=replay_error_code,
+                    fallback_error_message_safe=(
+                        WORKER_LEASE_LOST_PROVIDER_MESSAGE
+                        if replay_error_code == "worker_lease_lost"
+                        else UNRECORDED_PROVIDER_OUTCOME_MESSAGE
+                    ),
+                    emit_terminal_workflow_event=True,
+                )
                 # A different error_code than what's already stored means this call
                 # didn't come from a repeat `terminate_orphaned_job` on the same
                 # orphan -- execution kept running past its lease being reclaimed and
@@ -598,7 +692,12 @@ class RunWorkflowHandler:
                 error_code=error_code,
             )
 
-    def _persist_handler_cancellation(self, job_id: str) -> None:
+    def _persist_handler_cancellation(
+        self,
+        job_id: str,
+        *,
+        ledger_error: ProviderCallLedgerError | None = None,
+    ) -> None:
         with transaction_boundary(self._session_factory) as session:
             repository = JobRepository(session)
             job = repository.get(job_id, for_update=True)
@@ -606,8 +705,48 @@ class RunWorkflowHandler:
                 return
             emitter = EventEmitter(EventLogRepository(session))
             if job.status is JobStatus.running:
-                job = WorkflowJobService(repository, emitter).mark_canceled(job)
-            elif job.status is not JobStatus.canceled:
+                job = WorkflowJobService(repository, emitter).mark_canceled(
+                    job,
+                    ledger_error=ledger_error,
+                )
+            elif job.status is JobStatus.canceled:
+                close_and_reconcile_job_provider_calls(
+                    session,
+                    job_id=job.id,
+                    completed_at=job.completed_at,
+                    ledger_error=ledger_error,
+                    fallback_error_code="workflow_execution_cancelled",
+                    emit_terminal_workflow_event=True,
+                )
+            elif job.status is JobStatus.failed:
+                matching_ledger_error = (
+                    ledger_error
+                    if ledger_error is not None and job.error_code == ledger_error.code
+                    else None
+                )
+                replay_error_code = job.error_code or "workflow_execution_failed"
+                close_and_reconcile_job_provider_calls(
+                    session,
+                    job_id=job.id,
+                    completed_at=job.completed_at,
+                    ledger_error=matching_ledger_error,
+                    fallback_error_code=replay_error_code,
+                    fallback_error_message_safe=(
+                        WORKER_LEASE_LOST_PROVIDER_MESSAGE
+                        if replay_error_code == "worker_lease_lost"
+                        else UNRECORDED_PROVIDER_OUTCOME_MESSAGE
+                    ),
+                    emit_terminal_workflow_event=True,
+                )
+                return
+            elif job.status is JobStatus.succeeded:
+                reconcile_job_provider_history(
+                    session,
+                    job_id=job.id,
+                    emit_terminal_workflow_event=True,
+                )
+                return
+            else:
                 return
             if job.consumption_mode is JobConsumptionMode.reserved:
                 return

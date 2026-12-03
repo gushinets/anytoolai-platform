@@ -19,9 +19,18 @@ from anytoolai_platform_actions.structured_llm.executor import StructuredLlmActi
 from anytoolai_platform_core.actions.executor import ActionExecutorResponse
 from anytoolai_platform_core.actions.models import ActionRunRecord, ActionRunStatus
 from anytoolai_platform_core.actions.repository import ActionRunRepository
-from anytoolai_platform_core.actions.runner import ActionRunner, ActionRunService
+from anytoolai_platform_core.actions.runner import (
+    ActionRunner,
+    ActionRunService,
+    _recover_failed_action_run_row_after_rollback,
+    _recover_succeeded_action_run_row_after_rollback,
+)
+from anytoolai_platform_core.artifacts.models import ArtifactRecord, ArtifactStatus
 from anytoolai_platform_core.artifacts.repository import ArtifactRepository
-from anytoolai_platform_core.artifacts.service import ArtifactService
+from anytoolai_platform_core.artifacts.service import (
+    ArtifactService,
+    _recover_artifact_row_after_rollback,
+)
 from anytoolai_platform_core.bootstrap.registry import build_config_registry
 from anytoolai_platform_core.common.time import utc_now
 from anytoolai_platform_core.config.registry import ConfigRegistry
@@ -30,12 +39,25 @@ from anytoolai_platform_core.events.emitter import EventEmitter
 from anytoolai_platform_core.events.repository import EventLogRepository
 from anytoolai_platform_core.providers.adapters.fake import FakeProviderAdapter
 from anytoolai_platform_core.providers.gateway import (
+    ProviderCallEventError,
+    ProviderCallLedgerError,
     ProviderGateway,
     ProviderGatewayExecutionError,
+    ProviderLedgerErrorCode,
 )
-from anytoolai_platform_core.providers.models import ProviderResponse
+from anytoolai_platform_core.providers.gateway.recovery import (
+    recover_provider_call_events_after_rollback,
+)
+from anytoolai_platform_core.providers.models import (
+    ProviderCallRecord,
+    ProviderCallStatus,
+    ProviderResponse,
+)
 from anytoolai_platform_core.providers.policies import ProviderPolicyResolver
-from anytoolai_platform_core.providers.repository import ProviderCallRepository
+from anytoolai_platform_core.providers.repository import (
+    DurableProviderCallLedger,
+    ProviderCallRepository,
+)
 from anytoolai_platform_core.scenarios.models import ScenarioSessionRecord
 from anytoolai_platform_core.scenarios.repository import ScenarioSessionRepository
 from anytoolai_platform_core.storage.db import (
@@ -50,16 +72,22 @@ from anytoolai_platform_core.storage.transactions import (
     transaction_boundary,
 )
 from anytoolai_platform_core.structured_output.errors import StructuredOutputValidationError
+from anytoolai_platform_core.workflows import runner as runner_module
 from anytoolai_platform_core.workflows.errors import (
     WorkflowConditionEvaluationError,
     WorkflowMappingResolutionError,
 )
-from anytoolai_platform_core.workflows.models import JobRecord, JobStatus
+from anytoolai_platform_core.workflows.models import JobConsumptionMode, JobRecord, JobStatus
 from anytoolai_platform_core.workflows.repository import JobRepository
 from anytoolai_platform_core.workflows.runner import (
     SequentialWorkflowRunner,
     WorkflowJobService,
     _emit_recovered_workflow_events,
+    _recover_canceled_workflow_events_after_rollback,
+    _recover_failed_workflow_events_after_rollback,
+    _recover_failed_workflow_row_after_rollback,
+    _recover_skipped_action_run_row_after_rollback,
+    _recover_succeeded_workflow_row_after_rollback,
 )
 
 from tests.action_inputs import extract_input
@@ -305,14 +333,20 @@ def _build_structured_workflow_runner(
     session: sa.orm.Session,
     *,
     adapter: Any | None = None,
+    durable_ledger: DurableProviderCallLedger | None = None,
+    registry: ConfigRegistry | None = None,
+    gateway_event_emitter: EventEmitter | None = None,
 ) -> SequentialWorkflowRunner:
-    registry = build_config_registry(CONFIG_ROOT)
+    registry = registry or build_config_registry(CONFIG_ROOT)
     emitter = EventEmitter(EventLogRepository(session))
     gateway = ProviderGateway(
         {"fake": adapter or FakeProviderAdapter(FIXTURE_ROOT)},
         policy_resolver=ProviderPolicyResolver(registry),
-        provider_call_repository=ProviderCallRepository(session),
-        event_emitter=emitter,
+        provider_call_repository=(
+            None if durable_ledger is not None else ProviderCallRepository(session)
+        ),
+        durable_ledger=durable_ledger,
+        event_emitter=gateway_event_emitter if gateway_event_emitter is not None else emitter,
     )
     executor = StructuredLlmActionExecutor(
         config_registry=registry,
@@ -1960,3 +1994,1513 @@ def _assert_recovered_success(job: Any, artifacts: list[Any], events: list[Any])
     assert event_types[0] == "workflow.started"
     assert event_types[-1] == "workflow.succeeded"
     return event_types
+
+
+def _registry_with_retry_enabled_extract_step(
+    registry: ConfigRegistry,
+    *,
+    retry_count: int = 2,
+) -> ConfigRegistry:
+    workflow = registry.workflows["kernel_demo.single_action_extract_v1"]
+    patched_steps = [replace(step, retry_count=retry_count) for step in workflow.steps]
+    return replace(
+        registry,
+        workflows={
+            **registry.workflows,
+            "kernel_demo.single_action_extract_v1": replace(workflow, steps=patched_steps),
+        },
+    )
+
+
+class _CountingFakeProviderAdapter:
+    def __init__(self) -> None:
+        self.call_count = 0
+        self._delegate = FakeProviderAdapter(FIXTURE_ROOT)
+
+    async def complete(self, request: Any) -> ProviderResponse:
+        self.call_count += 1
+        return await self._delegate.complete(request)
+
+
+class _InjectedFaultDurableLedger(DurableProviderCallLedger):
+    def __init__(
+        self,
+        session_factory: sa.orm.sessionmaker[sa.orm.Session],
+        *,
+        fail_create: Exception | None = None,
+        ambiguous_create: bool = False,
+        fail_finish: Exception | None = None,
+    ) -> None:
+        super().__init__(session_factory)
+        self._fail_create = fail_create
+        self._ambiguous_create = ambiguous_create
+        self._fail_finish = fail_finish
+
+    def create(self, record: ProviderCallRecord) -> ProviderCallRecord:
+        if self._ambiguous_create:
+            super().create(record)
+            assert self._fail_create is not None
+            raise self._fail_create
+        if self._fail_create is not None:
+            raise self._fail_create
+        return super().create(record)
+
+    def finish(self, record: ProviderCallRecord) -> ProviderCallRecord:
+        if self._fail_finish is not None:
+            raise self._fail_finish
+        return super().finish(record)
+
+
+@pytest.mark.parametrize("ambiguous_commit", [False, True])
+def test_workflow_runner_bypasses_step_retry_on_ledger_start_error_and_closes_ambiguous_row(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+    config_registry: ConfigRegistry,
+    ambiguous_commit: bool,
+) -> None:
+    adapter = _CountingFakeProviderAdapter()
+    cause = RuntimeError("durable start commit failed")
+    ledger = _InjectedFaultDurableLedger(
+        session_factory,
+        fail_create=cause,
+        ambiguous_create=ambiguous_commit,
+    )
+    retry_registry = _registry_with_retry_enabled_extract_step(config_registry, retry_count=2)
+
+    context = _base_context()
+    with transaction_boundary(session_factory) as session:
+        _seed_context_scenario(session, context)
+        claimed_job = _create_claimed_extract_job(session)
+
+    with pytest.raises(ProviderCallLedgerError) as exc_info:
+        with transaction_boundary(session_factory) as session:
+            runner = _build_structured_workflow_runner(
+                session,
+                adapter=adapter,
+                durable_ledger=ledger,
+                registry=retry_registry,
+            )
+            _run_claimed_extract(runner, claimed_job, context)
+
+    assert exc_info.value.code == "provider_ledger_start_failed"
+    assert exc_info.value.__cause__ is cause
+    assert adapter.call_count == 0
+
+    with transaction_boundary(session_factory) as session:
+        job = session.execute(sa.select(jobs_table)).mappings().one()
+        calls = list(session.execute(sa.select(provider_calls_table)).mappings())
+        events = _event_rows(session)
+
+    assert job["status"] is JobStatus.failed
+    assert job["error_code"] == "provider_ledger_start_failed"
+    extract_state = job["metadata"]["workflow_state"]["steps"]["extract"]
+    assert extract_state["status"] == ActionRunStatus.failed.value
+    assert extract_state["attempt_count"] == 1
+    assert extract_state["error_code"] == "provider_ledger_start_failed"
+
+    if not ambiguous_commit:
+        assert calls == []
+    else:
+        assert len(calls) == 1
+        row = calls[0]
+        assert row["id"] == exc_info.value.provider_call_id
+        assert row["status"] is ProviderCallStatus.failed
+        assert row["failure_kind"] == "not_dispatched"
+        assert row["error_code"] == "provider_ledger_start_failed"
+        assert "never began" in row["error_message_safe"]
+        assert row["completed_at"] is not None
+        provider_events = [
+            ev for ev in events if ev["provider_call_id"] == exc_info.value.provider_call_id
+        ]
+        assert [ev["event_type"] for ev in provider_events] == [
+            "provider.request_started",
+            "provider.request_failed",
+        ]
+        assert provider_events[1]["properties"]["failure_kind"] == "not_dispatched"
+
+
+def test_workflow_runner_bypasses_step_retry_on_ledger_finish_error_and_closes_running_row(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+    config_registry: ConfigRegistry,
+) -> None:
+    adapter = _CountingFakeProviderAdapter()
+    cause = RuntimeError("durable finish rolled back")
+    ledger = _InjectedFaultDurableLedger(session_factory, fail_finish=cause)
+    retry_registry = _registry_with_retry_enabled_extract_step(config_registry, retry_count=2)
+
+    context = _base_context()
+    with transaction_boundary(session_factory) as session:
+        _seed_context_scenario(session, context)
+        claimed_job = _create_claimed_extract_job(session)
+
+    with pytest.raises(ProviderCallLedgerError) as exc_info:
+        with transaction_boundary(session_factory) as session:
+            runner = _build_structured_workflow_runner(
+                session,
+                adapter=adapter,
+                durable_ledger=ledger,
+                registry=retry_registry,
+            )
+            _run_claimed_extract(runner, claimed_job, context)
+
+    assert exc_info.value.code == "provider_ledger_finish_failed"
+    assert exc_info.value.__cause__ is cause
+    assert adapter.call_count == 1
+
+    with transaction_boundary(session_factory) as session:
+        job = session.execute(sa.select(jobs_table)).mappings().one()
+        call = session.execute(sa.select(provider_calls_table)).mappings().one()
+        events = _event_rows(session)
+
+    assert job["status"] is JobStatus.failed
+    assert job["error_code"] == "provider_ledger_finish_failed"
+    extract_state = job["metadata"]["workflow_state"]["steps"]["extract"]
+    assert extract_state["status"] == ActionRunStatus.failed.value
+    assert extract_state["attempt_count"] == 1
+    assert extract_state["error_code"] == "provider_ledger_finish_failed"
+
+    assert call["id"] == exc_info.value.provider_call_id
+    assert call["status"] is ProviderCallStatus.failed
+    assert call["failure_kind"] == "outcome_unknown"
+    assert call["error_code"] == "provider_ledger_finish_failed"
+    assert call["completed_at"] is not None
+    provider_events = [
+        ev for ev in events if ev["provider_call_id"] == exc_info.value.provider_call_id
+    ]
+    assert [ev["event_type"] for ev in provider_events] == [
+        "provider.request_started",
+        "provider.request_failed",
+    ]
+    assert provider_events[1]["properties"]["failure_kind"] == "outcome_unknown"
+
+
+def test_ledger_error_closure_handles_replay_branch_and_propagates_db_failure_atomically(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Seed an already-failed job with the same ledger error code and a still-running provider row,
+    # plus a completed earlier row that must remain untouched.
+    with transaction_boundary(session_factory) as session:
+        context = _base_context()
+        _seed_context_scenario(session, context)
+        job = _create_claimed_extract_job(session)
+        job_service = WorkflowJobService(
+            JobRepository(session),
+            EventEmitter(EventLogRepository(session)),
+        )
+        failed_job = job_service.mark_failed(
+            replace(job, error_message_safe="Failed to record provider attempt outcome."),
+            error_code="provider_ledger_finish_failed",
+        )
+        repo = ProviderCallRepository(session)
+        completed_call = repo.create(
+            ProviderCallRecord(
+                tenant_id=job.tenant_id,
+                region=job.region,
+                product_id=job.product_id,
+                frontend_id=job.frontend_id,
+                scenario_session_id=job.scenario_session_id,
+                job_id=job.id,
+                action_run_id="action_run_completed",
+                workflow_id=job.workflow_id,
+                workflow_version=job.workflow_version,
+                step_id="extract",
+                action_type="text.extract_structured_fields",
+                action_config_id="kernel_demo.extract_structured_fields_v1",
+                provider_policy_ref="default_fake_provider_v1",
+                provider="fake",
+                model="fake-extract",
+                gateway_backend="fake",
+                gateway_model="fake-extract",
+                semantic_attempt_index=1,
+                transport_attempt_index=1,
+                physical_call_index=1,
+                status=ProviderCallStatus.succeeded,
+                input_tokens=120,
+                output_tokens=48,
+                total_tokens=168,
+                completed_at=utc_now(),
+            )
+        )
+        stranded_call = repo.create(
+            ProviderCallRecord(
+                tenant_id=job.tenant_id,
+                region=job.region,
+                product_id=job.product_id,
+                frontend_id=job.frontend_id,
+                scenario_session_id=job.scenario_session_id,
+                job_id=job.id,
+                action_run_id="action_run_stranded",
+                workflow_id=job.workflow_id,
+                workflow_version=job.workflow_version,
+                step_id="extract",
+                action_type="text.extract_structured_fields",
+                action_config_id="kernel_demo.extract_structured_fields_v1",
+                provider_policy_ref="default_fake_provider_v1",
+                provider="fake",
+                model="fake-extract",
+                gateway_backend="fake",
+                gateway_model="fake-extract",
+                semantic_attempt_index=1,
+                transport_attempt_index=1,
+                physical_call_index=1,
+                status=ProviderCallStatus.running,
+            )
+        )
+
+    ledger_error = ProviderCallLedgerError(
+        error_code=ProviderLedgerErrorCode.finish_failed,
+        provider_call_id=stranded_call.id,
+    )
+
+    # 1) Already-failed / same-error replay through WorkflowJobService.mark_failed closes row.
+    with transaction_boundary(session_factory) as session:
+        WorkflowJobService(
+            JobRepository(session),
+            EventEmitter(EventLogRepository(session)),
+        ).mark_failed(
+            failed_job,
+            error_code="provider_ledger_finish_failed",
+            ledger_error=ledger_error,
+        )
+
+    with transaction_boundary(session_factory) as session:
+        repo = ProviderCallRepository(session)
+        reloaded_completed = repo.get(completed_call.id)
+        reloaded_stranded = repo.get(stranded_call.id)
+
+    assert reloaded_completed == completed_call
+    assert reloaded_stranded is not None
+    assert reloaded_stranded.status is ProviderCallStatus.failed
+    assert reloaded_stranded.failure_kind == "outcome_unknown"
+    assert reloaded_stranded.error_code == "provider_ledger_finish_failed"
+
+    # 2) Same replay path through _recover_failed_workflow_row_after_rollback also closes row.
+    with transaction_boundary(session_factory) as session:
+        stranded_call_2 = ProviderCallRepository(session).create(
+            replace(stranded_call, id="provider_call_replay_recovery", status=ProviderCallStatus.running)
+        )
+    ledger_error_2 = ProviderCallLedgerError(
+        error_code=ProviderLedgerErrorCode.start_failed,
+        provider_call_id=stranded_call_2.id,
+    )
+    with transaction_boundary(session_factory) as session:
+        JobRepository(session).update(
+            replace(failed_job, error_code="provider_ledger_start_failed")
+        )
+    _recover_failed_workflow_row_after_rollback(
+        session_factory,
+        replace(failed_job, error_code="provider_ledger_start_failed"),
+        failed_step=None,
+        ledger_error=ledger_error_2,
+    )
+    with transaction_boundary(session_factory) as session:
+        reloaded_2 = ProviderCallRepository(session).get(stranded_call_2.id)
+    assert reloaded_2 is not None
+    assert reloaded_2.status is ProviderCallStatus.failed
+    assert reloaded_2.failure_kind == "not_dispatched"
+    assert reloaded_2.error_code == "provider_ledger_start_failed"
+
+    # 3) DB failure during closure propagates and rolls back job failure atomically.
+    with transaction_boundary(session_factory) as session:
+        running_job = _create_claimed_extract_job(session)
+        running_call = ProviderCallRepository(session).create(
+            replace(
+                stranded_call,
+                id="provider_call_atomic_rollback",
+                job_id=running_job.id,
+                status=ProviderCallStatus.running,
+            )
+        )
+
+    def _boom(*args: Any, **kwargs: Any) -> int:
+        del args, kwargs
+        raise RuntimeError("database unavailable during ledger closure")
+
+    monkeypatch.setattr(ProviderCallRepository, "close_running_for_job", _boom)
+    with pytest.raises(RuntimeError, match="database unavailable during ledger closure"):
+        with transaction_boundary(session_factory) as session:
+            WorkflowJobService(
+                JobRepository(session),
+                EventEmitter(EventLogRepository(session)),
+            ).mark_failed(
+                running_job,
+                error_code="provider_ledger_finish_failed",
+                ledger_error=ProviderCallLedgerError(
+                    error_code=ProviderLedgerErrorCode.finish_failed,
+                    provider_call_id=running_call.id,
+                ),
+            )
+
+    with transaction_boundary(session_factory) as session:
+        persisted_job = JobRepository(session).get(running_job.id)
+        persisted_call = ProviderCallRepository(session).get(running_call.id)
+    assert persisted_job is not None
+    assert persisted_job.status is JobStatus.running
+    assert persisted_call is not None
+    assert persisted_call.status is ProviderCallStatus.running
+
+
+def test_ledger_error_rollback_commits_provider_events_atomically_in_phase_40(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+    config_registry: ConfigRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _SimulatedCrashAfterPhase40(BaseException):
+        pass
+
+    adapter = _CountingFakeProviderAdapter()
+    ledger = _InjectedFaultDurableLedger(
+        session_factory,
+        fail_finish=RuntimeError("durable finish lost"),
+    )
+    context = _base_context()
+    with transaction_boundary(session_factory) as session:
+        _seed_context_scenario(session, context)
+        claimed_job = _create_claimed_extract_job(session)
+
+    phase_70_calls = 0
+    original_phase_40 = runner_module._recover_failed_workflow_row_after_rollback
+
+    def _crash_right_after_phase_40(*args: Any, **kwargs: Any) -> None:
+        original_phase_40(*args, **kwargs)
+        raise _SimulatedCrashAfterPhase40("SIGKILL after phase-40 commit")
+
+    def _unexpected_phase_70(*args: Any, **kwargs: Any) -> None:
+        nonlocal phase_70_calls
+        del args, kwargs
+        phase_70_calls += 1
+
+    monkeypatch.setattr(
+        runner_module,
+        "_recover_failed_workflow_row_after_rollback",
+        _crash_right_after_phase_40,
+    )
+    monkeypatch.setattr(
+        "anytoolai_platform_core.providers.gateway.core.recover_provider_call_events_after_rollback",
+        _unexpected_phase_70,
+    )
+
+    with pytest.raises(_SimulatedCrashAfterPhase40):
+        with transaction_boundary(session_factory) as session:
+            runner = _build_structured_workflow_runner(
+                session,
+                adapter=adapter,
+                durable_ledger=ledger,
+                registry=config_registry,
+            )
+            _run_claimed_extract(runner, claimed_job, context)
+
+    assert adapter.call_count == 1
+    assert phase_70_calls == 0
+
+    with transaction_boundary(session_factory) as session:
+        job = JobRepository(session).get(claimed_job.id)
+        calls = ProviderCallRepository(session).list_for_job(claimed_job.id)
+        events = _event_rows(session)
+
+    assert job is not None
+    assert job.status is JobStatus.failed
+    assert job.error_code == "provider_ledger_finish_failed"
+    assert len(calls) == 1
+    call = calls[0]
+    assert call.status is ProviderCallStatus.failed
+    assert call.failure_kind == "outcome_unknown"
+    assert call.error_code == "provider_ledger_finish_failed"
+
+    provider_events = [ev for ev in events if ev["provider_call_id"] == call.id]
+    assert [ev["event_type"] for ev in provider_events] == [
+        "provider.request_started",
+        "provider.request_failed",
+    ]
+    assert provider_events[1]["properties"]["failure_kind"] == "outcome_unknown"
+
+    # Simulated restart / repeat replay (phase 70 + phase 40 already-failed replay)
+    # must keep provider events at exactly one started + one failed.
+    monkeypatch.undo()
+    recover_provider_call_events_after_rollback(session_factory, call.id)
+    _recover_failed_workflow_row_after_rollback(
+        session_factory,
+        job,
+        failed_step=None,
+        ledger_error=ProviderCallLedgerError(
+            error_code=ProviderLedgerErrorCode.finish_failed,
+            provider_call_id=call.id,
+        ),
+    )
+
+    with transaction_boundary(session_factory) as session:
+        events_after_restart = [
+            ev for ev in _event_rows(session) if ev["provider_call_id"] == call.id
+        ]
+    assert [ev["event_type"] for ev in events_after_restart] == [
+        "provider.request_started",
+        "provider.request_failed",
+    ]
+
+    # Also verify already-failed branch in phase 40 emits events atomically without phase 70.
+    with transaction_boundary(session_factory) as session:
+        replay_call = ProviderCallRepository(session).create(
+            replace(
+                call,
+                id="provider_call_already_failed_phase40",
+                status=ProviderCallStatus.running,
+                failure_kind=None,
+                error_code=None,
+                error_message_safe=None,
+                completed_at=None,
+            )
+        )
+    _recover_failed_workflow_row_after_rollback(
+        session_factory,
+        job,
+        failed_step=None,
+        ledger_error=ProviderCallLedgerError(
+            error_code=ProviderLedgerErrorCode.finish_failed,
+            provider_call_id=replay_call.id,
+        ),
+    )
+    with transaction_boundary(session_factory) as session:
+        replay_stored = ProviderCallRepository(session).get(replay_call.id)
+        replay_events = [
+            ev for ev in _event_rows(session) if ev["provider_call_id"] == replay_call.id
+        ]
+    assert replay_stored is not None
+    assert replay_stored.status is ProviderCallStatus.failed
+    assert replay_stored.failure_kind == "outcome_unknown"
+    assert [ev["event_type"] for ev in replay_events] == [
+        "provider.request_started",
+        "provider.request_failed",
+    ]
+
+
+def test_downstream_rollback_commits_terminal_provider_events_atomically_in_phase_40(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+    config_registry: ConfigRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _SimulatedCrashAfterPhase40(BaseException):
+        pass
+
+    adapter = _CountingFakeProviderAdapter()
+    ledger = DurableProviderCallLedger(session_factory)
+    context = _base_context()
+    with transaction_boundary(session_factory) as session:
+        _seed_context_scenario(session, context)
+        claimed_job = _create_claimed_extract_job(session)
+
+    phase_70_calls = 0
+    original_phase_40 = runner_module._recover_failed_workflow_row_after_rollback
+
+    def _crash_right_after_phase_40(*args: Any, **kwargs: Any) -> None:
+        original_phase_40(*args, **kwargs)
+        raise _SimulatedCrashAfterPhase40("SIGKILL after phase-40 commit")
+
+    def _unexpected_phase_70(*args: Any, **kwargs: Any) -> None:
+        nonlocal phase_70_calls
+        del args, kwargs
+        phase_70_calls += 1
+
+    def _downstream_boom(*args: Any, **kwargs: Any) -> Any:
+        del args, kwargs
+        raise RuntimeError("downstream workflow failure after durable finish")
+
+    monkeypatch.setattr(SequentialWorkflowRunner, "_create_final_artifact", _downstream_boom)
+    monkeypatch.setattr(
+        runner_module,
+        "_recover_failed_workflow_row_after_rollback",
+        _crash_right_after_phase_40,
+    )
+    monkeypatch.setattr(
+        "anytoolai_platform_core.providers.gateway.core.recover_provider_call_events_after_rollback",
+        _unexpected_phase_70,
+    )
+
+    with pytest.raises(_SimulatedCrashAfterPhase40), transaction_boundary(
+        session_factory
+    ) as session:
+        runner = _build_structured_workflow_runner(
+            session,
+            adapter=adapter,
+            durable_ledger=ledger,
+            registry=config_registry,
+        )
+        _run_claimed_extract(runner, claimed_job, context)
+
+    assert adapter.call_count == 1
+    assert phase_70_calls == 0
+
+    with transaction_boundary(session_factory) as session:
+        job = JobRepository(session).get(claimed_job.id)
+        calls = ProviderCallRepository(session).list_for_job(claimed_job.id)
+        action_run = ActionRunRepository(session).get(calls[0].action_run_id)
+        events = _event_rows(session)
+
+    assert job is not None
+    assert job.status is JobStatus.failed
+    assert job.error_code == "workflow_execution_failed"
+    assert len(calls) == 1
+    call = calls[0]
+    assert call.status is ProviderCallStatus.succeeded
+    assert action_run is not None and action_run.status is ActionRunStatus.succeeded
+    assert [
+        ev["event_type"]
+        for ev in events
+        if ev["provider_call_id"] == call.id and ev["event_type"].startswith("provider.")
+    ] == [
+        "provider.request_started",
+        "provider.request_succeeded",
+    ]
+    assert [
+        ev["event_type"]
+        for ev in events
+        if ev["provider_call_id"] == call.id and ev["event_type"] == "artifact.created"
+    ] == ["artifact.created"]
+
+    monkeypatch.undo()
+    recover_provider_call_events_after_rollback(session_factory, call.id)
+    _recover_failed_workflow_row_after_rollback(session_factory, job, failed_step=None)
+
+    with transaction_boundary(session_factory) as session:
+        events_after_restart = [
+            ev for ev in _event_rows(session) if ev["provider_call_id"] == call.id
+        ]
+    assert [
+        ev["event_type"] for ev in events_after_restart if ev["event_type"].startswith("provider.")
+    ] == [
+        "provider.request_started",
+        "provider.request_succeeded",
+    ]
+    assert [
+        ev["event_type"] for ev in events_after_restart if ev["event_type"] == "artifact.created"
+    ] == ["artifact.created"]
+
+
+def test_cancel_and_success_rollback_commit_provider_events_atomically_in_phase_40(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+    config_registry: ConfigRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _SimulatedCrashAfterPhase40(BaseException):
+        pass
+
+    class _CancelAdapter:
+        async def complete(self, request: Any) -> ProviderResponse:
+            del request
+            raise asyncio.CancelledError()
+
+    ledger = DurableProviderCallLedger(session_factory)
+    context = _base_context()
+    with transaction_boundary(session_factory) as session:
+        _seed_context_scenario(session, context)
+        cancel_job = _create_claimed_extract_job(session)
+        success_job = _create_claimed_extract_job(session)
+
+    phase_70_calls = 0
+
+    def _unexpected_phase_70(*args: Any, **kwargs: Any) -> None:
+        nonlocal phase_70_calls
+        del args, kwargs
+        phase_70_calls += 1
+
+    original_cancel_phase_40 = runner_module._recover_canceled_workflow_row_after_rollback
+    original_success_phase_40 = runner_module._recover_succeeded_workflow_row_after_rollback
+
+    def _crash_after_cancel_phase_40(*args: Any, **kwargs: Any) -> None:
+        original_cancel_phase_40(*args, **kwargs)
+        raise _SimulatedCrashAfterPhase40("SIGKILL after cancel phase-40 commit")
+
+    def _crash_after_success_phase_40(*args: Any, **kwargs: Any) -> None:
+        original_success_phase_40(*args, **kwargs)
+        raise _SimulatedCrashAfterPhase40("SIGKILL after success phase-40 commit")
+
+    monkeypatch.setattr(
+        runner_module,
+        "_recover_canceled_workflow_row_after_rollback",
+        _crash_after_cancel_phase_40,
+    )
+    monkeypatch.setattr(
+        runner_module,
+        "_recover_succeeded_workflow_row_after_rollback",
+        _crash_after_success_phase_40,
+    )
+    monkeypatch.setattr(
+        "anytoolai_platform_core.providers.gateway.core.recover_provider_call_events_after_rollback",
+        _unexpected_phase_70,
+    )
+
+    with pytest.raises(_SimulatedCrashAfterPhase40), transaction_boundary(
+        session_factory
+    ) as session:
+        runner = _build_structured_workflow_runner(
+            session,
+            adapter=_CancelAdapter(),
+            durable_ledger=ledger,
+            registry=config_registry,
+        )
+        _run_claimed_extract(runner, cancel_job, context)
+
+    with pytest.raises(_SimulatedCrashAfterPhase40), transaction_boundary(
+        session_factory
+    ) as session:
+        runner = _build_structured_workflow_runner(
+            session,
+            adapter=_CountingFakeProviderAdapter(),
+            durable_ledger=ledger,
+            registry=config_registry,
+        )
+        _run_claimed_extract(runner, success_job, context)
+        raise RuntimeError("rollback after workflow success")
+
+    assert phase_70_calls == 0
+    with transaction_boundary(session_factory) as session:
+        persisted_cancel = JobRepository(session).get(cancel_job.id)
+        persisted_success = JobRepository(session).get(success_job.id)
+        cancel_call = ProviderCallRepository(session).list_for_job(cancel_job.id)[0]
+        success_call = ProviderCallRepository(session).list_for_job(success_job.id)[0]
+        cancel_action = ActionRunRepository(session).get(cancel_call.action_run_id)
+        success_action = ActionRunRepository(session).get(success_call.action_run_id)
+        events = _event_rows(session)
+
+    assert persisted_cancel is not None and persisted_cancel.status is JobStatus.canceled
+    assert persisted_success is not None and persisted_success.status is JobStatus.succeeded
+    assert cancel_call.status is ProviderCallStatus.failed
+    assert success_call.status is ProviderCallStatus.succeeded
+    assert cancel_action is not None and cancel_action.status is ActionRunStatus.failed
+    assert success_action is not None and success_action.status is ActionRunStatus.succeeded
+    assert [
+        ev["event_type"]
+        for ev in events
+        if ev["provider_call_id"] == cancel_call.id and ev["event_type"].startswith("provider.")
+    ] == [
+        "provider.request_started",
+        "provider.request_failed",
+    ]
+    assert [
+        ev["event_type"]
+        for ev in events
+        if ev["provider_call_id"] == success_call.id and ev["event_type"].startswith("provider.")
+    ] == [
+        "provider.request_started",
+        "provider.request_succeeded",
+    ]
+    assert [
+        ev["event_type"]
+        for ev in events
+        if ev["provider_call_id"] == success_call.id and ev["event_type"] == "artifact.created"
+    ] == ["artifact.created"]
+
+
+def test_workflow_runner_bypasses_step_retry_on_terminal_provider_event_error_and_replays_events(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+    config_registry: ConfigRegistry,
+) -> None:
+    class _FailFirstTerminalEventEmitter(EventEmitter):
+        def __init__(self, repository: EventLogRepository, target_event_type: str) -> None:
+            super().__init__(repository)
+            self._target_event_type = target_event_type
+            self.failed_once = False
+
+        def emit(self, event_type: str, *args: Any, **kwargs: Any) -> Any:
+            if event_type == self._target_event_type and not self.failed_once:
+                self.failed_once = True
+                raise RuntimeError(f"{event_type} write failed")
+            return super().emit(event_type, *args, **kwargs)
+
+    retry_registry = _registry_with_retry_enabled_extract_step(config_registry, retry_count=2)
+    ledger = DurableProviderCallLedger(session_factory)
+    context = _base_context()
+
+    # 1) One-shot provider.request_succeeded failure on retry-enabled step:
+    #    1 adapter call, no step retry, succeeded ledger row preserved, both events replayed.
+    adapter = _CountingFakeProviderAdapter()
+    with transaction_boundary(session_factory) as session:
+        _seed_context_scenario(session, context)
+        claimed_job = _create_claimed_extract_job(session)
+
+    expected_extract_tokens = 168
+    with (
+        pytest.raises(ProviderCallEventError) as exc_info,
+        transaction_boundary(session_factory) as session,
+    ):
+        runner = _build_structured_workflow_runner(
+            session,
+            adapter=adapter,
+            durable_ledger=ledger,
+            registry=retry_registry,
+            gateway_event_emitter=_FailFirstTerminalEventEmitter(
+                EventLogRepository(session),
+                "provider.request_succeeded",
+            ),
+        )
+        _run_claimed_extract(runner, claimed_job, context)
+
+    assert exc_info.value.code == "provider_event_emit_failed"
+    assert adapter.call_count == 1
+    with transaction_boundary(session_factory) as session:
+        job = JobRepository(session).get(claimed_job.id)
+        calls = ProviderCallRepository(session).list_for_job(claimed_job.id)
+        events = _job_events(session, claimed_job.id)
+
+    assert job is not None
+    assert job.status is JobStatus.failed
+    assert job.error_code == "provider_event_emit_failed"
+    assert job.metadata["workflow_state"]["steps"]["extract"]["attempt_count"] == 1
+    assert len(calls) == 1
+    assert calls[0].id == exc_info.value.provider_call_id
+    assert calls[0].status is ProviderCallStatus.succeeded
+    assert calls[0].total_tokens == expected_extract_tokens
+    assert [
+        ev["event_type"]
+        for ev in events
+        if ev["provider_call_id"] == calls[0].id and ev["event_type"].startswith("provider.")
+    ] == [
+        "provider.request_started",
+        "provider.request_succeeded",
+    ]
+
+    # 2) One-shot provider.request_failed failure on retry-enabled step:
+    #    1 adapter call, no step retry, failed ledger row preserved, both events replayed.
+    class _FailingCountingAdapter:
+        def __init__(self) -> None:
+            self.call_count = 0
+
+        async def complete(self, request: Any) -> ProviderResponse:
+            del request
+            self.call_count += 1
+            raise RuntimeError("upstream transport error")
+
+    failing_adapter = _FailingCountingAdapter()
+    with transaction_boundary(session_factory) as session:
+        claimed_job2 = _create_claimed_extract_job(session)
+
+    with (
+        pytest.raises(ProviderCallEventError) as fail_exc_info,
+        transaction_boundary(session_factory) as session,
+    ):
+        runner2 = _build_structured_workflow_runner(
+            session,
+            adapter=failing_adapter,
+            durable_ledger=ledger,
+            registry=retry_registry,
+            gateway_event_emitter=_FailFirstTerminalEventEmitter(
+                EventLogRepository(session),
+                "provider.request_failed",
+            ),
+        )
+        _run_claimed_extract(runner2, claimed_job2, context)
+
+    assert fail_exc_info.value.code == "provider_event_emit_failed"
+    assert failing_adapter.call_count == 1
+    with transaction_boundary(session_factory) as session:
+        job2 = JobRepository(session).get(claimed_job2.id)
+        calls2 = ProviderCallRepository(session).list_for_job(claimed_job2.id)
+        events2 = _job_events(session, claimed_job2.id)
+
+    assert job2 is not None
+    assert job2.status is JobStatus.failed
+    assert job2.error_code == "provider_event_emit_failed"
+    assert job2.metadata["workflow_state"]["steps"]["extract"]["attempt_count"] == 1
+    assert len(calls2) == 1
+    assert calls2[0].id == fail_exc_info.value.provider_call_id
+    assert calls2[0].status is ProviderCallStatus.failed
+    assert [
+        ev["event_type"]
+        for ev in events2
+        if ev["provider_call_id"] == calls2[0].id and ev["event_type"].startswith("provider.")
+    ] == [
+        "provider.request_started",
+        "provider.request_failed",
+    ]
+
+
+def test_workflow_runner_normal_success_commit_backfills_missing_provider_events(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+    config_registry: ConfigRegistry,
+) -> None:
+    class _DropSucceededProviderEventEmitter(EventEmitter):
+        def emit(self, event_type: str, *args: Any, **kwargs: Any) -> Any:
+            if event_type == "provider.request_succeeded":
+                return None
+            return super().emit(event_type, *args, **kwargs)
+
+    ledger = DurableProviderCallLedger(session_factory)
+    context = _base_context()
+    with transaction_boundary(session_factory) as session:
+        _seed_context_scenario(session, context)
+        claimed_job = _create_claimed_extract_job(session)
+
+    with transaction_boundary(session_factory) as session:
+        runner = _build_structured_workflow_runner(
+            session,
+            adapter=_CountingFakeProviderAdapter(),
+            durable_ledger=ledger,
+            registry=config_registry,
+            gateway_event_emitter=_DropSucceededProviderEventEmitter(
+                EventLogRepository(session)
+            ),
+        )
+        result = _run_claimed_extract(runner, claimed_job, context)
+
+    assert result.status is JobStatus.succeeded
+    with transaction_boundary(session_factory) as session:
+        job = JobRepository(session).get(claimed_job.id)
+        calls = ProviderCallRepository(session).list_for_job(claimed_job.id)
+        events = _job_events(session, claimed_job.id)
+
+    assert job is not None and job.status is JobStatus.succeeded
+    assert len(calls) == 1
+    assert calls[0].status is ProviderCallStatus.succeeded
+    assert [
+        ev["event_type"]
+        for ev in events
+        if ev["provider_call_id"] == calls[0].id and ev["event_type"].startswith("provider.")
+    ] == [
+        "provider.request_started",
+        "provider.request_succeeded",
+    ]
+
+
+def test_mark_failed_after_hard_crash_post_provider_finish_marks_step_failed_without_artifact(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    """If SIGKILL happens after durable provider finish(succeeded) on the sole step,
+    the provider call stays succeeded while reconstructed action/step rows fail cleanly
+    with output_artifact_id=None and correlated workflow.step_failed."""
+    with transaction_boundary(session_factory) as session:
+        context = _base_context()
+        _seed_context_scenario(session, context)
+        job = _create_claimed_extract_job(session)
+        call = ProviderCallRepository(session).create(
+            ProviderCallRecord(
+                tenant_id=job.tenant_id,
+                region=job.region,
+                product_id=job.product_id,
+                frontend_id=job.frontend_id,
+                scenario_session_id=job.scenario_session_id,
+                job_id=job.id,
+                action_run_id="action_run_post_finish_kill",
+                workflow_id=job.workflow_id,
+                workflow_version=job.workflow_version,
+                step_id="extract",
+                action_type="text.extract_structured_fields",
+                action_config_id="kernel_demo.extract_structured_fields_v1",
+                provider_policy_ref="default_fake_provider_v1",
+                provider="fake",
+                model="fake-extract",
+                gateway_backend="fake",
+                gateway_model="fake-extract",
+                semantic_attempt_index=1,
+                transport_attempt_index=1,
+                physical_call_index=1,
+                status=ProviderCallStatus.succeeded,
+                input_tokens=100,
+                output_tokens=25,
+                total_tokens=125,
+                started_at=utc_now(),
+                completed_at=utc_now(),
+            )
+        )
+
+    with transaction_boundary(session_factory) as session:
+        stored_job = JobRepository(session).get(job.id)
+        assert stored_job is not None
+        WorkflowJobService(
+            JobRepository(session),
+            EventEmitter(EventLogRepository(session)),
+        ).mark_failed(
+            replace(stored_job, error_message_safe="Worker lease lost."),
+            error_code="worker_lease_lost",
+        )
+
+    with transaction_boundary(session_factory) as session:
+        final_job = JobRepository(session).get(job.id)
+        action_run = ActionRunRepository(session).get(call.action_run_id)
+        stored_call = ProviderCallRepository(session).get(call.id)
+        events = _job_events(session, job.id)
+
+    assert final_job is not None and final_job.status is JobStatus.failed
+    assert stored_call is not None and stored_call.status is ProviderCallStatus.succeeded
+    assert action_run is not None
+    assert action_run.status is ActionRunStatus.failed
+    assert action_run.error_code == "worker_lease_lost"
+    assert action_run.output_artifact_id is None
+    step_state = final_job.metadata["workflow_state"]["steps"]["extract"]
+    assert step_state["status"] == ActionRunStatus.failed.value
+    assert step_state["last_action_run_id"] == call.action_run_id
+    assert step_state["output_artifact_id"] is None
+    assert step_state["error_code"] == "worker_lease_lost"
+    assert [ev["event_type"] for ev in events] == [
+        "workflow.started",
+        "workflow.step_started",
+        "action.started",
+        "provider.request_started",
+        "provider.request_succeeded",
+        "action.failed",
+        "workflow.step_failed",
+        "workflow.failed",
+    ]
+    _assert_strictly_increasing_event_timestamps(events)
+    step_failed = next(ev for ev in events if ev["event_type"] == "workflow.step_failed")
+    assert step_failed["action_run_id"] == call.action_run_id
+    assert step_failed["artifact_id"] is None
+    assert step_failed["properties"].get("output_artifact_id") is None
+
+
+def test_mark_canceled_reconstructs_missing_action_runs_and_step_events_idempotently(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    with transaction_boundary(session_factory) as session:
+        context = _base_context()
+        _seed_context_scenario(session, context)
+        job = _create_claimed_extract_job(session)
+        call = ProviderCallRepository(session).create(
+            ProviderCallRecord(
+                tenant_id=job.tenant_id,
+                region=job.region,
+                product_id=job.product_id,
+                frontend_id=job.frontend_id,
+                scenario_session_id=job.scenario_session_id,
+                job_id=job.id,
+                action_run_id="action_run_canceled_reconstruct",
+                workflow_id=job.workflow_id,
+                workflow_version=job.workflow_version,
+                step_id="extract",
+                action_type="text.extract_structured_fields",
+                action_config_id="kernel_demo.extract_structured_fields_v1",
+                provider_policy_ref="default_fake_provider_v1",
+                provider="fake",
+                model="fake-extract",
+                gateway_backend="fake",
+                gateway_model="fake-extract",
+                semantic_attempt_index=1,
+                transport_attempt_index=1,
+                physical_call_index=1,
+                status=ProviderCallStatus.running,
+                started_at=utc_now(),
+            )
+        )
+
+    with transaction_boundary(session_factory) as session:
+        stored_job = JobRepository(session).get(job.id)
+        assert stored_job is not None
+        WorkflowJobService(
+            JobRepository(session),
+            EventEmitter(EventLogRepository(session)),
+        ).mark_canceled(stored_job)
+
+    with transaction_boundary(session_factory) as session:
+        final_job = JobRepository(session).get(job.id)
+        action_run = ActionRunRepository(session).get(call.action_run_id)
+        stored_call = ProviderCallRepository(session).get(call.id)
+        events_first = _job_events(session, job.id)
+
+    assert final_job is not None and final_job.status is JobStatus.canceled
+    assert stored_call is not None and stored_call.status is ProviderCallStatus.failed
+    assert stored_call.error_code == "workflow_execution_cancelled"
+    assert action_run is not None
+    assert action_run.status is ActionRunStatus.failed
+    assert action_run.error_code == "action_execution_cancelled"
+    assert action_run.output_artifact_id is None
+    step_state = final_job.metadata["workflow_state"]["steps"]["extract"]
+    assert step_state["status"] == ActionRunStatus.failed.value
+    assert step_state["last_action_run_id"] == call.action_run_id
+    assert step_state["output_artifact_id"] is None
+    assert step_state["error_code"] == "workflow_execution_cancelled"
+    assert [ev["event_type"] for ev in events_first] == [
+        "workflow.started",
+        "workflow.step_started",
+        "action.started",
+        "provider.request_started",
+        "provider.request_failed",
+        "action.failed",
+        "workflow.step_failed",
+        "workflow.canceled",
+    ]
+    _assert_strictly_increasing_event_timestamps(events_first)
+
+    # Repeat reconciliation must be completely idempotent.
+    with transaction_boundary(session_factory) as session:
+        runner_module.close_and_reconcile_job_provider_calls(
+            session,
+            job_id=job.id,
+            completed_at=final_job.completed_at,
+            fallback_error_code="workflow_execution_cancelled",
+            emit_terminal_workflow_event=True,
+        )
+    with transaction_boundary(session_factory) as session:
+        assert _job_events(session, job.id) == events_first
+
+
+def test_reconstruct_workflow_retry_same_step_and_preserve_existing_action_run(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    """Two action_runs on the same step (workflow retry) reconstruct attempt_count=2,
+    retry_count=1, mark the earlier retry attempt failed even if its provider call
+    succeeded, and never overwrite an already-persisted terminal action_run row."""
+    t0 = utc_now()
+    with transaction_boundary(session_factory) as session:
+        context = _base_context()
+        _seed_context_scenario(session, context)
+        job = _create_claimed_extract_job(session)
+        # First attempt already exists in action_runs with specific custom error_code
+        existing_first = ActionRunRepository(session).create(
+            ActionRunRecord(
+                id="action_run_retry_1",
+                tenant_id=job.tenant_id,
+                region=job.region,
+                product_id=job.product_id,
+                frontend_id=job.frontend_id,
+                scenario_session_id=job.scenario_session_id,
+                job_id=job.id,
+                workflow_id=job.workflow_id,
+                step_id="extract",
+                action_type="text.extract_structured_fields",
+                action_config_id="kernel_demo.extract_structured_fields_v1",
+                status=ActionRunStatus.failed,
+                error_code="structured_output_validation_failed",
+                created_at=t0,
+                started_at=t0,
+                completed_at=t0,
+                metadata={"workflow_version": job.workflow_version},
+            )
+        )
+        repo = ProviderCallRepository(session)
+        repo.create(
+            ProviderCallRecord(
+                tenant_id=job.tenant_id,
+                region=job.region,
+                product_id=job.product_id,
+                frontend_id=job.frontend_id,
+                scenario_session_id=job.scenario_session_id,
+                job_id=job.id,
+                action_run_id=existing_first.id,
+                workflow_id=job.workflow_id,
+                workflow_version=job.workflow_version,
+                step_id="extract",
+                action_type="text.extract_structured_fields",
+                action_config_id="kernel_demo.extract_structured_fields_v1",
+                provider_policy_ref="default_fake_provider_v1",
+                provider="fake",
+                model="fake-extract",
+                gateway_backend="fake",
+                gateway_model="fake-extract",
+                semantic_attempt_index=1,
+                transport_attempt_index=1,
+                physical_call_index=1,
+                status=ProviderCallStatus.succeeded,
+                started_at=t0,
+                completed_at=t0,
+            )
+        )
+        # Second attempt has no action_run row (rolled back) and its call is stranded running
+        repo.create(
+            ProviderCallRecord(
+                tenant_id=job.tenant_id,
+                region=job.region,
+                product_id=job.product_id,
+                frontend_id=job.frontend_id,
+                scenario_session_id=job.scenario_session_id,
+                job_id=job.id,
+                action_run_id="action_run_retry_2",
+                workflow_id=job.workflow_id,
+                workflow_version=job.workflow_version,
+                step_id="extract",
+                action_type="text.extract_structured_fields",
+                action_config_id="kernel_demo.extract_structured_fields_v1",
+                provider_policy_ref="default_fake_provider_v1",
+                provider="fake",
+                model="fake-extract",
+                gateway_backend="fake",
+                gateway_model="fake-extract",
+                semantic_attempt_index=1,
+                transport_attempt_index=1,
+                physical_call_index=1,
+                status=ProviderCallStatus.running,
+                started_at=t0 + timedelta(seconds=1),
+            )
+        )
+
+    with transaction_boundary(session_factory) as session:
+        stored_job = JobRepository(session).get(job.id)
+        assert stored_job is not None
+        WorkflowJobService(
+            JobRepository(session),
+            EventEmitter(EventLogRepository(session)),
+        ).mark_failed(
+            replace(stored_job, error_message_safe="Worker lease lost."),
+            error_code="worker_lease_lost",
+        )
+
+    with transaction_boundary(session_factory) as session:
+        final_job = JobRepository(session).get(job.id)
+        first_after = ActionRunRepository(session).get("action_run_retry_1")
+        second_after = ActionRunRepository(session).get("action_run_retry_2")
+        events = _job_events(session, job.id)
+
+    assert final_job is not None
+    # Existing terminal action_run row was preserved untouched.
+    assert first_after is not None
+    assert first_after.error_code == "structured_output_validation_failed"
+    # Second missing action_run row was reconstructed.
+    assert second_after is not None
+    assert second_after.status is ActionRunStatus.failed
+    assert second_after.error_code == "worker_lease_lost"
+    assert second_after.output_artifact_id is None
+    expected_attempts = 2
+    step_state = final_job.metadata["workflow_state"]["steps"]["extract"]
+    assert step_state["attempt_count"] == expected_attempts
+    assert step_state["retry_count"] == 1
+    assert step_state["last_action_run_id"] == "action_run_retry_2"
+    assert step_state["output_artifact_id"] is None
+    assert [ev["event_type"] for ev in events] == [
+        "workflow.started",
+        "workflow.step_started",
+        "action.started",
+        "provider.request_started",
+        "provider.request_succeeded",
+        "action.failed",
+        "action.started",
+        "provider.request_started",
+        "provider.request_failed",
+        "action.failed",
+        "workflow.step_failed",
+        "workflow.failed",
+    ]
+    _assert_strictly_increasing_event_timestamps(events)
+
+
+def test_reconstruct_and_replay_respects_execution_order_when_jsonb_key_order_opposes_it(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    """PostgreSQL JSONB orders keys as (len(key), key), so 'compare' precedes 'extract'.
+    Reconstruction and event replay must follow durable execution chronology both with
+    persisted `step_order` and on legacy `workflow_state` payloads lacking `step_order`."""
+    t0 = utc_now()
+    t1 = t0 + timedelta(milliseconds=5)
+    with transaction_boundary(session_factory) as session:
+        context = _base_context()
+        _seed_context_scenario(session, context)
+        job = _create_claimed_extract_job(session)
+        ProviderCallRepository(session).create(
+            ProviderCallRecord(
+                tenant_id=job.tenant_id,
+                region=job.region,
+                product_id=job.product_id,
+                frontend_id=job.frontend_id,
+                scenario_session_id=job.scenario_session_id,
+                job_id=job.id,
+                action_run_id="action_run_extract_first",
+                workflow_id=job.workflow_id,
+                workflow_version=job.workflow_version,
+                step_id="extract",
+                action_type="text.extract_structured_fields",
+                action_config_id="kernel_demo.extract_structured_fields_v1",
+                provider_policy_ref="default_fake_provider_v1",
+                provider="fake",
+                model="fake-extract",
+                gateway_backend="fake",
+                gateway_model="fake-extract",
+                semantic_attempt_index=1,
+                transport_attempt_index=1,
+                physical_call_index=1,
+                status=ProviderCallStatus.succeeded,
+                input_tokens=100,
+                output_tokens=20,
+                total_tokens=120,
+                started_at=t0,
+                completed_at=t0 + timedelta(milliseconds=2),
+            )
+        )
+        ProviderCallRepository(session).create(
+            ProviderCallRecord(
+                tenant_id=job.tenant_id,
+                region=job.region,
+                product_id=job.product_id,
+                frontend_id=job.frontend_id,
+                scenario_session_id=job.scenario_session_id,
+                job_id=job.id,
+                action_run_id="action_run_compare_second",
+                workflow_id=job.workflow_id,
+                workflow_version=job.workflow_version,
+                step_id="compare",
+                action_type="text.compare_and_classify",
+                action_config_id="kernel_demo.extract_structured_fields_v1",
+                provider_policy_ref="default_fake_provider_v1",
+                provider="fake",
+                model="fake-compare",
+                gateway_backend="fake",
+                gateway_model="fake-compare",
+                semantic_attempt_index=1,
+                transport_attempt_index=1,
+                physical_call_index=1,
+                status=ProviderCallStatus.running,
+                started_at=t1,
+            )
+        )
+
+    with transaction_boundary(session_factory) as session:
+        stored_job = JobRepository(session).get(job.id)
+        assert stored_job is not None
+        WorkflowJobService(
+            JobRepository(session),
+            EventEmitter(EventLogRepository(session)),
+        ).mark_failed(
+            replace(stored_job, error_message_safe="Worker lease lost."),
+            error_code="worker_lease_lost",
+        )
+
+    expected_sequence = [
+        ("workflow.started", None),
+        ("workflow.step_started", "extract"),
+        ("action.started", "action_run_extract_first"),
+        ("provider.request_started", "action_run_extract_first"),
+        ("provider.request_succeeded", "action_run_extract_first"),
+        ("action.succeeded", "action_run_extract_first"),
+        ("workflow.step_succeeded", "extract"),
+        ("workflow.step_started", "compare"),
+        ("action.started", "action_run_compare_second"),
+        ("provider.request_started", "action_run_compare_second"),
+        ("provider.request_failed", "action_run_compare_second"),
+        ("action.failed", "action_run_compare_second"),
+        ("workflow.step_failed", "compare"),
+        ("workflow.failed", None),
+    ]
+
+    with transaction_boundary(session_factory) as session:
+        final_job = JobRepository(session).get(job.id)
+        events = _job_events(session, job.id)
+
+    assert final_job is not None
+    # Confirm PostgreSQL JSONB actually returned step keys in reverse execution order.
+    assert list(final_job.metadata["workflow_state"]["steps"]) == ["compare", "extract"]
+    assert final_job.metadata["workflow_state"]["step_order"] == ["extract", "compare"]
+    assert [
+        (
+            ev["event_type"],
+            (
+                ev["properties"].get("step_id")
+                if ev["event_type"].startswith("workflow.step_")
+                else ev["action_run_id"]
+            ),
+        )
+        for ev in events
+    ] == expected_sequence
+    _assert_strictly_increasing_event_timestamps(events)
+
+    # Also prove direct _emit_recovered_workflow_events() without step_order and on a legacy
+    # JSONB workflow_state payload lacking `step_order` derives execution order from durable rows.
+    with transaction_boundary(session_factory) as session:
+        legacy_workflow_state = dict(final_job.metadata["workflow_state"])
+        legacy_workflow_state.pop("step_order", None)
+        JobRepository(session).update(
+            replace(
+                final_job,
+                metadata={**dict(final_job.metadata), "workflow_state": legacy_workflow_state},
+            )
+        )
+        session.execute(sa.delete(event_log_table).where(event_log_table.c.job_id == job.id))
+
+    with transaction_boundary(session_factory) as session:
+        reloaded = JobRepository(session).get(job.id)
+        assert reloaded is not None
+        assert "step_order" not in reloaded.metadata["workflow_state"]
+        assert list(reloaded.metadata["workflow_state"]["steps"]) == ["compare", "extract"]
+        _emit_recovered_workflow_events(
+            session,
+            job_id=job.id,
+            terminal_event_type="workflow.failed",
+            terminal_error_code="worker_lease_lost",
+        )
+
+    with transaction_boundary(session_factory) as session:
+        legacy_events = _job_events(session, job.id)
+
+    assert [
+        (
+            ev["event_type"],
+            (
+                ev["properties"].get("step_id")
+                if ev["event_type"].startswith("workflow.step_")
+                else ev["action_run_id"]
+            ),
+        )
+        for ev in legacy_events
+    ] == expected_sequence
+    _assert_strictly_increasing_event_timestamps(legacy_events)
+
+
+def test_stale_worker_rollback_callbacks_preserve_winning_lease_recovered_unmetered_job(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+) -> None:
+    """When lease recovery has already committed an unmetered job (e.g., Atom Lab) with
+    `worker_lease_lost` and reconstructed action/step history, late rollback callbacks from the
+    stale worker (artifact, action failure/success/skipped, workflow row/events) must leave the
+    winning terminal state and event history completely untouched."""
+    context = _base_context()
+    t0 = utc_now()
+    action_run_id = "action_run_unmetered_stale_race"
+    provider_call_id = "provider_call_unmetered_stale_race"
+
+    with transaction_boundary(session_factory) as session:
+        _seed_context_scenario(session, context)
+        job = JobRepository(session).create(
+            JobRecord(
+                tenant_id=context.tenant_id,
+                region=context.region,
+                product_id=context.product_id,
+                frontend_id=context.frontend_id,
+                scenario_session_id=context.scenario_session_id or "scenario_session_demo",
+                workflow_id="kernel_demo.single_action_smoke_v1",
+                workflow_version=1,
+                status=JobStatus.running,
+                consumption_mode=JobConsumptionMode.unmetered,
+                started_at=t0,
+                metadata={"guest_id": context.guest_id},
+            )
+        )
+        ProviderCallRepository(session).create(
+            ProviderCallRecord(
+                id=provider_call_id,
+                tenant_id=job.tenant_id,
+                region=job.region,
+                product_id=job.product_id,
+                frontend_id=job.frontend_id,
+                scenario_session_id=job.scenario_session_id,
+                job_id=job.id,
+                workflow_id=job.workflow_id,
+                workflow_version=job.workflow_version,
+                step_id="extract",
+                action_run_id=action_run_id,
+                action_type="text.extract_structured_fields",
+                action_config_id="kernel_demo.extract_structured_fields_v1",
+                provider_policy_ref="default_fake_provider_v1",
+                gateway_backend="fake",
+                gateway_model="fake-json-v1",
+                provider="fake",
+                model="fake-json-v1",
+                physical_call_index=1,
+                semantic_attempt_index=1,
+                transport_attempt_index=1,
+                status=ProviderCallStatus.running,
+                started_at=t0 + timedelta(milliseconds=10),
+                created_at=t0 + timedelta(milliseconds=10),
+                metadata={"request_metadata": {"guest_id": context.guest_id}},
+            )
+        )
+
+    # Winning lease recovery closes the running call and reconstructs action/step/event history.
+    with transaction_boundary(session_factory) as session:
+        job_repo = JobRepository(session)
+        running_job = job_repo.get(job.id, for_update=True)
+        assert running_job is not None
+        WorkflowJobService(job_repo, EventEmitter(EventLogRepository(session))).mark_failed(
+            replace(
+                running_job,
+                status=JobStatus.failed,
+                error_code="worker_lease_lost",
+                error_message_safe="Worker lease lost.",
+                completed_at=t0 + timedelta(seconds=1),
+            ),
+            error_code="worker_lease_lost",
+        )
+
+    with transaction_boundary(session_factory) as session:
+        winning_job = JobRepository(session).get(job.id)
+        winning_actions = ActionRunRepository(session).list_for_job(job.id)
+        winning_artifacts = session.execute(sa.select(artifacts_table)).mappings().all()
+        winning_events = _job_events(session, job.id)
+
+    assert winning_job is not None
+    assert winning_job.status is JobStatus.failed
+    assert winning_job.error_code == "worker_lease_lost"
+    assert len(winning_actions) == 1
+    winning_action = winning_actions[0]
+    assert winning_action.id == action_run_id
+    assert winning_action.status is ActionRunStatus.failed
+    assert winning_action.error_code == "worker_lease_lost"
+    assert winning_action.metadata["reconstructed_from_provider_calls"] is True
+    assert winning_artifacts == []
+
+    # Now replay every late rollback callback a stale worker could run after waking up.
+    stale_artifact = ArtifactRecord(
+        id="artifact_stale_worker",
+        tenant_id=job.tenant_id,
+        region=job.region,
+        product_id=job.product_id,
+        frontend_id=job.frontend_id,
+        scenario_session_id=job.scenario_session_id,
+        job_id=job.id,
+        action_run_id=action_run_id,
+        artifact_type="structured_output",
+        status=ArtifactStatus.stored,
+        content_json={"stale": True},
+        metadata={},
+    )
+    _recover_artifact_row_after_rollback(session_factory, stale_artifact)
+    _recover_failed_action_run_row_after_rollback(
+        session_factory,
+        replace(winning_action, status=ActionRunStatus.running, error_code=None, metadata={}),
+        error_code="provider_ledger_finish_failed",
+        metadata_updates={"error_type": "ProviderCallLedgerError"},
+        output_artifact_id=stale_artifact.id,
+    )
+    _recover_succeeded_action_run_row_after_rollback(
+        session_factory,
+        replace(
+            winning_action,
+            status=ActionRunStatus.succeeded,
+            error_code=None,
+            output_artifact_id=stale_artifact.id,
+            metadata={},
+        ),
+    )
+    _recover_skipped_action_run_row_after_rollback(
+        session_factory,
+        replace(
+            winning_action,
+            id="action_run_stale_skipped",
+            step_id="detect_issues",
+            status=ActionRunStatus.skipped,
+            error_code=None,
+        ),
+    )
+    _recover_failed_workflow_row_after_rollback(
+        session_factory,
+        replace(
+            winning_job,
+            error_code="provider_ledger_finish_failed",
+            error_message_safe="Stale worker error.",
+            metadata={"workflow_state": {"steps": {}, "step_order": []}},
+        ),
+        failed_step=None,
+        ledger_error=ProviderCallLedgerError(
+            error_code=ProviderLedgerErrorCode.finish_failed,
+            provider_call_id=provider_call_id,
+        ),
+    )
+    _recover_succeeded_workflow_row_after_rollback(
+        session_factory,
+        replace(
+            winning_job,
+            status=JobStatus.succeeded,
+            error_code=None,
+            result_artifact_id=stale_artifact.id,
+        ),
+    )
+    _recover_failed_workflow_events_after_rollback(
+        session_factory,
+        job.id,
+        error_code="provider_ledger_finish_failed",
+    )
+    _recover_canceled_workflow_events_after_rollback(session_factory, job.id)
+
+    with transaction_boundary(session_factory) as session:
+        final_job = JobRepository(session).get(job.id)
+        final_actions = ActionRunRepository(session).list_for_job(job.id)
+        final_artifacts = session.execute(sa.select(artifacts_table)).mappings().all()
+        final_events = _job_events(session, job.id)
+
+    assert final_job == winning_job
+    assert final_actions == winning_actions
+    assert final_artifacts == []
+    assert final_events == winning_events
