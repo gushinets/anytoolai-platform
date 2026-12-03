@@ -1,6 +1,7 @@
 {
   "response_json": {
     "values": {
+      "analysis_language": "ru",
       "project_goal": "Создать сайт пекарни.",
       "deliverables": [
         "Страница меню."

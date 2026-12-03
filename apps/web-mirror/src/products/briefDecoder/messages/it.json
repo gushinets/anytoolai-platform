@@ -27,6 +27,8 @@
     }
   },
   "result": {
+    "ready": "Il brief è pronto per iniziare il lavoro.",
+    "notReady": "Il brief non è ancora pronto per iniziare il lavoro.",
     "brief": "Brief",
     "notProvided": "Non indicato",
     "issues": "Problemi",

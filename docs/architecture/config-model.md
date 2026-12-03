@@ -235,5 +235,7 @@ siblings such as `summary.title` and `summary.fields` are valid, while `summary`
 
 Cross-reference validation requires both scenarios to be owned by their declared products and the
 target frontend to exist, belong to the target product, and be enabled. Both mappings are required.
+The optional boolean `preview_readiness` opts the route into the closed readiness presentation
+contract; the `presentation` mapping destination is then reserved.
 The target start policy is config-owned; runtime code must not infer it from product ids or frontend
 behavior.

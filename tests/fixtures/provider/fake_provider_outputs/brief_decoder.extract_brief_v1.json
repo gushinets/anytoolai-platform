@@ -1,6 +1,7 @@
 {
   "response_json": {
     "values": {
+      "analysis_language": "en",
       "project_goal": "Build a new website for our small bakery that lets customers order cakes online",
       "deliverables": [
         "menu page",

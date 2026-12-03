@@ -25,14 +25,26 @@ export type IssueCategory = (typeof ISSUE_CATEGORIES)[number];
 
 export type BriefIssue = { category: IssueCategory; severity: Level; description: string; evidence?: string };
 export type ClarifyingQuestion = { question: string; rationale: string; priority: Level; category: IssueCategory };
+export type BriefPresentation = { ready: boolean; analysis_language: string | null };
+
+export function readBriefPresentation(value: unknown): BriefPresentation | undefined {
+  if (
+    isRecord(value) && typeof value.ready === "boolean" &&
+    (value.analysis_language === null || typeof value.analysis_language === "string")
+  ) {
+    return { ready: value.ready, analysis_language: value.analysis_language };
+  }
+}
+
 export type BriefDecoderResult = {
   sourceBriefText: string | null;
+  presentation?: BriefPresentation;
   // Fields the brief does not state are simply absent from `values` (rendered as "not provided").
   brief: { values: Partial<Record<BriefField, string | string[]>>; missingFields: BriefField[] };
   issues: BriefIssue[];
   questions: ClarifyingQuestion[];
   // Display only; copy is built from the structured fields.
-  document: { sections: { title: string; content: string }[]; summary: string };
+  document: { sections: { id?: string; title: string; content: string }[]; summary: string };
 };
 
 function mapAll<T>(items: unknown, map: (item: unknown) => T | null): T[] | null {
@@ -76,13 +88,16 @@ function toQuestion(item: unknown): ClarifyingQuestion | null {
   return { question: item.question, rationale: item.rationale, priority: item.priority, category: item.category };
 }
 
-function toSection(item: unknown): { title: string; content: string } | null {
+function toSection(item: unknown): BriefDecoderResult["document"]["sections"][number] | null {
   return isRecord(item) && typeof item.title === "string" && typeof item.content === "string"
-    ? { title: item.title, content: item.content }
+    ? { ...(typeof item.id === "string" ? { id: item.id } : {}), title: item.title, content: item.content }
     : null;
 }
 
-export function extractBriefDecoderResult(output: Record<string, unknown>): BriefDecoderResult | null {
+export function extractBriefDecoderResult(
+  output: Record<string, unknown>,
+  presentation?: Record<string, unknown>,
+): BriefDecoderResult | null {
   const { brief, document } = output;
   if (!isRecord(brief) || !isRecord(brief.values) || !isRecord(document) || typeof document.summary !== "string") {
     return null;
@@ -121,6 +136,7 @@ export function extractBriefDecoderResult(output: Record<string, unknown>): Brie
   }
   return {
     sourceBriefText: typeof output.brief_text === "string" ? output.brief_text : null,
+    presentation: readBriefPresentation(presentation),
     brief: { values, missingFields },
     issues,
     questions,
@@ -130,7 +146,7 @@ export function extractBriefDecoderResult(output: Record<string, unknown>): Brie
 
 type CopySource = Pick<BriefDecoderResult, "brief" | "issues" | "questions">;
 
-/** Copy structured content verbatim; labels use the UI locale because the result has no analysis language. */
+/** Copy structured content verbatim; labels use the UI locale. */
 export function composeCopyText({ brief, issues, questions }: CopySource, t: Translate): string {
   const briefLines = [t("result.brief")];
   for (const field of BRIEF_FIELDS) {

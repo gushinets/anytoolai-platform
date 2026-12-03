@@ -26,7 +26,8 @@ Each `handoffs.yaml` definition declares:
 - `consent_required: true`;
 - `target_start_policy`: `immediate` or `deferred`;
 - `context_mapping`: target input field to `artifact.content_json...` path;
-- `preview_mapping`: frontend-safe preview field to `artifact.content_json...` path.
+- `preview_mapping`: frontend-safe preview field to `artifact.content_json...` path;
+- optional `preview_readiness: true`: explicitly permits the closed readiness presentation on read.
 
 The config loader rejects unknown or mismatched products/scenarios/frontends, disabled target
 frontends, non-consensual definitions, missing mappings, and paths outside
@@ -130,7 +131,13 @@ target_scenario_id, preview, expires_at,
 target_scenario_session_id nullable, target_job_id nullable
 ```
 
-Preview data comes only from `preview_mapping`. It is JSON-safe and deterministically bounded to
+Preview content comes from `preview_mapping`. A route with `preview_readiness: true` may
+also expose exactly `presentation.ready` (boolean) and `presentation.analysis_language`
+(validated language tag or null). This projection is validated at the public boundary,
+shares the Result API's internal-field refusal, and applies the same preview bounds. The
+`presentation` destination is reserved for this contract on opted-in routes. Stored preview
+snapshots contain only the mapped content to remain compatible with earlier readers.
+The public preview is JSON-safe and deterministically bounded to
 four nesting levels, 20 items per collection, 512 characters per string, and 8 KiB serialized.
 Target context is separate, is not truncated, and must validate against the target input schema.
 The response never exposes token hashes, mapped target context, source session/job/artifact IDs,

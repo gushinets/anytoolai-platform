@@ -27,6 +27,8 @@
     }
   },
   "result": {
+    "ready": "The brief is ready to start work.",
+    "notReady": "The brief is not ready to start work.",
     "brief": "Brief",
     "notProvided": "Not provided",
     "issues": "Issues",

@@ -1,6 +1,7 @@
 {
   "response_json": {
     "values": {
+      "analysis_language": "es",
       "project_goal": "Crear un sitio web para una panadería.",
       "deliverables": [
         "Una página con el menú."
