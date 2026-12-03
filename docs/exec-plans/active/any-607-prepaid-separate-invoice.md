@@ -5,7 +5,7 @@
 - State: active
 - Owner: agent
 - Created: 2026-12-02
-- Last updated: 2026-12-02
+- Last updated: 2026-12-03
 - Review date: 2026-12-09
 - Next action: Live acceptance in [ANY-608](https://linear.app/paveldik/issue/ANY-608).
 - Blocker: None for local verification. Live acceptance is explicitly deferred to ANY-608.
@@ -31,7 +31,7 @@ generic atoms, runtime, DSL, UI or models are planned.
 - [x] Read original acceptance inputs from ANY-608 and the parent decision in ANY-589.
 - [x] Confirm the current one-step A06 mapping and run local product/config checks.
 - [x] Freeze positive and control inputs for RU, EN and ES.
-- [x] Obtain the owner’s disclosure-policy confirmation.
+- [x] Obtain the owner’s disclosure-policy confirmation and record it in [ANY-589](https://linear.app/paveldik/issue/ANY-589) under “Решения до старта”.
 - [x] Strengthen the payment-details regression contract and verify it detects instruction removal.
 - [x] Complete documentation validation.
 - [x] Hand off the frozen matrix and deployment-verification requirements to ANY-608.
@@ -138,14 +138,27 @@ an evidence gap, not a semantic pass. Use the existing
   not the current source hash. They are historical support only; zero of the
   24 current attempts can be credited until the deployed configuration matches.
 
+- 2026-12-03: Recorded the owner's 2026-12-02 confirmation in the authoritative
+  parent [ANY-589](https://linear.app/paveldik/issue/ANY-589), section
+  “Решения до старта”, replacing the earlier invoice-policy recommendation.
+  The parent now explicitly links ANY-607 to the approved policy and ANY-608
+  to the live invoice acceptance criteria. Read back the updated issue and
+  verified the decision, links and criteria; its status and unrelated
+  decisions remain unchanged.
+
 ## Acceptance status
 
-**Local verification complete; live acceptance delegated to ANY-608 (0/24
-current attempts executed).** The current prompt already implements the
-confirmed grounding policy. ANY-607 changes documentation and Python
-contract-test coverage only, including the non-invention regression assertion.
-No production prompt, Python runtime, workflow, model configuration or other
-product behavior changed. This is not a claim of current live acceptance.
+| Acceptance gate | Evidence and status |
+| --- | --- |
+| Parent policy approval | Confirmed by the owner on 2026-12-02; recorded and read back in [ANY-589](https://linear.app/paveldik/issue/ANY-589), “Решения до старта”. |
+| Local contract | Passed: existing invoice-retention and grounding instructions, one-step workflow, and the strengthened regression assertion. |
+| Current deployed A01/A02 and controls | Pending: [ANY-608](https://linear.app/paveldik/issue/ANY-608) owns live acceptance (0/24 current attempts executed). |
+
+ANY-607 changes documentation and Python contract-test coverage only,
+including the non-invention regression assertion. No production prompt,
+Python runtime, workflow, model configuration or other product behavior
+changed. Local verification and parent approval are complete; overall
+behavioral acceptance remains pending the live evidence.
 
 ## Review P2 — non-invention regression contract
 
@@ -172,3 +185,14 @@ contract-test changes accurately. Rechecked all 78 product tests, four
 in-memory instruction-removal mutations, configuration, architecture, and
 documentation/generated-documentation checks. All passed; the production
 prompt hash is unchanged. No current live acceptance is claimed.
+
+## PR review 2 — parent decision traceability
+
+The parent issue is the canonical approval record; local prompt checks are
+not approval and are not live acceptance. Verified the approved decision and
+the linked live criteria in ANY-589. Rechecked merged source
+`e8be31233b474ecf582498ec8e0d5b03e81da329`: 78/78 product tests passed,
+all four instruction-removal mutations were detected, and configuration,
+architecture, documentation and generated-documentation checks passed.
+The production prompt hash remains unchanged. No issue status or production
+behavior was changed; deployed acceptance remains pending ANY-608.
