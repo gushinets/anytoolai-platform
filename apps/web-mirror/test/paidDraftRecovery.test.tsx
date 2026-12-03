@@ -252,6 +252,50 @@ it.each([false, true])("offers manual restoration only for unbound drafts (forei
   expect(readProductDraft(key)?.run?.scenarioSessionId).toBe(foreignBinding ? "other_result" : undefined);
 });
 
+it.each(["matching", "manual", "pending"] as const)("retains a paid draft shown during %s recovery within the visit", async (kind) => {
+  const key = productDraftKey(TEST_PRODUCT_IDS.productId, definition.messageScope, owner);
+  saveDraftValues(key, { text: "  Saved editable fields  " });
+  saveDraftRun(key, { scenarioSessionId: kind === "matching" ? "session_1" : "other_result", input: { text: "Submitted input" } });
+  const modes = [
+    { id: "first", label: "First", definition },
+    { id: "second", label: "Second", definition: { ...definition, scenarioId: "test_product.other_v1", messageScope: "other" } },
+  ] as const;
+  const client = createPlatformApiClient();
+  if (kind === "pending") {
+    persistPaidStartRecovery(getPaidPersistence(client)!, {
+      version: 1, kind: "pending", owner, ...TEST_PRODUCT_IDS, idempotencyKey: "original_key",
+      request: { ...TEST_PRODUCT_IDS, frontendId: "web_mirror", input: { text: "Submitted input" } },
+    });
+  }
+  render(<MultiModeProduct client={client} modes={modes} legend="Mode" name="mode"
+    attachSessionId={kind === "pending" ? undefined : "session_1"} attachFromUrl={kind !== "pending"} retainModeInputsForVisit />);
+  await screen.findByText("Generated result text.");
+  if (kind === "manual") {
+    expect(textField().value).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "Restore saved draft" }));
+  }
+  expect(textField().value).toBe("  Saved editable fields  ");
+  const before = paths.filter((path) => path.startsWith("/v1/scenario-sessions/"));
+  const getItem = Storage.prototype.getItem;
+  const storage = vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, item) {
+    if (item === key) throw new Error("Draft storage blocked");
+    return getItem.call(this, item);
+  });
+  try {
+    fireEvent.click(screen.getByRole("radio", { name: "Second" }));
+    await screen.findByLabelText("Text");
+    expect(textField().value).toBe("");
+    fireEvent.click(screen.getByRole("radio", { name: "First" }));
+    await screen.findByLabelText("Text");
+    expect(textField().value).toBe("  Saved editable fields  ");
+    expect(screen.queryByText("Generated result text.")).toBeNull();
+    expect(paths.filter((path) => path.startsWith("/v1/scenario-sessions/"))).toEqual(before);
+    expect(starts).toHaveLength(kind === "pending" ? 1 : 0);
+  } finally {
+    storage.mockRestore();
+  }
+});
+
 it("restores editable values separately from original input even with unavailable config", async () => {
   const page = open();
   await screen.findByLabelText("Text");

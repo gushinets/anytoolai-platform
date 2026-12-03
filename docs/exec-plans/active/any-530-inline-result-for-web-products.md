@@ -30,8 +30,9 @@ live in the result card; "Copy" and "New task" share one action group.
 - Focus after "New task" stays `textarea, input` (first field). This is now a documented contract in
   `productDefinition.ts` and tested per product/mode; no focus API until a product's first field is
   a `select`.
-- Client Update Writer keeps "switching mode = new task" (remount). Open question for the owner:
-  keep, block switching while a result is shown, or store values per mode. Default: keep.
+- ANY-632: Client Update Writer retains each mode's last displayed draft within a product visit,
+  even if tab storage fails. Switching modes remounts the result workspace without mixing modes;
+  "New task" clears only the active mode. Best-effort tab storage still supports reload recovery.
 - "Equal cards" means equal width (two `1fr` tracks; review #2 replaced ProposalAI's `0.9fr/1.1fr`),
   surface, radius, padding and heading structure, not equal height (`DESIGN.md`: panels stay in
   document flow). The smokes assert the width match.

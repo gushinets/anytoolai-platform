@@ -410,6 +410,7 @@ export function ClientUpdateWriterProduct({ client, onEvent, visitId, ...attach 
       legend={t("modes.legend")}
       {...attach}
       name="client-update-writer-mode"
+      retainModeInputsForVisit
       modes={[
         { id: "update", label: t("modes.update"), definition: updateDefinition },
         { id: "reply_draft", label: t("modes.reply_draft"), definition: replyDraftDefinition },

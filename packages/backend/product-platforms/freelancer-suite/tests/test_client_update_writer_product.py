@@ -589,6 +589,13 @@ def test_prepaid_request_prompt_preserves_the_payment_arrangement() -> None:
     assert "Do not calculate an unstated balance or invent any terms" in prompt
     assert "without claiming it has already been sent" in prompt
     assert "explicit withholding directions still win" in prompt
+    assert (
+        'Do not state a payment method, link, reference, or account details (for example a bank '
+        'name, PayPal address, invoice number, or "the account on file") unless `context.notes` '
+        'states it — `context.amount` and `context.due_date` never contain any, so any other such '
+        'detail would be invented.'
+        in prompt
+    )
 
 
 def test_prepaid_request_prompt_preserves_work_and_payment_status_independently() -> None:
