@@ -1,0 +1,32 @@
+{
+  "response_json": {
+    "scores": [
+      {
+        "axis_id": "clarity",
+        "score": 4,
+        "commentary": "State the subject of the request."
+      },
+      {
+        "axis_id": "tone",
+        "score": 8,
+        "commentary": "The tone is polite."
+      },
+      {
+        "axis_id": "actionability",
+        "score": 4,
+        "commentary": "Clarify what help is needed."
+      }
+    ],
+    "dominant_axes": [
+      "tone"
+    ],
+    "weakest_axes": [
+      "clarity",
+      "actionability"
+    ]
+  },
+  "input_tokens": 150,
+  "output_tokens": 100,
+  "latency_ms": 10,
+  "estimated_cost": 0.0
+}

@@ -520,3 +520,14 @@ consumer ID is still compiled into web. Verify email before delegated authorizat
 a same-owner reauthorization keeps the existing pending request/key. The earlier
 expanded-digest higher-P cutover remains required when crossing that older
 compatibility boundary; the activation migration alone does not change P.
+
+## ANY-230 Send-Ready capability inventory — 2026-12-02
+
+Send-Ready adds one commercially disabled product and no usage metrics or paid
+scenario bindings. The current inventory is seven products and six metrics.
+Both current [manifest fixtures](../contracts/kernel-capability-manifest/v1/README.md#fixtures-byte-checksums-and-semantic-versions)
+and their digest pins change; historical fixtures and wire schemas do not.
+The peer was inspected at
+[5681ae7cb907a269f2981aff2cbb538affa7fe5c](https://github.com/gushinets/payments-portal/commit/5681ae7cb907a269f2981aff2cbb538affa7fe5c).
+Its prior fixtures need the matching revised copies and independent pins before
+paired conformance can pass. Peer changes and deployment are not part of ANY-230.

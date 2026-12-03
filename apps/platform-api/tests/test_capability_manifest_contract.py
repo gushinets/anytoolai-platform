@@ -15,7 +15,7 @@ from anytoolai_platform_api.routers.capability_manifest import get_capability_ma
 from jsonschema import Draft202012Validator
 
 ROOT = Path(__file__).resolve().parents[3]
-EXPECTED_PRODUCT_COUNT = 6
+EXPECTED_PRODUCT_COUNT = 7
 EXPECTED_METRIC_COUNT = 6
 
 
@@ -62,7 +62,7 @@ def test_canonical_fixtures_checksums_and_negative_cases(oracle: ModuleType) -> 
 
 
 def test_real_producer_serialization_matches_complete_disabled_fixture(
-    oracle: ModuleType, schema: dict[str, Any], positive: dict[str, Any]
+    oracle: ModuleType, schema: dict[str, Any]
 ) -> None:
     runtime = build_runtime(config_root=ROOT / "configs/kernel", database_url="")
     response = get_capability_manifest(
@@ -76,7 +76,7 @@ def test_real_producer_serialization_matches_complete_disabled_fixture(
         k: v for k, v in expected.items() if k != "generated_at"
     }
     assert {row["product_id"] for row in response["products"]} == {
-        row["product_id"] for row in positive["products"]
+        row["product_id"] for row in expected["products"]
     }
     assert len(response["products"]) == EXPECTED_PRODUCT_COUNT
     assert len(response["usage_metrics"]) == EXPECTED_METRIC_COUNT
