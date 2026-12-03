@@ -551,10 +551,14 @@ class SequentialWorkflowRunner:
                 )
 
             final_payload, final_source = self._select_final_output(state)
+            final_payload, presentation = self._config_registry.project_result(
+                workflow.workflow_id, final_payload
+            )
             final_artifact = self._create_final_artifact(
                 workflow=workflow,
                 job=job,
                 payload=final_payload,
+                presentation=presentation,
             )
             state.final_output_source = final_source
             state.result_artifact_id = final_artifact.id
@@ -916,6 +920,7 @@ class SequentialWorkflowRunner:
         workflow: WorkflowDefinition,
         job: JobRecord,
         payload: dict[str, Any],
+        presentation: dict[str, Any],
     ) -> ArtifactRecord:
         self._validate_workflow_output(
             workflow,
@@ -946,6 +951,8 @@ class SequentialWorkflowRunner:
                 artifact_role="workflow_result",
             ),
         )
+        if presentation:
+            artifact = replace(artifact, metadata={**artifact.metadata, "presentation": presentation})
         if job.consumption_mode is JobConsumptionMode.reserved:
             return artifact
         return self._artifact_service.create(artifact)

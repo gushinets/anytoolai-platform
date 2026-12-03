@@ -1,0 +1,31 @@
+{
+  "response_json": {
+    "scores": [
+      {
+        "axis_id": "clarity",
+        "score": 8,
+        "commentary": "The topic is understandable."
+      },
+      {
+        "axis_id": "tone",
+        "score": 5,
+        "commentary": "Soften the accusatory opening."
+      },
+      {
+        "axis_id": "actionability",
+        "score": 4,
+        "commentary": "Clarify what must be confirmed."
+      }
+    ],
+    "dominant_axes": [
+      "clarity"
+    ],
+    "weakest_axes": [
+      "actionability"
+    ]
+  },
+  "input_tokens": 150,
+  "output_tokens": 100,
+  "latency_ms": 10,
+  "estimated_cost": 0.0
+}

@@ -36,6 +36,7 @@ class HandoffDefinition:
     consent_required: bool
     context_mapping: dict[str, str] = field(default_factory=dict)
     preview_mapping: dict[str, str] = field(default_factory=dict)
+    preview_readiness: bool = False
     schema_version: int = 1
     metadata: dict[str, Any] = field(default_factory=dict)
 

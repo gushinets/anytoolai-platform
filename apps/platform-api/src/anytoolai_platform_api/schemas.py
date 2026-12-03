@@ -506,6 +506,7 @@ class ResultArtifactResponse(BaseModel):
     schema_version: int
     created_at: datetime
     output: dict[str, Any]
+    presentation: dict[str, Any] | None = None
 
 
 class ErrorDetailResponse(BaseModel):

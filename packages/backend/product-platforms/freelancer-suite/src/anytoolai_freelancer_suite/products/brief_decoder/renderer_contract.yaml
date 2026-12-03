@@ -39,7 +39,7 @@ renderer_contract:
     - part_id: summary_document
       field: document
       description: >-
-        Ordered `sections` (id, title, content) followed by `summary`, written by the model.
+        Ordered `sections` (id, title, content) and `summary`, built from the structured result.
         Display only: never copied (see `copy_text`).
   canonical_field_composition: >-
     Built from the structured fields only, never from `document` (ANY-616). Blocks in this
@@ -53,7 +53,7 @@ renderer_contract:
     "no issues found" line; (4) the clarifying-questions heading with the count, then one
     "<n>. <question>" line per question in array order, or the "no clarifying questions"
     line. Values, descriptions, evidence and question texts are copied verbatim. Labels are
-    UI-locale words (decode_output_v1 carries no analysis language).
+    UI-locale words.
   copy_text:
     authority: structured_fields_only
     sources:

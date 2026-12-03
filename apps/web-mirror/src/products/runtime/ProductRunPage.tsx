@@ -1087,7 +1087,8 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       enterUnknownError(scenarioSessionId);
       return;
     }
-    const extracted = definition.extractResult(resultResult.value.output);
+    const { output, presentation } = resultResult.value;
+    const extracted = definition.extractResult(output, presentation);
     if (extracted === null) {
       // The backend returned a genuinely unusable/malformed result -- an unexpected terminal
       // state, not a fetch problem, so this one *does* mean starting over.

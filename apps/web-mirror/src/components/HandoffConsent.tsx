@@ -36,6 +36,7 @@ export type HandoffConsentProps = {
    * a page that can show that session (the route supplies it; this component must not import the
    * product registry). */
   canOpenTarget?: (productId: string, scenarioId: string) => boolean;
+  formatPreview?: (preview: HandoffPreview, locale: Locale) => Record<string, unknown>;
 };
 
 // A `Record<HandoffStatus, boolean>` literal, not a hand-written `Set` -- this fails to typecheck
@@ -136,9 +137,9 @@ function formatPreviewValue(value: unknown): string {
  * State machine for the backend-owned handoff consent page. Renders only the fields the backend
  * safe preview carries -- no provider/model, prompt, or raw artifact data ever reaches this
  * component. `preview.preview` is a bounded, config-mapped `dict[str, Any]` on the wire, so it is
- * always rendered as opaque key/value pairs, never by assuming specific keys.
+ * rendered as key/value pairs, with optional formatting supplied by the host.
  */
-export function HandoffConsent({ client, handoffToken, canOpenTarget }: HandoffConsentProps) {
+export function HandoffConsent({ client, handoffToken, canOpenTarget, formatPreview }: HandoffConsentProps) {
   const paid = client.portalIdentity !== undefined;
   const identityCurrent = () => !client.portalIdentity || client.portalIdentity.isCurrent();
   const t = useProductT();
@@ -390,6 +391,7 @@ export function HandoffConsent({ client, handoffToken, canOpenTarget }: HandoffC
   }
 
   const { preview } = state;
+  const previewEntries = Object.entries(formatPreview?.(preview, locale) ?? preview.preview);
   return (
     <HandoffShell>
       <dl className={styles.details}>
@@ -406,7 +408,7 @@ export function HandoffConsent({ client, handoffToken, canOpenTarget }: HandoffC
             change is announced: the pending line below disappears with the consent controls and the
             focused button unmounts, which would otherwise leave no sign that the outcome arrived. */}
         <dd aria-live="polite">{t(`status.${HANDOFF_STATUS_KEY[preview.status]}`)}</dd>
-        {Object.entries(preview.preview).map(([key, value]) => (
+        {previewEntries.map(([key, value]) => (
           <div key={key} className={styles.entry}>
             <dt>{isKnownPreviewField(key) ? t(`previewFields.${key}`) : key}</dt>
             <dd>{formatPreviewValue(value)}</dd>

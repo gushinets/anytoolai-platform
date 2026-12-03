@@ -69,7 +69,15 @@ def build_runtime(
         context="composed bundles",
     )
     extra_product_roots = [root for bundle in resolved_bundles for root in bundle.config_roots()]
-    config_registry = build_config_registry(config_root, extra_product_roots=extra_product_roots)
+    config_registry = build_config_registry(
+        config_root,
+        extra_product_roots=extra_product_roots,
+        result_projectors={
+            workflow_id: projector
+            for bundle in resolved_bundles
+            for workflow_id, projector in bundle.result_projectors().items()
+        },
+    )
     return RuntimeBootstrapResult(
         loaded_bundles=[
             PlatformActionsBundle.bundle_id,

@@ -133,7 +133,10 @@ export type ProductDefinition<V extends Record<string, unknown>, R> = {
    * Form keys are preserved, while displayed and stored draft values remain raw. */
   normalizeValues?: (values: V) => V;
   /** Frontend-safe canonical output -> the product's result; null means unusable. */
-  extractResult: (output: Record<string, unknown>) => R | null;
+  extractResult: (
+    output: Record<string, unknown>,
+    presentation?: Record<string, unknown>,
+  ) => R | null;
   /** A parsed result may request corrected input instead of a result view or copy activation. */
   resultFieldErrors?: (result: R) => Partial<Record<keyof V, FieldError>>;
   /** The input echoed by a canonical result. Used as the rejected submission's baseline

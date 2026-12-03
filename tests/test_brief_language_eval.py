@@ -769,6 +769,65 @@ def brief_decoder_record():
     return run
 
 
+def projected_brief_decoder_record(*, with_issues=True, language="ru"):
+    run = brief_decoder_record()
+    ledger = run["ledger"]
+    ledger["actions"].pop()
+    ledger["calls"].pop()
+    if not with_issues:
+        ledger["actions"].pop()
+        ledger["calls"].pop()
+        run["output"].update(issues=[], questions=[])
+    output = run["output"]
+    presentation = {
+        "analysis_language": language,
+        "ready": not (output["issues"] or output["brief"]["missing_fields"] or output["questions"]),
+    }
+    run.update(workflow_version=3, presentation=presentation)
+    ledger["artifacts"][0]["metadata"] = {"workflow_version": 3, "presentation": dict(presentation)}
+    return run
+
+
+@pytest.mark.parametrize("with_issues", [True, False], ids=["with-a05", "without-a05"])
+def test_projected_brief_decoder_report_passes_from_v3_ledger(
+    with_issues, monkeypatch, tmp_path, capsys,
+):
+    run = projected_brief_decoder_record(with_issues=with_issues)
+    (key,) = write_report_inputs(tmp_path, run)
+    monkeypatch.setattr(sys, "argv", cli_args("report", tmp_path))
+
+    assert evaluation.main() == 0
+    assert capsys.readouterr().out == f"{key}: PASS\n"
+
+
+def test_projected_brief_decoder_report_rejects_wrong_analysis_language():
+    run = projected_brief_decoder_record(language="de-DE")
+    assert evaluation.review_status(run, completed_review(run)) == "FAIL"
+
+
+@pytest.mark.parametrize("change", ["ready", "missing_tag", "ledger_tag", "version"])
+def test_projected_brief_decoder_evidence_requires_the_validated_presentation(change):
+    run = projected_brief_decoder_record()
+    if change == "ready":
+        run["presentation"]["ready"] = True
+    elif change == "missing_tag":
+        del run["presentation"]["analysis_language"]
+    elif change == "ledger_tag":
+        run["ledger"]["artifacts"][0]["metadata"]["presentation"]["analysis_language"] = "ru-RU"
+    else:
+        run["ledger"]["artifacts"][0]["metadata"]["workflow_version"] = 2
+    expected = "FAIL" if change in {"ready", "missing_tag"} else "PENDING"
+    assert evaluation.review_status(run, completed_review(run)) == expected
+
+
+def test_archived_v2_brief_decoder_keeps_its_document_step():
+    run = brief_decoder_record()
+    assert evaluation.review_status(run, completed_review(run)) == "PASS"
+    run["ledger"]["actions"].pop()
+    run["ledger"]["calls"].pop()
+    assert evaluation.review_status(run, completed_review(run)) == "PENDING"
+
+
 def write_report_inputs(out, *runs, historical=False):
     keys = [f"{run['case']['id']}--{run['attempt']}" for run in runs]
     cases = {run["case"]["id"]: run["case"] for run in runs}

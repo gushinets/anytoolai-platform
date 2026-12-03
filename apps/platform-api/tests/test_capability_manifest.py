@@ -40,6 +40,7 @@ PRODUCTS = {
     "brief_decoder",
     "acceptance_builder",
     "task_finder",
+    "send_ready",
 }
 
 
@@ -152,7 +153,7 @@ def test_complete_ordinary_output_uses_real_registry_and_independent_digest(
     canonical = json.dumps(semantic, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     assert body["manifest_version"] == "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
     assert body["manifest_version"] == (
-        "sha256:359cc0ff7c7bbacb69ba8e0de0444738b46032c846b10a962298bfb8e0d9cf85"
+        "sha256:c5d0c1925d89e14383143cdea5fe90df6b17ba7b352bb97e4e54002381fe04c5"
     )
     assert datetime.fromisoformat(body["generated_at"]).utcoffset() == timedelta(0)
     assert response.headers["X-Request-ID"] == "req_manifest"

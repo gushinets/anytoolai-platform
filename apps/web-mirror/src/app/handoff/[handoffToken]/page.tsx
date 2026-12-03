@@ -6,6 +6,7 @@ import { HandoffConsent } from "../../../components/HandoffConsent";
 import { HANDOFF_MESSAGES } from "../../../components/handoffMessages";
 import { LocaleProvider } from "../../../i18n";
 import { canAttachTarget } from "../../../products/attachTargets";
+import { formatHandoffPreview } from "../../../products/handoffPreviews";
 
 type HandoffPageProps = {
   params: Promise<{ handoffToken: string }>;
@@ -27,6 +28,7 @@ export default function HandoffPage({ params, searchParams }: HandoffPageProps) 
         client={client}
         handoffToken={handoffToken}
         canOpenTarget={canAttachTarget}
+        formatPreview={formatHandoffPreview}
       />
     </LocaleProvider>}</PortalIdentityBoundary>
   );

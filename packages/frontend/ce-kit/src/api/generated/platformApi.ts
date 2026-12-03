@@ -1325,6 +1325,10 @@ export interface components {
             output: {
                 [key: string]: unknown;
             };
+            /** Presentation */
+            presentation?: {
+                [key: string]: unknown;
+            } | null;
             /** Result Artifact Id */
             result_artifact_id: string;
             /** Scenario Session Id */

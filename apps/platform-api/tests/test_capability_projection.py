@@ -24,6 +24,7 @@ EXPECTED_PRODUCTS = {
     "brief_decoder",
     "acceptance_builder",
     "task_finder",
+    "send_ready",
 }
 EXPECTED_METRICS = {
     ("proposal_ai.generations", "proposal_ai", "generation"),
@@ -56,7 +57,7 @@ def test_complete_ordinary_vocabulary_is_disabled(registry: ConfigRegistry) -> N
     assert manifest.manifest_version != APPROVED_EXAMPLE_DIGEST
     for product in registry.products.values():
         assert isinstance(product.usage_metrics, tuple)
-        if product.product_id in {"kernel_demo", "task_finder"}:
+        if product.product_id in {"kernel_demo", "task_finder", "send_ready"}:
             assert product.usage_metrics == ()
 
 
@@ -69,13 +70,22 @@ def test_enabled_example_preserves_independent_accepted_digest(registry: ConfigR
                 product,
                 commercial_admission_enabled=product_id in enabled,
                 usage_metrics=tuple(
-                    replace(metric, enabled=True) for metric in product.usage_metrics
-                    if metric.metric_key in {
-                        "proposal_ai.test_generations", "brief_decoder.test_analyses"
-                    }
+                    replace(metric, enabled=True)
+                    for metric in product.usage_metrics
+                    if metric.metric_key
+                    in {"proposal_ai.test_generations", "brief_decoder.test_analyses"}
                 ),
             )
             for product_id, product in registry.products.items()
+            if product_id
+            in {
+                "kernel_demo",
+                "proposal_ai",
+                "client_update_writer",
+                "brief_decoder",
+                "acceptance_builder",
+                "task_finder",
+            }
         },
     )
 
