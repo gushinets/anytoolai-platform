@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from pydantic import Field
+from pydantic import Field, StrictBool
 
 from anytoolai_platform_sdk.contracts.base import ContractModel
 
@@ -33,3 +33,4 @@ class HandoffDefinition(ContractModel):
     consent_required: bool
     context_mapping: dict[str, str] = Field(default_factory=dict)
     preview_mapping: dict[str, str] = Field(default_factory=dict)
+    preview_readiness: StrictBool = False

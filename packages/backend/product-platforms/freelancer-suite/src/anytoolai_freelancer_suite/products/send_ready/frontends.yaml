@@ -1,0 +1,5 @@
+# Web renderer and deployment exposure belong to ANY-246.
+frontends:
+  - frontend_id: web_mirror
+    type: web
+    enabled: true

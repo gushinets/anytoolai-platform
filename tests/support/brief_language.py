@@ -350,10 +350,15 @@ def write_provider_fixtures(directory: Path, case: dict[str, Any]) -> dict[str, 
     scenario = case["scenario_id"]
     if scenario == "brief_decoder.decode_v1":
         actions = {
-            "brief_decoder.extract_brief_v1": output["brief"],
+            "brief_decoder.extract_brief_v1": {
+                **output["brief"],
+                "values": {
+                    **output["brief"]["values"],
+                    "analysis_language": case["expected_language"],
+                },
+            },
             "brief_decoder.detect_issues_v1": {"issues": output["issues"]},
             "brief_decoder.generate_questions_v1": {"questions": output["questions"]},
-            "brief_decoder.generate_summary_v1": output["document"],
         }
     else:
         actions = {
@@ -364,7 +369,9 @@ def write_provider_fixtures(directory: Path, case: dict[str, Any]) -> dict[str, 
         else:
             actions["acceptance_builder.detect_issues_v1"] = {"issues": output["issues"]}
             if output["issues"]:
-                actions["acceptance_builder.generate_questions_v1"] = {"questions": output["questions"]}
+                actions["acceptance_builder.generate_questions_v1"] = {
+                    "questions": output["questions"],
+                }
     for action, response in actions.items():
         (directory / f"{action}.json").write_text(
             json.dumps({"response_json": response}, ensure_ascii=False), encoding="utf-8"

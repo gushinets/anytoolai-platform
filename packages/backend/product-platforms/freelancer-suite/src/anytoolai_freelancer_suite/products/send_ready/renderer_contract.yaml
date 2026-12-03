@@ -1,0 +1,58 @@
+renderer_contract:
+  scenarios:
+    - scenario_id: send_ready.diagnose_v1
+      output_schema_ref: send_ready.diagnose_output_v1
+      output_schema_version: 1
+      next_action: select_gap
+      parts: [source_text, issues, assessment, verdict]
+      verdict:
+        ready_to_send:
+          issues_empty: true
+          minimum_axis_score: 7
+        otherwise: review_before_sending
+      gap_selection:
+        sources:
+          - field: issues.description
+          - field: assessment.scores.commentary
+            when_score_below: 7
+        preserve_exact_text: true
+        when_empty: No gaps to select; hide the selection control.
+        start_scenario: send_ready.rewrite_v1
+        input_mapping:
+          source_text: source_text
+          selected_gap: selected_text
+      copyable_fields: []
+    - scenario_id: send_ready.rewrite_v1
+      output_schema_ref: send_ready.rewrite_output_v1
+      output_schema_version: 1
+      next_action: copy_result
+      parts: [selected_gap, rewrites, best_pick]
+      copyable_fields: [rewrites.text]
+      activation:
+        event_type: client.next_action_clicked
+        checkpoint_id: result_ready
+        next_action_id: copy_result
+        trigger: first_successful_clipboard_copy
+  parts:
+    - part_id: source_text
+      field: source_text
+      description: Original draft, unchanged; use it for the rewrite start.
+    - part_id: issues
+      field: issues
+      description: Show category, severity, description and optional evidence.
+      when_empty: No concrete issues detected.
+    - part_id: assessment
+      field: assessment
+      description: Show all axis scores and commentary, including ties.
+    - part_id: verdict
+      fields: [issues, assessment.scores.score]
+      description: Ready only when no issues exist and every axis score is at least 7.
+    - part_id: selected_gap
+      field: selected_gap
+      description: Echo the explicit selected gap.
+    - part_id: rewrites
+      field: rewrites
+      description: Show all three variants with explanations and changes; copy only the chosen text.
+    - part_id: best_pick
+      field: best_pick
+      description: Highlight the zero-based recommended variant, without automatically copying it.

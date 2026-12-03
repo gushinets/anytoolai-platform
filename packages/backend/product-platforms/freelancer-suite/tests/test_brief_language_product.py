@@ -4,7 +4,6 @@ import json
 
 import jsonschema
 import pytest
-import yaml
 from anytoolai_freelancer_suite.bundle import FreelancerSuiteBundle
 
 from tests.support.brief_language import CANONICAL, CASES
@@ -15,7 +14,6 @@ SOURCES = {
         "extract_brief": "source_text",
         "detect_issues": "source_text",
         "generate_questions": "context",
-        "generate_summary": "data.source_brief",
     },
     "acceptance_builder": {
         "extract": "source_text",
@@ -31,7 +29,7 @@ def schema_for(case, direction):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def test_same_language_policy_reaches_every_product_prompt_and_document_mapping():
+def test_same_language_policy_reaches_every_active_product_prompt():
     policies = set()
     terminology_rules = set()
     for product, prompts in SOURCES.items():
@@ -45,13 +43,6 @@ def test_same_language_policy_reaches_every_product_prompt_and_document_mapping(
             assert "`el encargo` or `la solicitud`" in terminology
             assert "does not change verbatim quotations" in terminology
             terminology_rules.add(terminology)
-        workflows = yaml.safe_load((root / "workflows.yaml").read_text(encoding="utf-8"))
-        for workflow in workflows["workflows"]:
-            if product == "brief_decoder":
-                step = workflow["steps"][-1]
-                assert step["input_mapping"]["data.source_brief"] == "scenario.input.brief_text"
-            else:
-                assert all(step["step_id"] != "generate_document" for step in workflow["steps"])
     assert len(policies) == 1
     assert len(terminology_rules) == 1
 

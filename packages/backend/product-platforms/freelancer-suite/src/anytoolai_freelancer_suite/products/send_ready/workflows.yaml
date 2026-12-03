@@ -1,0 +1,37 @@
+workflows:
+  - workflow_id: send_ready.diagnose_v1
+    version: 1
+    input_schema_ref: send_ready.diagnose_input_v1
+    output_schema_ref: send_ready.diagnose_output_v1
+    steps:
+      - step_id: detect
+        action_config_id: send_ready.detect_v1
+        input_mapping:
+          source_text: scenario.input.source_text
+          taxonomy: 'literal:["clarity","tone","actionability"]'
+        output_mapping:
+          context.workflow_output.source_text: scenario.input.source_text
+          context.workflow_output.issues: steps.detect.output.issues
+      - step_id: score
+        action_config_id: send_ready.score_v1
+        input_mapping:
+          text: scenario.input.source_text
+          axes: 'literal:[{"id":"clarity","description":"Can the recipient understand the message?"},{"id":"tone","description":"Is the wording appropriate for its apparent purpose?"},{"id":"actionability","description":"Is any intended next step clear? Informational messages need no call to action."}]'
+        output_mapping:
+          context.workflow_output.assessment: steps.score.output
+  - workflow_id: send_ready.rewrite_v1
+    version: 1
+    input_schema_ref: send_ready.rewrite_input_v1
+    output_schema_ref: send_ready.rewrite_output_v1
+    steps:
+      - step_id: rewrite
+        action_config_id: send_ready.rewrite_v1
+        input_mapping:
+          source_text: scenario.input.source_text
+          gap: scenario.input.selected_gap
+          style: 'literal:"conservative"'
+          n: 'literal:3'
+        output_mapping:
+          context.workflow_output.selected_gap: scenario.input.selected_gap
+          context.workflow_output.rewrites: steps.rewrite.output.rewrites
+          context.workflow_output.best_pick: steps.rewrite.output.best_pick

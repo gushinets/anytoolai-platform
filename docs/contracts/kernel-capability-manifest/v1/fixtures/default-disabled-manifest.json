@@ -2,7 +2,7 @@
   "schema_version": 1,
   "tenant_id": "anytoolai",
   "region": "ru",
-  "manifest_version": "sha256:359cc0ff7c7bbacb69ba8e0de0444738b46032c846b10a962298bfb8e0d9cf85",
+  "manifest_version": "sha256:c5d0c1925d89e14383143cdea5fe90df6b17ba7b352bb97e4e54002381fe04c5",
   "generated_at": "2026-11-09T00:00:00Z",
   "products": [
     {
@@ -23,6 +23,10 @@
     },
     {
       "product_id": "proposal_ai",
+      "enabled": false
+    },
+    {
+      "product_id": "send_ready",
       "enabled": false
     },
     {

@@ -1,0 +1,8 @@
+product_id: send_ready
+product_platform: freelancer_suite
+display_name: Send-Ready
+scenarios:
+  - send_ready.diagnose_v1
+  - send_ready.rewrite_v1
+commercial_admission_enabled: false
+usage_metrics: []

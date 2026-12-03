@@ -158,6 +158,8 @@ The shared runtime, not a product, owns the web side of a handoff:
   render a button beside "New task" (label from `<messageScope>.continueToTarget`). A click calls
   `createHandoff` for the shown result and opens `/handoff/{token}` in the same tab. The button is
   hidden unless the target is in `NEXT_PUBLIC_ANYTOOLAI_ENABLED_PRODUCT_IDS` (unset = all).
+- The consent route supplies optional product-owned preview formatters from its composition
+  layer. The shared consent component renders the resulting key/value pairs.
 - `HandoffConsent` sends the user to `/products/{targetProductId}?session={id}` right after a
   successful Accept; later preview GETs redact the ids after TTL, while an owner-checked accept
   replay can still return the existing target linkage.

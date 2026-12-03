@@ -6,11 +6,18 @@ import pytest
 from anytoolai_platform_actions.structured_llm.cross_validation import (
     build_input_validators,
 )
-from anytoolai_platform_api.atom_lab.catalog import EXPECTED_ATOM_IDS, build_atom_catalog
+from anytoolai_platform_api.atom_lab.catalog import (
+    EXPECTED_ATOM_IDS,
+    build_atom_catalog,
+    get_atom_catalog_entry,
+    registry_prompt_options,
+)
+from anytoolai_platform_api.bootstrap import build_runtime
 from anytoolai_platform_core.config.loader import ConfigLoader
 from jsonschema import validate as validate_json_schema
 
 CONFIG_ROOT = Path(__file__).resolve().parents[3] / "configs" / "kernel"
+BRIEF_DECODER_WORKFLOW_VERSION = 3
 
 
 @pytest.fixture(scope="module")
@@ -119,3 +126,21 @@ def test_catalog_uses_config_metadata_instead_of_a_parallel_python_mapping() -> 
     )
     assert configuration is not None
     assert configuration.metadata["atom_lab"]["atom_id"] == "A01"
+
+
+def test_brief_decoder_summary_remains_a_standalone_atom_lab_prompt() -> None:
+    registry = build_runtime(config_root=CONFIG_ROOT).config_registry
+    atom = get_atom_catalog_entry(registry, "A10")
+    assert atom is not None
+    option = registry_prompt_options(registry, atom)["brief_decoder.generate_summary.v1"]
+    instructions = " ".join(option.prompt.split())
+    assert option.group == "product"
+    assert "stating whether the brief is ready to start work now" in instructions
+    assert "Return only the selected analysis language tag in `summary`" not in instructions
+
+    workflow = registry.get_workflow("brief_decoder.decode_v1")
+    assert workflow is not None
+    assert workflow.version == BRIEF_DECODER_WORKFLOW_VERSION
+    assert tuple(step.step_id for step in workflow.steps) == (
+        "extract", "detect_issues", "generate_questions",
+    )

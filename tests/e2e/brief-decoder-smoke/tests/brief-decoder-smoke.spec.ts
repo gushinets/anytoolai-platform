@@ -11,6 +11,7 @@ import {
   expectCorrelatedRun,
   expectNoHorizontalScroll,
   overrideFailedSession,
+  withDb,
 } from "@anytoolai/smoke-support";
 
 /**
@@ -49,7 +50,6 @@ const ACTION_CONFIG_IDS = [
   "brief_decoder.extract_brief_v1",
   "brief_decoder.detect_issues_v1",
   "brief_decoder.generate_questions_v1",
-  "brief_decoder.generate_summary_v1",
 ];
 
 type Suffix = "" | ".weak_input" | ".no_issues" | ".missing_task";
@@ -65,11 +65,13 @@ function fixture(action: string, suffix: Suffix): Record<string, unknown> {
   return (JSON.parse(readFileSync(path, "utf8")) as { response_json: Record<string, unknown> }).response_json;
 }
 
-/** Composed workflow output, exactly as apps/platform-api/tests/test_brief_decoder_bundle.py builds
- * it. A05 is skipped for `.no_issues`, so there is no question fixture and questions is empty. */
+/** Stored result fixture used to exercise the browser's rendering and copy behavior. */
 function composedOutput(suffix: Suffix): Output {
+  const extracted = fixture("extract_brief", suffix) as Output["brief"];
+  const values = { ...extracted.values } as Output["brief"]["values"] & { analysis_language?: string };
+  delete values.analysis_language;
   return {
-    brief: fixture("extract_brief", suffix) as Output["brief"],
+    brief: { ...extracted, values },
     issues: (fixture("detect_issues", suffix) as { issues: Output["issues"] }).issues,
     questions:
       suffix === ".no_issues" ? [] : (fixture("generate_questions", suffix) as { questions: Output["questions"] }).questions,
@@ -135,7 +137,7 @@ test.describe("Brief Decoder web product", () => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   });
 
-  test("happy path: four actions in order, artifact correlation, four-part render, one result_viewed, one copy activation", async ({
+  test("happy path: three actions in order, artifact correlation, four-part render, one result_viewed, one copy activation", async ({
     page,
   }) => {
     const run = trackRun(page, START_ROUTE_PATTERN);
@@ -162,6 +164,12 @@ test.describe("Brief Decoder web product", () => {
     ]);
     await expect(page.locator("ol > li")).toHaveCount(expected.questions.length);
 
+    const document = page.getByRole("region", { name: "Summary document" });
+    await expect(document.getByText("The brief is not ready to start work.", { exact: true })).toBeVisible();
+    for (const question of expected.questions) {
+      await expect(document.getByText(question.question, { exact: false })).toBeVisible();
+    }
+
     // Runtime correlation: the backend's own rows for this exact session.
     const sessionId = run.sessionId();
     expect(sessionId).toBeTruthy();
@@ -181,6 +189,63 @@ test.describe("Brief Decoder web product", () => {
     // Copy is independent of activation: still exactly one result_viewed.
     expect(await countEvents("web.result_viewed", sessionId)).toBe(1);
   });
+
+  for (const { locale, tag, heading, verdict, action, labels } of [
+    {
+      locale: "ru",
+      tag: null,
+      heading: "Итоговый документ",
+      verdict: "Бриф пока не готов к началу работы.",
+      action: "Составить критерии приёмки",
+      labels: ["Результаты", "Срок", "Бюджет", "Целевая аудитория", "Ограничения"],
+    },
+    {
+      locale: "de",
+      tag: "zh-Hant-TW",
+      heading: "Zusammenfassung",
+      verdict: "Das Briefing ist noch nicht bereit für den Arbeitsbeginn.",
+      action: "Abnahmekriterien erstellen",
+      labels: ["Liefergegenstände", "Frist", "Budget", "Zielgruppe", "Einschränkungen"],
+    },
+  ]) {
+    test(`localized result and consent for ${tag ?? "a stored v2 brief"}`, async ({ page }) => {
+      const run = trackRun(page, START_ROUTE_PATTERN);
+      await page.goto(PRODUCT_URL);
+      await submitBrief(page);
+      await expect(page.getByRole("button", { name: "Copy", exact: true })).toBeVisible({ timeout: 60_000 });
+      const output = composedOutput(".weak_input");
+      output.document.summary = "The brief is ready to start work.";
+      const artifactId = run.resultArtifactId();
+      await withDb(async (db) => {
+        await db.query(
+          `UPDATE platform.artifacts
+           SET content_json = $2::jsonb,
+               metadata = CASE WHEN $3::text IS NULL
+                 THEN (metadata - 'presentation') || '{"workflow_version":2}'::jsonb
+                 ELSE metadata || jsonb_build_object('presentation', jsonb_build_object('analysis_language', $3::text, 'ready', false))
+               END
+           WHERE id = $1`,
+          [artifactId, JSON.stringify({ ...output, brief_text: BRIEF }), tag],
+        );
+        if (tag === null) {
+          await db.query("UPDATE platform.jobs SET workflow_version = 2 WHERE result_artifact_id = $1", [artifactId]);
+        }
+      });
+
+      await page.getByRole("combobox").selectOption(locale);
+      await page.goto(`${PRODUCT_URL}?session=${encodeURIComponent(run.sessionId())}`);
+      const summary = page.getByRole("region", { name: heading });
+      await expect(summary.getByText(verdict, { exact: true })).toBeVisible();
+      const missing = labels.join(", ");
+      await expect(summary.getByText(missing, { exact: false })).toBeVisible();
+      await expect(summary).not.toContainText(/target_audience|[△✓]/);
+      await page.getByRole("button", { name: action }).click();
+      await page.waitForURL(/\/handoff\/[^/?]+$/);
+      await expect(page.locator("main").getByText(verdict, { exact: true })).toBeVisible();
+      await expect(page.getByText(missing, { exact: true })).toBeVisible();
+      await expect(page.locator("main")).not.toContainText(/target_audience|analysis_language|[△✓]/);
+    });
+  }
 
   test("workspace: brief and result side by side on wide screens, stacked on narrow, repeat and new task reset", async ({
     page,
@@ -331,13 +396,13 @@ test.describe("Brief Decoder web product", () => {
     const longUrl = `https://example.com/${"a".repeat(200)}`;
     output.issues = [{ category: "ambiguity", severity: "low", description: "Long link", evidence: longUrl }];
     output.document.sections[0]!.content = `Item    Qty\nDesign\t\t2\n${longUrl}`;
-    output.document.summary = "Confirm    scope\nThen\t\tstart.";
+    output.document.sections[1]!.content = "Item    Qty\nDesign\t\t2";
     await overrideResult(page, output);
     await page.goto(PRODUCT_URL);
     await submitBrief(page);
     await expect(page.getByText(`Evidence: ${longUrl}`)).toBeVisible({ timeout: 60_000 });
     const documentSection = page.getByRole("region", { name: "Summary document" });
-    for (const text of [output.document.sections[0]!.content, output.document.summary]) {
+    for (const { content: text } of output.document.sections.slice(0, 2)) {
       const content = documentSection.getByText(text, { exact: true });
       expect(await content.innerText()).toBe(text);
     }

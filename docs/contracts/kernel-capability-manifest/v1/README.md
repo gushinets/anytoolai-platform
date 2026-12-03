@@ -78,11 +78,12 @@ preserves the former ordinary six-product/two-TEST-ONLY-metric bytes and version
 sha256:478761c681d02330ed052aabe5e1b472dc1c2ee56d79a568a8009f4b4503a694
 ```
 
-ANY-766 Step 2 updates [default-disabled-manifest.json](fixtures/default-disabled-manifest.json)
-to the current six-product/six-metric inventory, with every commercial flag disabled:
+ANY-766 Step 2 expanded the metric inventory; ANY-230 adds Send-Ready to
+[default-disabled-manifest.json](fixtures/default-disabled-manifest.json) for the current
+seven-product/six-metric inventory, with every commercial flag disabled:
 
 ```text
-sha256:359cc0ff7c7bbacb69ba8e0de0444738b46032c846b10a962298bfb8e0d9cf85
+sha256:c5d0c1925d89e14383143cdea5fe90df6b17ba7b352bb97e4e54002381fe04c5
 ```
 
 [current-test-enabled-manifest.json](fixtures/current-test-enabled-manifest.json)
@@ -90,11 +91,12 @@ retains that complete inventory while enabling only the same two test products
 and TEST-ONLY metrics in isolated conformance configurations:
 
 ```text
-sha256:5a743b1eb5e50ebed25259fb745e6b2dda743f01bd0def1cae77d12e9697aa62
+sha256:58e89b86705b7a9258f7920553813bb0a2a98b06337a2273d4fc8023de950150
 ```
 
-Both current fixtures are retained independently by Portal and checked byte for
-byte. The four production metrics and seven scenario bindings are documented in
+Both current fixtures have independently retained Portal copies, checked byte for
+byte. ANY-230 adds the disabled Send-Ready row; the peer copy update and paired
+conformance are pending. The four production metrics and seven scenario bindings are documented in
 the [config model](../../../architecture/config-model.md). Their approval under
 ANY-766 does not approve quantities, LBX associations, sales or paid runtime.
 The historical positive fixture, digest and negative corpus remain unchanged.
@@ -165,7 +167,7 @@ TCP listeners and temporary config copies. It binds an ephemeral `127.0.0.1` por
 local socket permission is required. No Docker or database is needed.
 
 The producer constructs the ordinary app separately. For the enabled scenario it
-copies the **complete** kernel config and all five bundle product roots, enables
+copies the **complete** kernel config and all six bundle product roots, enables
 only ProposalAI/Brief Decoder and their approved test metrics, and calls the real
 `create_app(config_root=..., bundles=...)`. ConfigLoader, runtime composition,
 router, middleware, response model and TCP HTTP transport remain real. Later
