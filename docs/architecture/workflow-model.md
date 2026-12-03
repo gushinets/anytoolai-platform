@@ -217,25 +217,40 @@ Real action executions still emit their normal action/provider/artifact events t
 
 ## Escaped rollback recovery
 
-MVP-A still uses simple sequential execution inside one caller-owned `transaction_boundary()`.
-When a workflow exception escapes that boundary after some rows or events were already flushed,
-runtime code does not rely on ad hoc callback registration order to repair durable history.
+MVP-A still uses simple sequential execution inside one caller-owned `transaction_boundary()`,
+with the explicit exception that PostgreSQL workers commit `platform.provider_calls` start and
+terminal state independently through `DurableProviderCallLedger` so in-flight and earlier provider
+attempts survive abrupt worker kills (`SIGKILL`) and workflow rollbacks (see
+[provider gateway](provider-gateway.md) and [runtime storage](runtime-storage.md)). When a
+workflow exception escapes that boundary after some rows or events were already flushed, runtime
+code does not rely on ad hoc callback registration order to repair durable history.
 
 Instead, the shared rollback executor runs explicit recovery phases:
 
-1. recover durable runtime rows and terminal decisions;
+1. recover durable runtime rows and terminal decisions (in durable PostgreSQL mode, closing any
+   stranded `running` provider calls on failure/cancellation, idempotently reconstructing any
+   rolled-back `action_runs` and `jobs.metadata.workflow_state.steps` entries from durable
+   `provider_calls` dimensions without inventing missing `output_artifact_id` pointers, and
+   replaying missing workflow/step/action/provider events in causal order atomically with job
+   terminalization rather than overwriting committed ledger rows);
 2. replay only the missing lifecycle events in causal order.
 
 For reserved jobs, final artifact publication, job/scenario success and consumption recover through
 one critical `finalize_success` transaction using the retained immutable candidate. The final result
 has no independent artifact-only recovery commit. Recovery reads durable terminal state first;
-consumed/released decisions cannot be reversed. Action/provider/debug artifact recovery remains
-separate. Legacy/unmetered jobs retain their earlier row-recovery path. See [quota model](quota-model.md).
+consumed/released decisions cannot be reversed. Action and debug-artifact recovery (as well as
+caller-transactional `provider_calls` row recovery) remain separate; in durable PostgreSQL worker
+mode, `platform.provider_calls` rows commit independently through `DurableProviderCallLedger` while
+missing rolled-back action/step ledger rows and lifecycle events are reconstructed and backfilled
+atomically inside that terminalization / `finalize_success` recovery transaction. Legacy/unmetered
+jobs retain their earlier row-recovery path. See [quota model](quota-model.md).
 
 For a failed workflow, the ordered replay contract is:
 
 1. `workflow.started` first when the running job row exists but its start event is missing;
-2. for each persisted step in workflow order:
+2. for each persisted step in execution order (persisted in the `workflow_state.step_order` JSONB
+   array and backed by durable `provider_calls` / `action_runs` chronology — never PostgreSQL JSONB
+   object key order on `workflow_state.steps`):
    - `workflow.step_started` only when the original execution reached that step-start boundary
    - child `action.started`
    - child provider request events in attempt order
