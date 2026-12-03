@@ -23,6 +23,7 @@ export function parseResultArtifact(payload: unknown): ResultArtifact | null {
     schema_version: schemaVersion,
     created_at: createdAt,
     output,
+    presentation,
   } = payload;
 
   if (
@@ -35,7 +36,8 @@ export function parseResultArtifact(payload: unknown): ResultArtifact | null {
     typeof schemaVersion !== "number" ||
     typeof createdAt !== "string" ||
     !isRecord(output) ||
-    Array.isArray(output)
+    Array.isArray(output) ||
+    (presentation != null && (!isRecord(presentation) || Array.isArray(presentation)))
   ) {
     return null;
   }
@@ -50,6 +52,7 @@ export function parseResultArtifact(payload: unknown): ResultArtifact | null {
     schemaVersion,
     createdAt,
     output,
+    ...(isRecord(presentation) ? { presentation } : {}),
   };
 }
 
@@ -63,6 +66,7 @@ type _ResultArtifactResponseShapeCheck = AssertExactSchemaShape<
     created_at: string;
     job_id: string;
     output: { [key: string]: unknown };
+    presentation?: { [key: string]: unknown } | null;
     result_artifact_id: string;
     scenario_session_id: string;
     schema_ref: string;

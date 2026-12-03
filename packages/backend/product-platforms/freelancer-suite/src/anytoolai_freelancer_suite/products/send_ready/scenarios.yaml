@@ -1,0 +1,11 @@
+scenarios:
+  - scenario_id: send_ready.diagnose_v1
+    version: 1
+    workflow_id: send_ready.diagnose_v1
+    allowed_next_actions:
+      - select_gap
+  - scenario_id: send_ready.rewrite_v1
+    version: 1
+    workflow_id: send_ready.rewrite_v1
+    allowed_next_actions:
+      - copy_result

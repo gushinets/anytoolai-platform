@@ -27,6 +27,8 @@
     }
   },
   "result": {
+    "ready": "Das Briefing ist bereit für den Arbeitsbeginn.",
+    "notReady": "Das Briefing ist noch nicht bereit für den Arbeitsbeginn.",
     "brief": "Briefing",
     "notProvided": "Nicht angegeben",
     "issues": "Probleme",

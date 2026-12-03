@@ -1,6 +1,7 @@
 {
   "response_json": {
     "values": {
+      "analysis_language": "en",
       "project_goal": "A website"
     },
     "missing_fields": [

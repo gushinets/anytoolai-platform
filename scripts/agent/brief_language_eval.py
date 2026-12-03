@@ -36,10 +36,13 @@ PRODUCTS = (
     ROOT / "packages/backend/product-platforms/freelancer-suite/src"
     / "anytoolai_freelancer_suite/products"
 )
+BRIEF_DECODER = "brief_decoder.decode_v1"
+BRIEF_DECODER_LEGACY_VERSION = 2
+BRIEF_DECODER_PROJECTED_VERSION = 3
 DRAFT = "acceptance_builder.draft_v1"
 CHECK = "acceptance_builder.check_v1"
 OUTPUT_SCHEMAS = {
-    "brief_decoder.decode_v1": "brief_decoder/schemas/decode_output.schema.json",
+    BRIEF_DECODER: "brief_decoder/schemas/decode_output.schema.json",
     DRAFT: "acceptance_builder/schemas/draft_output.schema.json",
     CHECK: "acceptance_builder/schemas/check_output.schema.json",
 }
@@ -109,7 +112,8 @@ import yaml
 root = Path('/app')
 products = (root / 'packages/backend/product-platforms/freelancer-suite/src'
             / 'anytoolai_freelancer_suite/products')
-files = [root / 'configs/kernel/litellm_router.yaml']
+files = [root / 'configs/kernel/litellm_router.yaml',
+         products.parent / 'brief_decoder_result.py']
 kernel = root / 'configs/kernel/schemas'
 files.extend(kernel / name for name in (
     'extract_input.schema.json', 'extract_output.schema.json', 'issue_detection_output.schema.json',
@@ -218,6 +222,30 @@ def _output_validator(scenario: str, *, historical: bool = False) -> Draft202012
     return Draft202012Validator(schema if historical else publication_schema(schema))
 
 
+def _brief_decoder_version(record: dict) -> int | None:
+    # Historical records predate capture of the Result API's workflow_version.
+    version = record.get("workflow_version", BRIEF_DECODER_LEGACY_VERSION)
+    return version if type(version) is int else None
+
+
+def _brief_presentation_error(record: dict, output: dict) -> str | None:
+    version = _brief_decoder_version(record)
+    if version == BRIEF_DECODER_LEGACY_VERSION:
+        return None
+    if version != BRIEF_DECODER_PROJECTED_VERSION:
+        return f"{BRIEF_DECODER} has an unsupported workflow version"
+    presentation = record.get("presentation")
+    if (
+        not isinstance(presentation, dict)
+        or primary_language(presentation.get("analysis_language")) is None
+    ):
+        return f"{BRIEF_DECODER} v3 output requires a valid presentation.analysis_language"
+    ready = not (output["issues"] or output["brief"]["missing_fields"] or output["questions"])
+    if presentation.get("ready") is not ready:
+        return f"{BRIEF_DECODER} v3 presentation.ready disagrees with structured output"
+    return None
+
+
 def output_contract_error(
     record: dict, *, contract: EvidenceContract = EVIDENCE_CONTRACT
 ) -> str | None:
@@ -256,7 +284,7 @@ def output_contract_error(
                     f"{scenario} output at $.questions[{index}].source_issue_index "
                     f"must reference an issue (expected 0 <= index < {issue_count})"
                 )
-    return None
+    return _brief_presentation_error(record, output) if scenario == BRIEF_DECODER else None
 
 
 def review_decision_groups(
@@ -303,12 +331,17 @@ def primary_language(tag: object) -> str | None:
 
 def analysis_language_matches(record: dict, *, historical: bool = False) -> bool:
     output = record.get("output")
-    if not output or not record["case"]["scenario_id"].startswith("acceptance_builder."):
+    if not output:
         return True
-    values = output.get("extracted", {}).get("values", {})
-    # Historical document outputs must also pass the generate_document ledger check below.
-    if historical and "document" in output and "analysis_language" not in values:
-        return True
+    if record["case"]["scenario_id"] == BRIEF_DECODER:
+        if _brief_decoder_version(record) == BRIEF_DECODER_LEGACY_VERSION:
+            return True
+        values = record.get("presentation") or {}
+    else:
+        values = output.get("extracted", {}).get("values", {})
+        # Historical document outputs also pass the generate_document ledger check.
+        if historical and "document" in output and "analysis_language" not in values:
+            return True
     actual = primary_language(values.get("analysis_language"))
     expected = primary_language(record["case"].get("expected_language"))
     return actual is not None and expected is not None and actual == expected
@@ -327,6 +360,21 @@ def task_presence_matches(case: dict, output: dict) -> bool:
         and issues[0]["severity"] == "high"
         and "evidence" not in issues[0]
         and not output["questions"]
+    )
+
+
+def _matches_result_artifact(record: dict, artifact: dict) -> bool:
+    if artifact.get("content_json") != record["output"]:
+        return False
+    if record["case"]["scenario_id"] != BRIEF_DECODER:
+        return True
+    version = _brief_decoder_version(record)
+    metadata = artifact.get("metadata") or {}
+    if version == BRIEF_DECODER_LEGACY_VERSION:
+        return metadata.get("workflow_version", version) == version
+    return (
+        metadata.get("workflow_version") == version
+        and metadata.get("presentation") == record["presentation"]
     )
 
 
@@ -377,15 +425,13 @@ def review_status(
     action_ids = {action["id"] for action in actions}
     scenario = case["scenario_id"]
     expected_steps = {
-        "brief_decoder.decode_v1": {
-            "extract",
-            "detect_issues",
-            "generate_questions",
-            "generate_document",
-        },
+        BRIEF_DECODER: {"extract", "detect_issues", "generate_questions"},
         DRAFT: {"extract", "detect_issues", "generate_questions"},
         CHECK: {"extract", "compare"},
     }[scenario]
+    brief_version = _brief_decoder_version(record) if scenario == BRIEF_DECODER else None
+    if brief_version == BRIEF_DECODER_LEGACY_VERSION:
+        expected_steps.add("generate_document")
     if historical and scenario.startswith("acceptance_builder.") and "document" in output:
         expected_steps.add("generate_document")
     if historical and scenario == DRAFT and "issues" not in output:
@@ -396,9 +442,9 @@ def review_status(
     successful_calls = {
         call["action_run_id"] for call in ledger["calls"] if call["status"] == "succeeded"
     }
+    result = next((artifact for artifact in artifacts if artifact["id"] == record["result_id"]), {})
     if (
-        record["result_id"] not in artifact_ids
-        or {action["step_id"] for action in completed} != expected_steps
+        {action["step_id"] for action in completed} != expected_steps
         or len(completed) != len(expected_steps)
         or any(
             action["status"] != "succeeded" or action["id"] not in successful_calls
@@ -406,11 +452,7 @@ def review_status(
         )
         or any(action.get("output_artifact_id") not in artifact_ids for action in completed)
         or any(call.get("action_run_id") not in action_ids for call in ledger["calls"])
-        or not any(
-            artifact["id"] == record["result_id"]
-            and artifact.get("content_json") == record["output"]
-            for artifact in artifacts
-        )
+        or not _matches_result_artifact(record, result)
     ):
         return "PENDING"
     if (
@@ -470,9 +512,11 @@ def collect(args: argparse.Namespace, case: dict, attempt: int, snapshot: dict) 
             session = _request(f"{args.api_url}/v1/scenario-sessions/{record['session_id']}")
             if session["status"] == "completed":
                 record["result_id"] = session["result_artifact_id"]
-                record["output"] = _request(f"{args.api_url}/v1/results/{record['result_id']}")[
-                    "output"
-                ]
+                result = _request(f"{args.api_url}/v1/results/{record['result_id']}")
+                record["output"] = result["output"]
+                if scenario == BRIEF_DECODER:
+                    record["workflow_version"] = result["workflow_version"]
+                    record["presentation"] = result.get("presentation")
                 break
             if session["status"] in ("failed", "cancelled", "expired"):
                 raise RuntimeError(f"session ended: {session['status']}")

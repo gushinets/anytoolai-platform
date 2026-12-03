@@ -7,6 +7,7 @@ import { useAttachSession, readAttachSessionId } from "../src/products/runtime/a
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProposalAIProduct, proposalAiDefinition } from "../src/products/proposalAi/ProposalAIProduct";
+import { ResolvedProductRunPage, type VisitFormSnapshot } from "../src/products/runtime/ProductRunPage";
 import {
   errorResponse,
   guestIdentityResponse,
@@ -1265,6 +1266,31 @@ describe("ProposalAI missing source information (ANY-843)", () => {
     render(<ProposalAIProduct client={remount.client} />);
     await screen.findByRole("form");
     expect(remount.calls.some((call) => call.key === ROUTES.SESSION || call.key === ROUTES.START)).toBe(false);
+  });
+
+  it("retires a rejected saved run in the shared visit snapshot if storage cannot clear it", async () => {
+    window.sessionStorage.setItem(draftKey, JSON.stringify({ v: 1, values: input, run: { scenarioSessionId: "session_1", input } }));
+    let snapshot: VisitFormSnapshot<typeof proposalAiDefinition.emptyValues> = {};
+    const change = (next: typeof snapshot | null) => { snapshot = next === null ? {} : { ...snapshot, ...next }; };
+    const selection = { kind: "form", scenarioId: IDS.scenarioId } as const;
+    const storage = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("Storage blocked"); });
+    try {
+      const first = makeClient(responses());
+      const page = render(<ResolvedProductRunPage client={first.client} definition={proposalAiDefinition}
+        selection={selection} initialVisitForm={snapshot} onVisitFormChange={change} />);
+      await screen.findByText(PROPOSAL_AI_MESSAGES.en.validation.missing_task_description);
+      expect(first.calls.filter((call) => call.key === ROUTES.SESSION)).toHaveLength(1);
+      expect(snapshot?.runRecovery).toEqual({ kind: "selected", sessionId: null });
+      expect(JSON.parse(window.sessionStorage.getItem(draftKey)!)).toMatchObject({ run: { scenarioSessionId: "session_1" } });
+      page.unmount();
+      const second = makeClient(responses());
+      render(<ResolvedProductRunPage client={second.client} definition={proposalAiDefinition}
+        selection={selection} initialVisitForm={snapshot} onVisitFormChange={change} />);
+      await screen.findByText(PROPOSAL_AI_MESSAGES.en.validation.missing_task_description);
+      expect(second.calls.some((call) => call.key === ROUTES.SESSION || call.key === ROUTES.START)).toBe(false);
+    } finally {
+      storage.mockRestore();
+    }
   });
 
   it("ends rejection of an attachment without deleting another saved run", async () => {

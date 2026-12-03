@@ -1,0 +1,26 @@
+{
+  "response_json": {
+    "rewrites": [
+      {
+        "text": "Can you help me clarify what needs to be done?",
+        "explanation": "Clarifies the request without inventing facts.",
+        "change_made": "Clarified the intended next step."
+      },
+      {
+        "text": "Could we clarify what help is needed?",
+        "explanation": "Clarifies the request without inventing facts.",
+        "change_made": "Clarified the intended next step."
+      },
+      {
+        "text": "Can you help me work out the next step?",
+        "explanation": "Clarifies the request without inventing facts.",
+        "change_made": "Clarified the intended next step."
+      }
+    ],
+    "best_pick": 1
+  },
+  "input_tokens": 150,
+  "output_tokens": 100,
+  "latency_ms": 10,
+  "estimated_cost": 0.0
+}
