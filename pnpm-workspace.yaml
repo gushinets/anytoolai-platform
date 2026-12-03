@@ -12,3 +12,5 @@ overrides:
   "next>postcss": "^8.5.23"
   # CVE-2026-137199 in the ESLint development dependency chain.
   "eslint>cross-spawn": "7.1.0"
+  # CVE-2026-140009 (ws < 8.23.0); jsdom@25.0.1 allows ^8.18.0.
+  "ws@^8.0.0": "^8.23.0"

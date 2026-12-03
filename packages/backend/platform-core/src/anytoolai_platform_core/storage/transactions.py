@@ -4,7 +4,9 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import IntEnum
+from typing import Any
 
+from sqlalchemy import event as sa_event
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -15,6 +17,8 @@ _ROLLBACK_CALLBACKS_KEY = "rollback_recovery_callbacks"
 _ROLLBACK_CALLBACK_ORDER_KEY = "rollback_recovery_callback_order"
 _CLEANUP_CALLBACKS_KEY = "transaction_cleanup_callbacks"
 _CLEANUP_CALLBACK_ORDER_KEY = "transaction_cleanup_callback_order"
+_ROLLBACK_ONLY_ERROR_KEY = "transaction_rollback_only_error"
+_ROLLBACK_ONLY_LISTENERS_KEY = "transaction_rollback_only_listeners_installed"
 
 
 class RollbackRecoveryPhase(IntEnum):
@@ -85,6 +89,41 @@ def register_transaction_cleanup_callback(
             critical=critical,
         )
     )
+
+
+def mark_session_rollback_only(session: Session | None, error: Exception) -> None:
+    """Prevent the session's active root transaction from committing cleanly.
+
+    Any attempt to commit the tainted transaction raises `error` before COMMIT is sent
+    to the database: `transaction_boundary()` and `session.begin()` automatically roll
+    back on exit, while callers invoking raw `session.commit()` must roll back or close
+    the session. Nested savepoints and internal SQLAlchemy flush subtransactions preserve
+    the taint; ending the root transaction (rollback or `session.close()`) clears it.
+    """
+    if not isinstance(session, Session):
+        return
+    session.info.setdefault(_ROLLBACK_ONLY_ERROR_KEY, error)
+    if not session.info.get(_ROLLBACK_ONLY_LISTENERS_KEY):
+        sa_event.listen(session, "before_commit", _enforce_session_rollback_only)
+        sa_event.listen(session, "after_transaction_end", _clear_session_rollback_only)
+        session.info[_ROLLBACK_ONLY_LISTENERS_KEY] = True
+
+
+def is_session_rollback_only(session: Session | None) -> bool:
+    if not isinstance(session, Session):
+        return False
+    return isinstance(session.info.get(_ROLLBACK_ONLY_ERROR_KEY), Exception)
+
+
+def _enforce_session_rollback_only(session: Session) -> None:
+    error = session.info.get(_ROLLBACK_ONLY_ERROR_KEY)
+    if isinstance(error, Exception):
+        raise error
+
+
+def _clear_session_rollback_only(session: Session, transaction: Any) -> None:
+    if getattr(transaction, "parent", None) is None:
+        session.info.pop(_ROLLBACK_ONLY_ERROR_KEY, None)
 
 
 @contextmanager

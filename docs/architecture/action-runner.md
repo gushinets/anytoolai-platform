@@ -82,9 +82,31 @@ action run, the durable event set must stay aligned with the recovered child run
 Missing events are emitted only when that specific durable event is absent. Existing action,
 provider, or artifact events are not duplicated just because the recovery callback runs again.
 
+Each `ActionRunner.run()` invocation clears any prior session-scoped cancellation and step
+action-run markers before validating inputs so a caught `asyncio.CancelledError` from an earlier
+action cannot leak into a subsequent action run on the same session, and records the active
+`action_run_id` on the session as soon as `ActionRunService.start()` succeeds so workflow step
+recovery retains `last_action_run_id` and `workflow.step_failed` correlation even if a later
+database fault aborts or disconnects the workflow session. On all terminal paths (`failed`,
+`cancelled`, and `succeeded`), `ActionRunner` registers rollback recovery before issuing fallible
+terminal DB updates or terminal event writes, and if `ActionRunService.mark_failed()` or
+`ActionRunService.mark_succeeded()` fails on a still-usable transaction (or `ActionRunService.start()`
+fails while emitting `action.started`), it attempts an idempotent in-session event repair when the
+row already holds the expected terminal status and otherwise marks the caller transaction
+rollback-only so a caller that catches the error or cancellation inside `transaction_boundary()`
+cannot commit a still-`running` action row or a missing action lifecycle event.
+
 Canonical artifact linkage is also runner-owned: `output_artifact_id` may reference only an
 existing `structured_output` artifact for the same `action_run`. Arbitrary executor metadata values
-and raw debug artifacts must not become the canonical output pointer.
+and raw debug artifacts must not become the canonical output pointer. Similarly, when hard-crash
+job recovery (`SIGKILL` / `worker_lease_lost`) reconstructs rolled-back `action_runs` rows from
+surviving durable `provider_calls` dimensions so every provider call remains joinable to an action
+(`PROOF012`), reconstructed rows preserve `output_artifact_id = None` and never invent a missing
+artifact. Late rollback-recovery callbacks (failure, success, skipped action, artifact, and
+caller-mode provider-call row recovery) serialize on the owning `platform.jobs` row lock when
+present and preserve any already-terminal `platform.jobs` or `platform.action_runs` row so a stale
+worker resuming after lease recovery can never overwrite the winning `worker_lease_lost` history or
+inject stale artifacts/actions into a terminal job.
 
 Provider-attempt correlation remains gateway-owned through:
 

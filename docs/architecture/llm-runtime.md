@@ -129,6 +129,13 @@ metadata
 
 PydanticAI usage can be stored in `action_runs.metadata.llm_usage_summary`, but it must not replace per-attempt `provider_calls` rows.
 
+On PostgreSQL workers, `ProviderGateway` commits each physical attempt through `DurableProviderCallLedger` using two short, independent transactions (pre-dispatch `running` commit before invoking the adapter and conditional terminal finish after observing the outcome) so earlier completed rows and the in-flight attempt survive an abrupt worker crash (`SIGKILL`). See `docs/architecture/provider-gateway.md` for the full persistence and replay contract:
+
+- Query `status = 'failed' AND failure_kind = 'outcome_unknown'` to find attempts whose upstream outcome could not be recorded (`error_code = 'worker_lease_lost'` after lease recovery or `error_code = 'provider_ledger_finish_failed'` after a durable finish write failure; closed with non-finite unknown `estimated_cost` — `NaN` on PostgreSQL — rather than `0.0`), and `status = 'failed' AND failure_kind = 'not_dispatched'` for ambiguous pre-dispatch start-commit errors (`error_code = 'provider_ledger_start_failed'`, keeping `estimated_cost = 0.0`).
+- A process kill can happen between the durable `running` start commit and upstream provider dispatch, so `failure_kind = 'outcome_unknown'` does not prove upstream acceptance or billing; provider receipts or invoices are needed to establish billable usage in that window.
+- Customer quota semantics stay separate: quota is charged only by workflow finalization on success, while crashed or ledger-failed jobs release their reservation.
+- Historical calls lost before durable worker ledger commits were enabled cannot be reconstructed from this ledger.
+
 ## Structured-output ownership
 
 PydanticAI owns structured-output generation inside the executor:

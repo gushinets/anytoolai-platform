@@ -13,6 +13,8 @@ import pytest
 import sqlalchemy as sa
 from anytoolai_platform_actions.structured_llm.executor import StructuredLlmActionExecutor
 from anytoolai_platform_core.actions.executor import ActionExecutorRequest
+from anytoolai_platform_core.actions.models import ActionRunStatus
+from anytoolai_platform_core.actions.repository import ActionRunRepository
 from anytoolai_platform_core.atom_lab.models import AtomLabRunStatus
 from anytoolai_platform_core.atom_lab.repository import AtomLabRunRepository
 from anytoolai_platform_core.atom_lab.service import (
@@ -27,11 +29,13 @@ from anytoolai_platform_core.atom_lab.snapshots import (
 from anytoolai_platform_core.bootstrap.registry import build_config_registry
 from anytoolai_platform_core.common.time import utc_now
 from anytoolai_platform_core.providers.models import (
+    ProviderCallRecord,
     ProviderCallStatus,
     ProviderModelAddressing,
     ProviderResponse,
     ReasoningEffort,
 )
+from anytoolai_platform_core.providers.repository import ProviderCallRepository
 from anytoolai_platform_core.scenarios.models import ScenarioSessionRecord
 from anytoolai_platform_core.scenarios.repository import ScenarioSessionRepository
 from anytoolai_platform_core.storage.db import (
@@ -714,6 +718,68 @@ def test_lab_worker_lease_lost_remains_visible_after_reconciliation(session_fact
     assert first["diagnostics"]["error_code"] == "worker_lease_lost"
     assert first["diagnostics"]["physical_calls"] == 0
     assert first["runtime_ids"]["action_run_id"] is None
+    assert _history(session_factory, run.id) == first
+
+
+def test_lab_worker_lease_lost_during_provider_call_reconstructs_and_binds_action_run(
+    session_factory,
+):
+    """Catches hard-crash lease recovery leaving Atom Lab action_run_id unbound."""
+    registry = build_config_registry(CONFIG_ROOT)
+    with transaction_boundary(session_factory) as session:
+        _scenario, job, run = _seed_lab_run(session, registry)
+    worker = build_worker(
+        session_factory=session_factory,
+        config_registry=registry,
+        provider_adapters={"litellm": _SequenceLabAdapter([])},
+    )
+    try:
+        claimed = worker._workflow_handler._claim(job.id)
+        assert claimed is not None
+        with transaction_boundary(session_factory) as session:
+            ProviderCallRepository(session).create(
+                ProviderCallRecord(
+                    tenant_id=claimed.tenant_id,
+                    region=claimed.region,
+                    product_id=claimed.product_id,
+                    frontend_id=claimed.frontend_id,
+                    scenario_session_id=claimed.scenario_session_id,
+                    job_id=claimed.id,
+                    action_run_id="action_run_lab_sigkill",
+                    workflow_id=claimed.workflow_id,
+                    workflow_version=claimed.workflow_version,
+                    step_id=run.step_id,
+                    action_type=run.action_type,
+                    action_config_id=run.action_config_id,
+                    provider_policy_ref=run.provider_policy_ref,
+                    provider="litellm",
+                    model=run.model_id,
+                    gateway_backend="litellm",
+                    gateway_model=run.model_id,
+                    semantic_attempt_index=1,
+                    transport_attempt_index=1,
+                    physical_call_index=1,
+                    status=ProviderCallStatus.running,
+                    started_at=utc_now(),
+                )
+            )
+        worker._workflow_handler.terminate_orphaned_job(job.id)
+        first = _history(session_factory, run.id)
+        worker._workflow_handler.terminate_orphaned_job(job.id)
+    finally:
+        worker.dispose()
+
+    with transaction_boundary(session_factory) as session:
+        action_run = ActionRunRepository(session).get("action_run_lab_sigkill")
+    assert action_run is not None
+    assert action_run.status is ActionRunStatus.failed
+    assert action_run.error_code == "worker_lease_lost"
+    assert action_run.output_artifact_id is None
+    assert first["status"] == "failed"
+    assert first["result"] is None
+    assert first["runtime_ids"]["action_run_id"] == "action_run_lab_sigkill"
+    assert first["diagnostics"]["error_code"] == "worker_lease_lost"
+    assert first["diagnostics"]["physical_calls"] == 1
     assert _history(session_factory, run.id) == first
 
 

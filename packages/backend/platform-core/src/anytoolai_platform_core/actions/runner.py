@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import replace
-from typing import Any, Mapping
+from typing import Any
 
+import sqlalchemy as sa
 from jsonschema import ValidationError as JsonSchemaValidationError
 from jsonschema import validate as validate_json_schema
 from sqlalchemy.orm import Session
@@ -31,10 +33,19 @@ from anytoolai_platform_core.events.replay import (
 )
 from anytoolai_platform_core.events.repository import EventLogRepository
 from anytoolai_platform_core.providers.gateway import ProviderGatewayExecutionError
-from anytoolai_platform_core.providers.gateway.recovery import emit_recovered_provider_events
+from anytoolai_platform_core.providers.gateway.recovery import (
+    clear_session_cancellation,
+    clear_session_step_action_run,
+    emit_recovered_provider_events,
+    extract_session_cancellation,
+    record_session_cancellation,
+    record_session_step_action_run,
+)
 from anytoolai_platform_core.providers.repository import ProviderCallRepository
+from anytoolai_platform_core.storage.db import jobs_table
 from anytoolai_platform_core.storage.transactions import (
     RollbackRecoveryPhase,
+    mark_session_rollback_only,
     register_rollback_recovery_callback,
     transaction_boundary,
 )
@@ -43,6 +54,7 @@ from anytoolai_platform_core.structured_output.schemas import (
     normalize_mapping,
     normalize_schema_mapping,
 )
+from anytoolai_platform_core.workflows.models import JobStatus
 
 _OUTPUT_ARTIFACT_ID_UNSET = object()
 
@@ -77,6 +89,8 @@ class ActionRunner:
         input_payload: Mapping[str, Any],
         context: ExecutionContext,
     ) -> ActionResult:
+        clear_session_cancellation(self._session)
+        clear_session_step_action_run(self._session)
         action_config = self._require_action_config(action_config_id)
         run_local_settings = context.run_local_action_settings
         if run_local_settings is not None and (
@@ -138,6 +152,12 @@ class ActionRunner:
                 },
             )
         )
+        record_session_step_action_run(
+            self._session,
+            job_id=action_run.job_id,
+            step_id=action_run.step_id,
+            action_run_id=action_run.id,
+        )
 
         try:
             if run_local_settings is not None:
@@ -185,14 +205,23 @@ class ActionRunner:
                 action_run_id=action_run.id,
             )
         except asyncio.CancelledError as exc:
-            self._persist_failed_action_run_for_exception(
+            record_session_cancellation(self._session, exc)
+            self._persist_terminal_failed_action_run(
                 action_run,
                 exc,
                 provider_policy_ref=provider_policy.provider_policy_ref,
             )
             raise
         except Exception as exc:
-            self._persist_failed_action_run_for_exception(
+            cancelled = extract_session_cancellation(exc, session=self._session)
+            if cancelled is not None:
+                self._persist_terminal_failed_action_run(
+                    action_run,
+                    cancelled,
+                    provider_policy_ref=provider_policy.provider_policy_ref,
+                )
+                raise cancelled from exc
+            self._persist_terminal_failed_action_run(
                 action_run,
                 exc,
                 provider_policy_ref=provider_policy.provider_policy_ref,
@@ -200,33 +229,11 @@ class ActionRunner:
             raise
 
         provider_call = response.provider_call
-        succeeded = self._action_run_service.mark_succeeded(
-            replace(
-                action_run,
-                status=ActionRunStatus.succeeded,
-                output_artifact_id=output_artifact_id,
-                completed_at=utc_now(),
-                metadata={
-                    **dict(action_run.metadata),
-                    "llm_response_metadata": dict(response.metadata),
-                    **(
-                        {}
-                        if output_artifact_id is None
-                        else {"structured_output_artifact_id": output_artifact_id}
-                    ),
-                    **(
-                        {}
-                        if provider_call is None
-                        else {
-                            "provider_policy_ref": provider_call.provider_policy_ref,
-                            "provider": provider_call.provider,
-                            "model": provider_call.model,
-                        }
-                    ),
-                },
-            )
+        succeeded = self._persist_terminal_succeeded_action_run(
+            action_run,
+            response=response,
+            output_artifact_id=output_artifact_id,
         )
-        self._register_success_recovery(succeeded)
         return ActionResult(
             action_run_id=succeeded.id,
             action_type=action_type,
@@ -329,7 +336,60 @@ class ActionRunner:
         )
         return None if artifact is None else artifact.id
 
-    def _persist_failed_action_run_for_exception(
+    def _persist_terminal_succeeded_action_run(
+        self,
+        action_run: ActionRunRecord,
+        *,
+        response: ActionExecutorResponse,
+        output_artifact_id: str | None,
+    ) -> ActionRunRecord:
+        provider_call = response.provider_call
+        succeeded_target = replace(
+            action_run,
+            status=ActionRunStatus.succeeded,
+            output_artifact_id=output_artifact_id,
+            completed_at=utc_now(),
+            metadata={
+                **dict(action_run.metadata),
+                "llm_response_metadata": dict(response.metadata),
+                **(
+                    {}
+                    if output_artifact_id is None
+                    else {"structured_output_artifact_id": output_artifact_id}
+                ),
+                **(
+                    {}
+                    if provider_call is None
+                    else {
+                        "provider_policy_ref": provider_call.provider_policy_ref,
+                        "provider": provider_call.provider,
+                        "model": provider_call.model,
+                    }
+                ),
+            },
+        )
+        record_session_step_action_run(
+            self._session,
+            job_id=action_run.job_id,
+            step_id=action_run.step_id,
+            action_run_id=action_run.id,
+            succeeded=True,
+        )
+        success_recovery_state = {"record": succeeded_target}
+        self._register_success_recovery(success_recovery_state)
+        try:
+            succeeded = self._action_run_service.mark_succeeded(succeeded_target)
+        except Exception as err:
+            self._repair_or_taint_terminal_action(
+                action_run_id=action_run.id,
+                expected_status=ActionRunStatus.succeeded,
+                error=err,
+            )
+            raise
+        success_recovery_state["record"] = succeeded
+        return succeeded
+
+    def _persist_terminal_failed_action_run(
         self,
         action_run: ActionRunRecord,
         exc: BaseException,
@@ -341,23 +401,81 @@ class ActionRunner:
             "error_type": type(exc).__name__,
             "provider_policy_ref": provider_policy_ref,
         }
-        output_artifact_id = self._latest_structured_output_artifact_id(action_run.id)
+        output_artifact_id: str | None = None
+        cleanup_error: Exception | None = None
+        try:
+            output_artifact_id = self._latest_structured_output_artifact_id(action_run.id)
+        except Exception as err:
+            cleanup_error = err
+
         failed_action_run = _build_failed_action_run_record(
             action_run,
             error_code=error_code,
             metadata_updates=metadata_updates,
             output_artifact_id=output_artifact_id,
         )
+        # Always register rollback recovery before touching the session for terminal
+        # persistence so a dead or aborted workflow connection (e.g. after a durable
+        # provider finish/event fault or cancellation) still recovers the failed action
+        # row and its correlated action/workflow events.
         self._register_failure_recovery(
             failed_action_run,
             error_code=error_code,
             metadata_updates=metadata_updates,
             output_artifact_id=output_artifact_id,
         )
-        self._action_run_service.mark_failed(
-            failed_action_run,
-            error_code=error_code,
-        )
+        if cleanup_error is not None:
+            mark_session_rollback_only(self._session, cleanup_error)
+            return
+
+        try:
+            self._action_run_service.mark_failed(
+                failed_action_run,
+                error_code=error_code,
+            )
+        except Exception as err:
+            self._repair_or_taint_terminal_action(
+                action_run_id=action_run.id,
+                expected_status=ActionRunStatus.failed,
+                error=err,
+            )
+
+    def _repair_or_taint_terminal_action(
+        self,
+        *,
+        action_run_id: str,
+        expected_status: ActionRunStatus,
+        error: Exception,
+    ) -> bool:
+        # If `mark_failed()` or `mark_succeeded()` already updated the `action_runs` row
+        # and only terminal event emission failed on a still-usable session, try an
+        # idempotent in-session event repair; otherwise fail closed at commit so a caller
+        # catching the error or cancellation inside `transaction_boundary()` cannot commit
+        # an incomplete action row or missing terminal action event.
+        repaired = False
+        cleanup_error: Exception = error
+        try:
+            stored = self._action_run_service._repository.get(action_run_id)
+            if stored is not None and stored.status is expected_status:
+                event_log_repository = getattr(
+                    self._action_run_service._event_emitter, "_repository", None
+                )
+                if not isinstance(event_log_repository, EventLogRepository):
+                    event_log_repository = EventLogRepository(self._session)
+                _emit_recovered_action_events(
+                    event_log_repository,
+                    action_run_id=action_run_id,
+                    action_run_repository=self._action_run_service._repository,
+                    provider_call_repository=ProviderCallRepository(self._session),
+                    artifact_repository=self._artifact_repository,
+                )
+                repaired = True
+        except Exception as repair_err:
+            cleanup_error = repair_err
+
+        if not repaired:
+            mark_session_rollback_only(self._session, cleanup_error)
+        return repaired
 
     def _error_code_for_exception(self, exc: BaseException) -> str:
         if isinstance(exc, asyncio.CancelledError):
@@ -409,12 +527,16 @@ class ActionRunner:
             phase=RollbackRecoveryPhase.action_events,
         )
 
-    def _register_success_recovery(self, action_run: ActionRunRecord) -> None:
+    def _register_success_recovery(
+        self,
+        recovery_state: dict[str, ActionRunRecord],
+    ) -> None:
+        action_run = recovery_state["record"]
         register_rollback_recovery_callback(
             self._session,
             lambda recovery_session_factory: _recover_succeeded_action_run_row_after_rollback(
                 recovery_session_factory,
-                action_run,
+                recovery_state["record"],
             ),
             phase=RollbackRecoveryPhase.action_rows,
         )
@@ -450,7 +572,11 @@ class ActionRunService:
 
     def start(self, record: ActionRunRecord) -> ActionRunRecord:
         stored = self._repository.create(record)
-        self._event_emitter.emit("action.started", _context_from_record(stored))
+        try:
+            self._event_emitter.emit("action.started", _context_from_record(stored))
+        except Exception as exc:
+            mark_session_rollback_only(getattr(self._repository, "_session", None), exc)
+            raise
         return stored
 
     def mark_succeeded(self, record: ActionRunRecord) -> ActionRunRecord:
@@ -539,6 +665,30 @@ def _build_failed_action_run_record(
     )
 
 
+_TERMINAL_ACTION_RUN_STATUSES = frozenset(
+    {
+        ActionRunStatus.succeeded,
+        ActionRunStatus.failed,
+        ActionRunStatus.canceled,
+        ActionRunStatus.skipped,
+    }
+)
+_TERMINAL_JOB_STATUSES = frozenset(
+    {
+        JobStatus.succeeded,
+        JobStatus.failed,
+        JobStatus.canceled,
+    }
+)
+
+
+def _job_already_terminal(session: Session, job_id: str) -> bool:
+    job_status = session.execute(
+        sa.select(jobs_table.c.status).where(jobs_table.c.id == job_id).with_for_update()
+    ).scalar_one_or_none()
+    return job_status in _TERMINAL_JOB_STATUSES
+
+
 def _recover_failed_action_run_row_after_rollback(
     recovery_session_factory: Any,
     record: ActionRunRecord,
@@ -548,8 +698,14 @@ def _recover_failed_action_run_row_after_rollback(
     output_artifact_id: str | None,
 ) -> None:
     with transaction_boundary(recovery_session_factory) as recovery_session:
+        if _job_already_terminal(recovery_session, record.job_id):
+            return
         action_run_repository = ActionRunRepository(recovery_session)
         artifact_repository = ArtifactRepository(recovery_session)
+
+        existing = action_run_repository.get(record.id, for_update=True)
+        if existing is not None and existing.status in _TERMINAL_ACTION_RUN_STATUSES:
+            return
 
         persisted_artifact_id = output_artifact_id
         if (
@@ -558,7 +714,6 @@ def _recover_failed_action_run_row_after_rollback(
         ):
             persisted_artifact_id = None
 
-        existing = action_run_repository.get(record.id)
         if existing is None:
             failed_record = _build_failed_action_run_record(
                 record,
@@ -588,8 +743,14 @@ def _recover_succeeded_action_run_row_after_rollback(
     record: ActionRunRecord,
 ) -> None:
     with transaction_boundary(recovery_session_factory) as recovery_session:
+        if _job_already_terminal(recovery_session, record.job_id):
+            return
         action_run_repository = ActionRunRepository(recovery_session)
         artifact_repository = ArtifactRepository(recovery_session)
+
+        existing = action_run_repository.get(record.id, for_update=True)
+        if existing is not None and existing.status in _TERMINAL_ACTION_RUN_STATUSES:
+            return
 
         persisted_artifact_id = record.output_artifact_id
         if (
@@ -599,11 +760,17 @@ def _recover_succeeded_action_run_row_after_rollback(
             persisted_artifact_id = None
 
         recovered_record = replace(record, output_artifact_id=persisted_artifact_id)
-        existing = action_run_repository.get(record.id)
         if existing is None:
             action_run_repository.create(recovered_record)
-        else:
-            action_run_repository.update(recovered_record)
+            return
+
+        action_run_repository.update(
+            replace(
+                recovered_record,
+                started_at=existing.started_at or recovered_record.started_at,
+                created_at=existing.created_at,
+            )
+        )
 
 
 def _recover_action_events_after_rollback(
@@ -627,7 +794,13 @@ def _recover_atom_lab_action_link_after_rollback(
     action_run_id: str,
 ) -> None:
     with transaction_boundary(recovery_session_factory) as recovery_session:
-        AtomLabRunRepository(recovery_session).bind_runtime_ids(
+        if ActionRunRepository(recovery_session).get(action_run_id) is None:
+            return
+        atom_lab_repository = AtomLabRunRepository(recovery_session)
+        existing_run = atom_lab_repository.get(run_id)
+        if existing_run is None or existing_run.action_run_id is not None:
+            return
+        atom_lab_repository.bind_runtime_ids(
             run_id,
             action_run_id=action_run_id,
         )
