@@ -35,6 +35,7 @@ class ResultArtifactView:
     schema_version: int
     created_at: datetime
     output: dict[str, Any]
+    presentation: dict[str, Any] | None = None
 
 
 class ResultService:
@@ -82,4 +83,5 @@ class ResultService:
             schema_version=canonical.schema.version,
             created_at=canonical.artifact.created_at,
             output=canonical.normalized_output,
+            presentation=canonical.presentation or None,
         )

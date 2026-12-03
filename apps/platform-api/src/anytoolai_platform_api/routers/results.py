@@ -64,6 +64,7 @@ SAFE_UNAVAILABLE_404_EXAMPLE = {
 @router.get(
     "/v1/results/{result_artifact_id}",
     response_model=ResultArtifactResponse,
+    response_model_exclude_none=True,
     summary="Get a frontend-safe normalized workflow result artifact",
     responses={
         **PAID_RUNTIME_ERROR_RESPONSES,
@@ -155,6 +156,7 @@ def _result_response_payload(view: ResultArtifactView) -> dict[str, object]:
         "schema_version": view.schema_version,
         "created_at": view.created_at,
         "output": view.output,
+        "presentation": view.presentation,
     }
 
 

@@ -7,6 +7,7 @@ import { makeRoutedFetchClient } from "@anytoolai/ce-kit/test/testUtils/routedFe
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HandoffConsent } from "../src/components/HandoffConsent";
+import { formatHandoffPreview } from "../src/products/handoffPreviews";
 import { readAttachSessionId, rememberAttachSession } from "../src/products/runtime/attachSession";
 import { HANDOFF_MESSAGES } from "../src/components/handoffMessages";
 import { LOCALES } from "../src/i18n";
@@ -84,6 +85,56 @@ function guestIdentityResponse(guestId = "guest_1"): Response {
 }
 
 describe("HandoffConsent", () => {
+  it.each([
+    { locale: "ru", tag: null, summary: "Бриф пока не готов к началу работы.", missing: "Бюджет, Целевая аудитория" },
+    { locale: "de", tag: "zh-Hant-TW", summary: "Das Briefing ist noch nicht bereit für den Arbeitsbeginn.", missing: "Budget, Zielgruppe" },
+    { locale: "en", tag: "de-DE", summary: "Das Briefing ist noch nicht bereit für den Arbeitsbeginn.", missing: "Budget, Zielgruppe" },
+  ])("localizes Brief Decoder readiness and missing fields in $locale", async ({ locale, tag, summary, missing }) => {
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+    const { client } = makeRoutedClient({
+      [GUEST_IDENTITY_ROUTE]: [guestIdentityResponse()],
+      [PREVIEW_ROUTE]: [jsonResponse(200, previewPayload({
+        source_product_id: "brief_decoder",
+        preview: {
+          summary: tag === "de-DE" ? summary : "The brief is not ready to start work.",
+          missing_fields: ["budget", "target_audience"],
+          presentation: { ready: false, analysis_language: tag },
+        },
+      }))],
+    });
+    render(<HandoffConsent client={client} handoffToken="token_abc" formatPreview={formatHandoffPreview} />);
+    await screen.findByText(summary);
+    expect(screen.getByText(missing)).toBeTruthy();
+    expect(screen.queryByText(/target_audience|analysis_language|[△✓]/)).toBeNull();
+  });
+
+  it("localizes named gaps in an old two-field Brief Decoder preview", async () => {
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, "de");
+    const { client } = makeRoutedClient({
+      [GUEST_IDENTITY_ROUTE]: [guestIdentityResponse()],
+      [PREVIEW_ROUTE]: [jsonResponse(200, previewPayload({
+        source_product_id: "brief_decoder",
+        preview: { summary: "Existing summary", missing_fields: ["budget", "target_audience"] },
+      }))],
+    });
+    render(<HandoffConsent client={client} handoffToken="token_abc" formatPreview={formatHandoffPreview} />);
+    await screen.findByText("Existing summary");
+    expect(screen.getByText("Budget, Zielgruppe")).toBeTruthy();
+  });
+
+  it("keeps generic previews intact for other products", async () => {
+    const { client } = makeRoutedClient({
+      [GUEST_IDENTITY_ROUTE]: [guestIdentityResponse()],
+      [PREVIEW_ROUTE]: [jsonResponse(200, previewPayload({
+        source_product_id: "kernel_demo",
+        preview: { summary: "Original summary", missing_fields: ["budget"] },
+      }))],
+    });
+    render(<HandoffConsent client={client} handoffToken="token_abc" formatPreview={formatHandoffPreview} />);
+    await screen.findByText("Original summary");
+    expect(screen.getByText("budget")).toBeTruthy();
+  });
+
   it("re-localizes the capacity error and keeps the same handoff and guest retryable", async () => {
     const { client, calls } = makeRoutedClient({
       [GUEST_IDENTITY_ROUTE]: [guestIdentityResponse()],

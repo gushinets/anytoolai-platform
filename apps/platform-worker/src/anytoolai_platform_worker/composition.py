@@ -124,7 +124,13 @@ def build_worker(
             root for bundle in resolved_bundles for root in bundle.config_roots()
         ]
         config_registry = build_config_registry(
-            config_root, extra_product_roots=extra_product_roots
+            config_root,
+            extra_product_roots=extra_product_roots,
+            result_projectors={
+                workflow_id: projector
+                for bundle in resolved_bundles
+                for workflow_id, projector in bundle.result_projectors().items()
+            },
         )
     registry = config_registry
     adapters = dict(provider_adapters or build_default_provider_adapters(config_root))

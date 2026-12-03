@@ -60,6 +60,22 @@ def test_kernel_demo_configs_parse_into_sdk_contracts() -> None:
         ActionDefinition.model_validate(load_yaml(path))
 
 
+@pytest.mark.parametrize("readiness", [True, False])
+def test_handoff_readiness_is_an_explicit_boolean_opt_in(readiness: bool) -> None:
+    (handoff,) = load_yaml(KERNEL_DEMO / "handoffs.yaml")["handoffs"]
+    assert HandoffDefinition.model_validate(handoff).preview_readiness is False
+    contract = HandoffDefinition.model_validate({**handoff, "preview_readiness": readiness})
+    assert contract.preview_readiness is readiness
+    assert HandoffDefinition.model_validate(contract.model_dump()).preview_readiness is readiness
+
+
+@pytest.mark.parametrize("value", ["true", "false", 0, 1, None, [], {}])
+def test_handoff_readiness_rejects_non_booleans(value: object) -> None:
+    (handoff,) = load_yaml(KERNEL_DEMO / "handoffs.yaml")["handoffs"]
+    with pytest.raises(ValidationError, match="preview_readiness"):
+        HandoffDefinition.model_validate({**handoff, "preview_readiness": value})
+
+
 def test_prompt_ref_contract_is_validatable() -> None:
     prompt = PromptRef.model_validate(
         {

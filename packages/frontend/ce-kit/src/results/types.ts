@@ -13,4 +13,5 @@ export type ResultArtifact = {
   schemaVersion: number;
   createdAt: string;
   output: Record<string, unknown>;
+  presentation?: Record<string, unknown>;
 };
