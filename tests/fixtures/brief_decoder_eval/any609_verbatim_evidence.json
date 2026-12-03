@@ -5,16 +5,14 @@
       "project_goal": "Создать сайт для пекарни.",
       "deliverables": ["Одностраничный сайт с меню."],
       "target_audience": "Покупатели пекарни.",
-      "constraints": ["Без онлайн-оплаты."],
-      "deadline": "Дата запуска пока не согласована."
+      "constraints": ["Без онлайн-оплаты."]
     },
-    "missing_fields": ["budget"],
+    "missing_fields": ["deadline", "budget"],
     "confidence": {
       "project_goal": 0.95,
       "deliverables": 0.95,
       "target_audience": 0.95,
-      "constraints": 0.95,
-      "deadline": 0.95
+      "constraints": 0.95
     }
   },
   "issues": [

@@ -113,3 +113,11 @@ case for explicit uncertainty and omission on silence.
 
 Validation: 1,416 focused tests passed, documentation and lint checks passed.
 The historical canonical file is byte-identical to the merged main revision.
+
+### Review round 2 — distinguish missing deadline from its status
+
+The authored case has no date or duration. Match the A01 contract by marking
+both deadline and budget missing, while retaining the verbatim A04 timeline evidence.
+Assert both absent fields and the rendered clarification list.
+
+Validation: 1,645 focused tests passed; lint and documentation checks passed.

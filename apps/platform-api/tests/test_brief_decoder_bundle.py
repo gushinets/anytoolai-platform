@@ -893,6 +893,11 @@ def test_authored_verbatim_evidence_and_silence(
         app, request_platform_api, session_factory, source, adapter
     )
     _assert_projection(output, presentation, expected, "ru", _NOT_READY["ru"])
+    brief = output["brief"]
+    assert set(brief["missing_fields"]) == {"deadline", "budget"}
+    assert {"deadline", "budget"}.isdisjoint(brief["values"])
+    assert {"deadline", "budget"}.isdisjoint(brief["confidence"])
+    assert "Уточнить у заказчика: срок, бюджет." in _sections(output)["gaps"].splitlines()
     timeline, budget = output["issues"]
     assert timeline["category"] == "timeline_risk"
     assert timeline["evidence"] == "Дата запуска пока не согласована."
