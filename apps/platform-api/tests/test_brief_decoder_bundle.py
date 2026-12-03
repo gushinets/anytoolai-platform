@@ -67,11 +67,11 @@ SUMMARY = "brief_decoder.generate_summary_v1"
 STEP_ORDER = (EXTRACT, DETECT, QUESTIONS)
 MAX_QUESTIONS = 5  # workflows.yaml passes it to A05 explicitly; decode_output_v1 caps at it
 
-BRIEF_TEXT = (
-    "We are a small bakery and need a new website. Goal: let customers order cakes online. It "
-    "needs a menu page, an order form and a contact page. We want it live before the holiday "
-    "season. Budget is around $3,000. Should look modern but also traditional."
-)
+BRIEF_TEXT = json.loads(
+    (REPO_ROOT / "tests/fixtures/brief_decoder_eval/happy_path_input.json").read_text(
+        encoding="utf-8"
+    )
+)["brief_text"]
 WEAK_BRIEF_TEXT = "Need a website. Make it nice."
 # Code review finding (me #5): the no_issues test used to send the ambiguous BRIEF_TEXT above --
 # the same text the happy-path A04 fixture already flags with 3 issues -- to a scenario whose

@@ -45,7 +45,9 @@ const PRODUCT_DIR = join(
 // The guest quota this test exhausts, read from the product's own config instead of a second copy.
 const GUEST_QUOTA_LIMIT = Number(/limit_count:\s*(\d+)/.exec(readFileSync(join(PRODUCT_DIR, "quotas.yaml"), "utf8"))![1]);
 
-const BRIEF = "Need a website for my bakery by the holidays, modern but traditional.";
+const BRIEF = (JSON.parse(readFileSync(join(
+  FIXTURE_ROOT, "../../brief_decoder_eval/happy_path_input.json",
+), "utf8")) as { brief_text: string }).brief_text;
 const ACTION_CONFIG_IDS = [
   "brief_decoder.extract_brief_v1",
   "brief_decoder.detect_issues_v1",
@@ -131,6 +133,15 @@ function trackClientEvents(page: Page): string[] {
   });
   return eventTypes;
 }
+
+test("happy-path fixture evidence matches the brief", () => {
+  for (const { evidence } of composedOutput("").issues) {
+    if (evidence !== undefined) {
+      expect(evidence.trim()).not.toBe("");
+      expect(BRIEF).toContain(evidence);
+    }
+  }
+});
 
 test.describe("Brief Decoder web product", () => {
   test.beforeEach(async ({ context }) => {

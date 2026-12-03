@@ -121,3 +121,15 @@ both deadline and budget missing, while retaining the verbatim A04 timeline evid
 Assert both absent fields and the rendered clarification list.
 
 Validation: 1,645 focused tests passed; lint and documentation checks passed.
+
+### Review round 3 — align browser smoke input with fake-provider evidence
+
+Share the existing API happy-path brief as a single test input with both browser
+smoke suites. Assert exact quote membership independently of result-fixture equality.
+No UI or runtime behavior changes.
+
+Both smoke workflows watch the shared input file. Validation: 1,247 focused
+Python tests and both standalone Playwright evidence checks passed, as did
+TypeScript checks, lint, architecture and documentation validation. Full browser
+smokes are deferred to CI; the existing local stack is live-backed and was left
+untouched.
