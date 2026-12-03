@@ -103,3 +103,13 @@ request rather than omit evidence for silence.
 Combined live evidence: 32 successful workflows and 120/120 exact supplied
 quotes. This is a spot check, not the full repeated acceptance matrix under
 ANY-614. The runtime rejection policy remains ANY-610. No model policy change.
+
+### Review round 1 — historical response preservation
+
+The borscht canonical entry is an exact reviewed live response from ANY-761, not
+an authored fixture. Restore it byte-for-byte; keep its historical replay separate
+from current evidence assertions and add an independent authored commissioned-work
+case for explicit uncertainty and omission on silence.
+
+Validation: 1,416 focused tests passed, documentation and lint checks passed.
+The historical canonical file is byte-identical to the merged main revision.

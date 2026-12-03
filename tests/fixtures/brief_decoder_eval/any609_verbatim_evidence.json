@@ -1,0 +1,49 @@
+{
+  "brief_text": "Нужен одностраничный сайт с меню для покупателей пекарни. Без онлайн-оплаты. Дата запуска пока не согласована.",
+  "brief": {
+    "values": {
+      "project_goal": "Создать сайт для пекарни.",
+      "deliverables": ["Одностраничный сайт с меню."],
+      "target_audience": "Покупатели пекарни.",
+      "constraints": ["Без онлайн-оплаты."],
+      "deadline": "Дата запуска пока не согласована."
+    },
+    "missing_fields": ["budget"],
+    "confidence": {
+      "project_goal": 0.95,
+      "deliverables": 0.95,
+      "target_audience": 0.95,
+      "constraints": 0.95,
+      "deadline": 0.95
+    }
+  },
+  "issues": [
+    {
+      "category": "timeline_risk",
+      "severity": "medium",
+      "description": "Дата запуска не согласована, поэтому нужно уточнить срок работ.",
+      "evidence": "Дата запуска пока не согласована."
+    },
+    {
+      "category": "budget_risk",
+      "severity": "medium",
+      "description": "Бюджет проекта не указан."
+    }
+  ],
+  "questions": [
+    {
+      "category": "timeline_risk",
+      "priority": "medium",
+      "source_issue_index": 0,
+      "question": "На какую дату планируется запуск сайта?",
+      "rationale": "Дата нужна для планирования работ."
+    },
+    {
+      "category": "budget_risk",
+      "priority": "medium",
+      "source_issue_index": 1,
+      "question": "Какой бюджет предусмотрен на сайт?",
+      "rationale": "Бюджет необходим для согласования объёма работ."
+    }
+  ]
+}
