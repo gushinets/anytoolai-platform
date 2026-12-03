@@ -506,7 +506,9 @@ class HandoffService:
             target_product_id=target.product_id,
             target_product_display_name=target.display_name,
             target_scenario_id=record.target_scenario_id,
-            preview={} if redact_expired_token else dict(record.preview_payload),
+            preview=(
+                {} if redact_expired_token else self._payload_builder.preview_for_record(record)
+            ),
             expires_at=record.expires_at,
             target_scenario_session_id=(
                 None if redact_expired_token else record.target_scenario_session_id

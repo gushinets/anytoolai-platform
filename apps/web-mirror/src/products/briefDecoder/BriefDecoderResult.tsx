@@ -1,18 +1,21 @@
 "use client";
 
 import { ResultView } from "../../components/ResultView";
-import { useProductT } from "../../i18n";
+import { useLocale, useProductT } from "../../i18n";
 import type { ProductResultProps } from "../runtime/productDefinition";
 import styles from "./BriefDecoderProduct.module.css";
+import { briefDocumentForDisplay } from "./presentation";
 import { BRIEF_FIELDS, composeCopyText, composeQuestionsCopyText, type BriefDecoderResult } from "./parseBriefDecoder";
 
 /** The four contract parts in `renderer_contract.yaml` order, embedded in the workspace's result
  * card (whose `h2` they sit under, hence `h3`) and separated by rules, not nested cards. Severity
  * and priority are text labels, never colour alone; `brief.confidence` is deliberately not shown.
- * Copy uses structured fields only; the model-written document is display only (ANY-616). */
+ * Copy and the displayed document use the structured result (ANY-616). */
 export function BriefDecoderResultView({ result, onCopy, secondaryAction }: ProductResultProps<BriefDecoderResult>) {
   const t = useProductT();
-  const { brief, issues, questions, document } = result;
+  const { locale } = useLocale();
+  const { brief, issues, questions } = result;
+  const document = briefDocumentForDisplay(result, locale);
   const questionsText = composeQuestionsCopyText(questions);
   return (
     <div className={styles.result}>

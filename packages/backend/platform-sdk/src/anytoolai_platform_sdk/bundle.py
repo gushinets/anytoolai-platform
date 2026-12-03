@@ -1,7 +1,14 @@
 from __future__ import annotations
 
 import inspect
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import Any
+
+ResultProjector = Callable[
+    [dict[str, Any], Mapping[str, Any]],
+    tuple[dict[str, Any], dict[str, Any]],
+]
 
 
 class ProductBundle:
@@ -21,6 +28,10 @@ class ProductBundle:
         schemas.yaml, frontends.yaml, and optional quotas.yaml/handoffs.yaml/analytics.yaml) --
         no further nesting is expected. A bundle with no implemented products returns []."""
         return []
+
+    def result_projectors(self) -> Mapping[str, ResultProjector]:
+        """Project stored content and its separate frontend-safe presentation metadata."""
+        return {}
 
     def _package_dir(self) -> Path:
         """The directory containing the concrete bundle subclass's own module file, resolved

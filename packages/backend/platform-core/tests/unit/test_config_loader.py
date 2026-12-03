@@ -324,6 +324,7 @@ def test_loader_rejects_duplicate_disabled_metrics_within_one_product(tmp_path: 
     ("field", "value", "message"),
     [
         ("consent_required", False, "consent_required: true"),
+        ("preview_readiness", "true", "preview_readiness must be a boolean"),
         ("target_frontend_id", "missing_frontend", "target frontend is not enabled"),
         (
             "context_mapping",
@@ -353,6 +354,19 @@ def test_loader_rejects_unsafe_or_broken_handoff_contracts(
         ConfigLoader(config_root).load()
 
     assert message in str(exc_info.value)
+
+
+def test_loader_reserves_readiness_presentation_target(tmp_path: Path) -> None:
+    config_root = _copy_config_tree(tmp_path)
+    handoff_path = config_root / "products" / "kernel_demo" / "handoffs.yaml"
+    data = _load_yaml(handoff_path)
+    route = data["handoffs"][0]
+    route["preview_readiness"] = True
+    route["preview_mapping"] = {"presentation.ready": "artifact.content_json.title"}
+    _write_yaml(handoff_path, data)
+
+    with pytest.raises(RegistryLoadError, match="presentation conflicts with preview_mapping"):
+        ConfigLoader(config_root).load()
 
 
 def test_loader_rejects_literal_source_in_preview_mapping(

@@ -27,7 +27,7 @@ from unittest.mock import AsyncMock, Mock, patch
 READY_TIMEOUT_SECONDS = 30
 SHUTDOWN_TIMEOUT_SECONDS = 5
 POLL_SECONDS = 0.05
-EXPECTED_BUNDLE_PRODUCT_ROOTS = 5
+EXPECTED_BUNDLE_PRODUCT_ROOTS = 6
 
 
 def announce(value: dict[str, Any]) -> None:

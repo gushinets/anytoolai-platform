@@ -2068,6 +2068,16 @@ class ConfigLoader:
                     allow_literal=False,
                 )
 
+                preview_readiness = handoff_data.get("preview_readiness", False)
+                if type(preview_readiness) is not bool:
+                    raise InvalidConfigShapeError(path, "Handoff preview_readiness must be a boolean")
+                if preview_readiness and any(
+                    target.split(".")[0] == "presentation" for target in preview_mapping
+                ):
+                    raise InvalidConfigShapeError(
+                        path, "Handoff readiness presentation conflicts with preview_mapping"
+                    )
+
                 if consent_required is not True:
                     raise InvalidConfigShapeError(
                         path,
@@ -2105,6 +2115,7 @@ class ConfigLoader:
                     consent_required=True,
                     context_mapping=context_mapping,
                     preview_mapping=preview_mapping,
+                    preview_readiness=preview_readiness,
                     metadata={"_file_path": str(path)},
                 )
                 self._remember_source("handoff", handoff_id, path)

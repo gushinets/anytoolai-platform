@@ -2406,6 +2406,18 @@
             "title": "Output",
             "type": "object"
           },
+          "presentation": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Presentation"
+          },
           "result_artifact_id": {
             "title": "Result Artifact Id",
             "type": "string"

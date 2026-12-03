@@ -1,0 +1,13 @@
+schemas:
+  - schema_ref: send_ready.diagnose_input_v1
+    version: 1
+    file_path: schemas/diagnose_input.schema.json
+  - schema_ref: send_ready.diagnose_output_v1
+    version: 1
+    file_path: schemas/diagnose_output.schema.json
+  - schema_ref: send_ready.rewrite_input_v1
+    version: 1
+    file_path: schemas/rewrite_input.schema.json
+  - schema_ref: send_ready.rewrite_output_v1
+    version: 1
+    file_path: schemas/rewrite_output.schema.json

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "tenant_id": "anytoolai",
   "region": "ru",
-  "manifest_version": "sha256:5a743b1eb5e50ebed25259fb745e6b2dda743f01bd0def1cae77d12e9697aa62",
+  "manifest_version": "sha256:58e89b86705b7a9258f7920553813bb0a2a98b06337a2273d4fc8023de950150",
   "generated_at": "2026-11-09T00:00:00Z",
   "products": [
     {
@@ -24,6 +24,10 @@
     {
       "product_id": "proposal_ai",
       "enabled": true
+    },
+    {
+      "product_id": "send_ready",
+      "enabled": false
     },
     {
       "product_id": "task_finder",

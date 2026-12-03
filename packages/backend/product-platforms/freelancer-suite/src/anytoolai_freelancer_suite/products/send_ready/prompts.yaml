@@ -1,0 +1,16 @@
+prompts:
+  - prompt_ref: send_ready.detect.v1
+    version: 1
+    template_path: prompts/detect.v1.md
+    input_variables: []
+    output_schema_ref: kernel.schemas.issue_detection_output_v1
+  - prompt_ref: send_ready.score.v1
+    version: 1
+    template_path: prompts/score.v1.md
+    input_variables: []
+    output_schema_ref: kernel.schemas.score_multidim_output_v1
+  - prompt_ref: send_ready.rewrite.v1
+    version: 1
+    template_path: prompts/rewrite.v1.md
+    input_variables: []
+    output_schema_ref: kernel.schemas.generate_gap_rewrites_output_v1

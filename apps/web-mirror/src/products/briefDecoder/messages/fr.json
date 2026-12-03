@@ -27,6 +27,8 @@
     }
   },
   "result": {
+    "ready": "Le brief est prêt pour le démarrage du travail.",
+    "notReady": "Le brief n’est pas encore prêt pour le démarrage du travail.",
     "brief": "Brief",
     "notProvided": "Non indiqué",
     "issues": "Problèmes",

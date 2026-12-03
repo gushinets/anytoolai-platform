@@ -1,0 +1,166 @@
+{
+  "type": "object",
+  "properties": {
+    "source_text": {
+      "type": "string",
+      "pattern": "[^\\u0000-\\u0020\\u007f-\\u00a0\\u00ad\\u034f\\u0600-\\u0605\\u061c\\u06dd\\u070f\\u0890-\\u0891\\u08e2\\u115f-\\u1160\\u1680\\u17b4-\\u17b5\\u180b-\\u180f\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u3000\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\ufff0-\\ufffb\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc00-\udb43\udfff]",
+      "maxLength": 4000
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "category": {
+            "type": "string",
+            "enum": [
+              "clarity",
+              "tone",
+              "actionability"
+            ]
+          },
+          "description": {
+            "$ref": "#/$defs/authoredText"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ]
+          },
+          "evidence": {
+            "$ref": "#/$defs/authoredText"
+          }
+        },
+        "required": [
+          "category",
+          "description",
+          "severity"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "assessment": {
+      "type": "object",
+      "properties": {
+        "scores": {
+          "type": "array",
+          "minItems": 3,
+          "items": {
+            "type": "object",
+            "properties": {
+              "axis_id": {
+                "type": "string",
+                "enum": [
+                  "clarity",
+                  "tone",
+                  "actionability"
+                ]
+              },
+              "score": {
+                "type": "number",
+                "minimum": 1,
+                "maximum": 10
+              },
+              "commentary": {
+                "type": "string",
+                "pattern": "[^\\u0000-\\u0020\\u007f-\\u00a0\\u00ad\\u034f\\u0600-\\u0605\\u061c\\u06dd\\u070f\\u0890-\\u0891\\u08e2\\u115f-\\u1160\\u1680\\u17b4-\\u17b5\\u180b-\\u180f\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u3000\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\ufff0-\\ufffb\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc00-\udb43\udfff]",
+                "maxLength": 500
+              }
+            },
+            "required": [
+              "axis_id",
+              "score",
+              "commentary"
+            ],
+            "additionalProperties": false
+          },
+          "maxItems": 3,
+          "allOf": [
+            {
+              "contains": {
+                "properties": {
+                  "axis_id": {
+                    "const": "clarity"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "properties": {
+                  "axis_id": {
+                    "const": "tone"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "properties": {
+                  "axis_id": {
+                    "const": "actionability"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            }
+          ]
+        },
+        "dominant_axes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "enum": [
+              "clarity",
+              "tone",
+              "actionability"
+            ]
+          },
+          "maxItems": 3,
+          "uniqueItems": true
+        },
+        "weakest_axes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "enum": [
+              "clarity",
+              "tone",
+              "actionability"
+            ]
+          },
+          "maxItems": 3,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "scores",
+        "dominant_axes",
+        "weakest_axes"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "source_text",
+    "issues",
+    "assessment"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "authoredText": {
+      "type": "string",
+      "pattern": "[^\\u0000-\\u0020\\u007f-\\u00a0\\u00ad\\u034f\\u0600-\\u0605\\u061c\\u06dd\\u070f\\u0890-\\u0891\\u08e2\\u115f-\\u1160\\u1680\\u17b4-\\u17b5\\u180b-\\u180f\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u3000\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\ufff0-\\ufffb\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc00-\udb43\udfff]"
+    }
+  }
+}

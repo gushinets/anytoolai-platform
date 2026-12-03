@@ -14,6 +14,15 @@ const VALID_PAYLOAD = {
 };
 
 describe("parseResultArtifact", () => {
+  it("keeps presentation outside the result content and accepts older responses", () => {
+    const presentation = { analysis_language: null, ready: false };
+    const result = parseResultArtifact({ ...VALID_PAYLOAD, presentation });
+    expect(result?.presentation).toEqual(presentation);
+    expect(result?.output).toEqual(VALID_PAYLOAD.output);
+    expect(parseResultArtifact(VALID_PAYLOAD)?.presentation).toBeUndefined();
+    expect(parseResultArtifact({ ...VALID_PAYLOAD, presentation: [] })).toBeNull();
+  });
+
   it("returns null for a non-object payload", () => {
     expect(parseResultArtifact(null)).toBeNull();
     expect(parseResultArtifact("artifact_123")).toBeNull();
