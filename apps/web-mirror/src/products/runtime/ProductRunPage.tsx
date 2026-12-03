@@ -307,6 +307,8 @@ type RejectedInput<V> = { input: V; errors: Partial<Record<keyof V, FieldError>>
 export type VisitFormSnapshot<V> = {
   values?: V;
   rejectedInput?: RejectedInput<V> | null;
+  /** Undefined allows reload recovery; null retires it; a new own start permits only its session. */
+  recoverableRunId?: string | null;
 };
 
 export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
@@ -607,14 +609,22 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       activeInputRef.current = parseStoredValues(stored.run.input);
     }
     const restored = parseStoredValues(stored?.values);
+    if (selection.kind === "form") {
+      if (initialVisitForm?.values !== undefined) return;
+      const visibleValues = restored ?? definition.emptyValues;
+      setValues(visibleValues);
+      onVisitFormChange?.({ values: visibleValues });
+      return;
+    }
     if (restored === null) return;
     if (!attachSessionId || (paid && stored?.run?.scenarioSessionId === attachSessionId)) {
       setValues(restored);
+      onVisitFormChange?.({ values: restored });
     } else if (paid) {
       // An older draft has no proof of belonging to this result. Restore only on request.
       setManualDraft(restored);
     }
-  }, [client, draftKey, parseStoredValues, attachSessionId, paid]);
+  }, [client, draftKey, parseStoredValues, attachSessionId, paid, selection.kind, initialVisitForm, definition.emptyValues, onVisitFormChange]);
   const scenarioId = definition.scenarioId;
   const recoverySchemaRef = definition.outputSchema.schemaRef;
   const recoverySchemaVersion = definition.outputSchema.schemaVersion;
@@ -752,7 +762,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     if (paid || boot.kind !== "ready" || draftKey === null || attachSessionId || resumeCheckedRef.current) return;
     resumeCheckedRef.current = true;
     const run = readProductDraft(draftKey)?.run;
-    if (!run) return;
+    if (!run || (initialVisitForm?.recoverableRunId !== undefined && initialVisitForm.recoverableRunId !== run.scenarioSessionId)) return;
     const input = parseStoredValues(run.input);
     if (input === null) {
       saveDraftRun(draftKey, null);
@@ -877,6 +887,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     if (!paid && draftKey !== null) saveProductDraftScenario(productId, scenarioId, draftOwner);
     // Guest own-run recovery starts after acceptance; paid recovery already persisted the exact request/key.
     if (draftKey !== null) {
+      onVisitFormChange?.({ recoverableRunId: result.value.scenarioSessionId });
       saveDraftRun(draftKey, { scenarioSessionId: result.value.scenarioSessionId, input: activeInputRef.current, startedAtMs });
       if (!paid && readProductDraftScenario(productId) === scenarioId && preferSavedOwnRun(productId, draftKey, result.value.scenarioSessionId)) {
         // Reload follows the accepted own run even while the old result remains on screen.
@@ -1384,7 +1395,11 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     }
     if (paid) forgetChosenAttachSession(productId);
     setValues(definition.emptyValues);
-    onVisitFormChange?.(null);
+    // A failed deletion must not resurrect the old draft or run during this visit.
+    onVisitFormChange?.(draftKey === null ? null : {
+      values: definition.emptyValues, rejectedInput: null, recoverableRunId: null,
+    });
+    setManualDraft(null);
     if (draftKey !== null) clearProductDraft(draftKey);
     setFieldErrors({});
     rejectedInputRef.current = null;
@@ -1479,6 +1494,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
           <Button variant="secondary" type="button" onClick={() => {
             if (client.portalIdentity && !client.portalIdentity.isCurrent()) return;
             setValues(manualDraft);
+            onVisitFormChange?.({ values: manualDraft });
             setFieldErrors({});
             setManualDraft(null);
             if (draftKey !== null) saveProductDraftScenario(productId, scenarioId, draftOwner);
