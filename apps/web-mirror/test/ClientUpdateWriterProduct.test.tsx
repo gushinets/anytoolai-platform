@@ -1473,6 +1473,110 @@ it.each(["healthy", "remove", "remove and write"] as const)("New task clears onl
   }
 });
 
+it.each([
+  { name: "failed session", session: () => sessionResponse({ status: "failed" }) },
+  { name: "expired session", session: () => sessionResponse({ status: "expired" }) },
+  { name: "missing artifact", session: () => sessionResponse({ result_artifact_id: null }) },
+  { name: "unavailable result", session: () => sessionResponse(), result: () => errorResponse(404, "result_artifact_unavailable") },
+  { name: "malformed result", session: () => sessionResponse(), result: () => resultResponse(MODE_IDS.update, { output: {} }) },
+])("retires $name before switching modes even if clearing the saved run fails", async ({ session, result }) => {
+  const ids = MODE_IDS.update;
+  const r = routesFor(ids);
+  const made = makeClientWithDeferredCalls({
+    ...bootAndHappyPathRoutes(ids, { text: "Unused" }).queues,
+    [r.RUNTIME_CONFIG]: [fullRuntimeConfigResponse(ids)],
+    [r.QUOTA]: Array.from({ length: 8 }, () => quotaResponse(ids)),
+    [r.RESULT]: result ? [result()] : [],
+  }, { [r.SESSION]: 1 });
+  render(<ClientUpdateWriterProduct client={made.client} />);
+  fireEvent.change(await screen.findByLabelText("Progress notes"), { target: { value: "  Keep my draft  " } });
+  fireEvent.click(screen.getByRole("radio", { name: "warm" }));
+  fireEvent.click(screen.getByRole("button", { name: "Write update" }));
+  await waitFor(() => expect(made.calls.filter((call) => call.key === r.SESSION)).toHaveLength(1));
+  // With values present, clearing only the run rewrites the draft rather than removing its key.
+  const storage = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("Storage blocked"); });
+  try {
+    made.resolveCall(r.SESSION, 0, session());
+    await screen.findByText("Something went wrong writing your update. Please try again.");
+    fireEvent.click(screen.getByRole("radio", { name: "Reply Draft" }));
+    await screen.findByLabelText("Client message");
+    fireEvent.click(screen.getByRole("radio", { name: "Update" }));
+    expect((await screen.findByLabelText("Progress notes") as HTMLTextAreaElement).value).toBe("  Keep my draft  ");
+    expect((screen.getByRole("radio", { name: "warm" }) as HTMLInputElement).checked).toBe(true);
+    expect(made.calls.filter((call) => call.key === r.SESSION)).toHaveLength(1);
+    expect(made.calls.filter((call) => call.key.endsWith("/start"))).toHaveLength(1);
+  } finally {
+    storage.mockRestore();
+  }
+});
+
+it.each(["missing session", "invalid input"] as const)("retires a saved run with %s despite failed storage cleanup", async (kind) => {
+  const ids = MODE_IDS.update;
+  const r = routesFor(ids);
+  const key = "anytoolai.product_draft.client_update_writer.update";
+  window.sessionStorage.setItem(key, JSON.stringify({ v: 1,
+    run: { scenarioSessionId: "session_1", input: kind === "invalid input" ? null : { progressNotes: "Old run", tone: "warm" } },
+  }));
+  const made = makeClient({
+    ...bootAndHappyPathRoutes(ids, { text: "Unused" }).queues,
+    [r.RUNTIME_CONFIG]: [fullRuntimeConfigResponse(ids)],
+    [r.QUOTA]: Array.from({ length: 8 }, () => quotaResponse(ids)),
+    [r.SESSION]: [errorResponse(404, "scenario_session_not_found")],
+  });
+  const storage = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => { throw new Error("Removal blocked"); });
+  try {
+    render(<ClientUpdateWriterProduct client={made.client} />);
+    await screen.findByLabelText("Progress notes");
+    await waitFor(() => expect((screen.getByRole("radio", { name: "Reply Draft" }) as HTMLInputElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("radio", { name: "Reply Draft" }));
+    await screen.findByLabelText("Client message");
+    fireEvent.click(screen.getByRole("radio", { name: "Update" }));
+    expect((await screen.findByLabelText("Progress notes") as HTMLTextAreaElement).value).toBe("");
+    expect(made.calls.filter((call) => call.key === r.SESSION)).toHaveLength(kind === "invalid input" ? 0 : 1);
+    expect(storage.mock.calls.filter(([item]) => item === key)).toHaveLength(1);
+    expect(made.calls.some((call) => call.key.endsWith("/start"))).toBe(false);
+  } finally {
+    storage.mockRestore();
+  }
+});
+
+it.each([false, true])("a failed attachment retires only its own saved identity (matching=%s)", async (matching) => {
+  const ids = MODE_IDS.update;
+  const r = routesFor(ids);
+  const key = "anytoolai.product_draft.client_update_writer.update";
+  const values = { progressNotes: "Saved own draft", tone: "warm" };
+  window.sessionStorage.setItem(key, JSON.stringify({
+    v: 1, values, run: { scenarioSessionId: matching ? "attached" : "session_1", input: values },
+  }));
+  const made = makeClient({
+    ...bootAndHappyPathRoutes(ids, { text: "Saved own result." }).queues,
+    [r.RUNTIME_CONFIG]: [fullRuntimeConfigResponse(ids)],
+    [r.QUOTA]: Array.from({ length: 8 }, () => quotaResponse(ids)),
+    "GET /v1/scenario-sessions/attached": Array.from({ length: 2 }, () => sessionResponse({
+      scenario_session_id: "attached", scenario_id: ids.scenarioId, status: "failed",
+    })),
+  });
+  const getItem = Storage.prototype.getItem;
+  const storage = vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, item) {
+    if (item === key) throw new Error("Draft temporarily unreadable");
+    return getItem.call(this, item);
+  });
+  try {
+    render(<ClientUpdateWriterProduct client={made.client} attachSessionId="attached" />);
+    await screen.findByText("Something went wrong writing your update. Please try again.");
+  } finally {
+    storage.mockRestore();
+  }
+  fireEvent.click(screen.getByRole("radio", { name: "Reply Draft" }));
+  await screen.findByLabelText("Client message");
+  fireEvent.click(screen.getByRole("radio", { name: "Update" }));
+  expect((await screen.findByLabelText("Progress notes") as HTMLTextAreaElement).value).toBe(values.progressNotes);
+  if (!matching) await screen.findByText("Saved own result.");
+  expect(made.calls.filter((call) => call.key === "GET /v1/scenario-sessions/attached")).toHaveLength(2);
+  expect(made.calls.filter((call) => call.key === r.SESSION)).toHaveLength(matching ? 0 : 1);
+  expect(made.calls.some((call) => call.key.endsWith("/start"))).toBe(false);
+});
+
 it("resolves the saved mode before mounting any other mode's saved run", async () => {
   const ids = MODE_IDS.reply_draft;
   const r = routesFor(ids);
