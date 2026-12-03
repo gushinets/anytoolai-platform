@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+import sqlalchemy as sa
 from anytoolai_freelancer_suite.bundle import FreelancerSuiteBundle
 from anytoolai_platform_actions.structured_llm.cross_validation import (
     build_input_validators,
@@ -45,7 +46,10 @@ from anytoolai_platform_core.providers.gateway import (
     build_openai_model_catalog_source,
 )
 from anytoolai_platform_core.providers.policies import ProviderPolicyResolver
-from anytoolai_platform_core.providers.repository import ProviderCallRepository
+from anytoolai_platform_core.providers.repository import (
+    DurableProviderCallLedger,
+    ProviderCallRepository,
+)
 from anytoolai_platform_core.storage.db import create_sync_engine
 from anytoolai_platform_core.storage.transactions import (
     build_session_factory,
@@ -81,6 +85,7 @@ def build_worker(
     config_registry: ConfigRegistry | None = None,
     bundles: Sequence[ProductBundle] | None = None,
     provider_adapters: Mapping[str, Any] | None = None,
+    durable_provider_call_ledger: DurableProviderCallLedger | None = None,
     poll_interval_seconds: float = 1.0,
     enabled_product_ids: frozenset[str] | None = None,
     model_catalog_source: ModelCatalogSource | None = None,
@@ -129,6 +134,25 @@ def build_worker(
     output_cross_validators = build_output_cross_validators(registry.action_definitions)
     input_validators = build_input_validators(registry.action_definitions)
 
+    engine = engine_from_session_factory(session_factory)
+    ledger_engine: sa.Engine | None = None
+    if durable_provider_call_ledger is not None:
+        durable_ledger: DurableProviderCallLedger | None = durable_provider_call_ledger
+    elif engine.dialect.name == "postgresql":
+        # Dedicated small pool matching build_job_lease(engine): the workflow transaction
+        # holds one connection from `engine` for the whole job, so sharing `engine` would
+        # deadlock when the main pool has pool_size=1, max_overflow=0 or is saturated.
+        ledger_engine = sa.create_engine(
+            engine.url,
+            future=True,
+            pool_size=2,
+            max_overflow=0,
+            pool_pre_ping=True,
+        )
+        durable_ledger = DurableProviderCallLedger(build_session_factory(ledger_engine))
+    else:
+        durable_ledger = None
+
     def runner_factory(session: Session) -> SequentialWorkflowRunner:
         event_emitter = EventEmitter(EventLogRepository(session))
         artifact_repository = ArtifactRepository(session)
@@ -136,7 +160,10 @@ def build_worker(
         provider_gateway = ProviderGateway(
             adapters,
             policy_resolver=ProviderPolicyResolver(registry),
-            provider_call_repository=ProviderCallRepository(session),
+            provider_call_repository=(
+                None if durable_ledger is not None else ProviderCallRepository(session)
+            ),
+            durable_ledger=durable_ledger,
             event_emitter=event_emitter,
         )
         structured_executor = StructuredLlmActionExecutor(
@@ -165,7 +192,6 @@ def build_worker(
             event_emitter=event_emitter,
         )
 
-    engine = engine_from_session_factory(session_factory)
     lease = build_job_lease(engine)
 
     handler = RunWorkflowHandler(
@@ -174,6 +200,7 @@ def build_worker(
         lease=lease,
         config_registry=registry,
         enabled_product_ids=enabled_product_ids,
+        on_dispose=ledger_engine.dispose if ledger_engine is not None else None,
     )
     reconciler = build_job_lease_reconciler(
         engine,

@@ -12,8 +12,14 @@ from sqlalchemy.orm import Session
 from anytoolai_platform_core.common.errors import PlatformError
 from anytoolai_platform_core.common.time import utc_now
 from anytoolai_platform_core.events.emitter import EventEmitter
+from anytoolai_platform_core.events.repository import EventLogRepository
 from anytoolai_platform_core.providers.adapters.base import ProviderAdapter
-from anytoolai_platform_core.providers.gateway.errors import ProviderGatewayExecutionError
+from anytoolai_platform_core.providers.gateway.errors import (
+    ProviderCallEventError,
+    ProviderCallLedgerError,
+    ProviderGatewayExecutionError,
+    ProviderLedgerErrorCode,
+)
 from anytoolai_platform_core.providers.gateway.events import (
     emit_provider_failed,
     emit_provider_started,
@@ -22,6 +28,13 @@ from anytoolai_platform_core.providers.gateway.events import (
 )
 from anytoolai_platform_core.providers.gateway.metadata import build_provider_call_metadata
 from anytoolai_platform_core.providers.gateway.recovery import (
+    clear_session_cancellation,
+    clear_session_ledger_error,
+    clear_session_provider_event_error,
+    emit_recovered_provider_events,
+    record_session_cancellation,
+    record_session_ledger_error,
+    record_session_provider_event_error,
     recover_provider_call_events_after_rollback,
     recover_provider_call_row_after_rollback,
 )
@@ -34,9 +47,13 @@ from anytoolai_platform_core.providers.models import (
     ResolvedProviderRequest,
 )
 from anytoolai_platform_core.providers.policies import ProviderPolicyResolver
-from anytoolai_platform_core.providers.repository import ProviderCallRepository
+from anytoolai_platform_core.providers.repository import (
+    DurableProviderCallLedger,
+    ProviderCallRepository,
+)
 from anytoolai_platform_core.storage.transactions import (
     RollbackRecoveryPhase,
+    mark_session_rollback_only,
     register_rollback_recovery_callback,
 )
 
@@ -62,7 +79,8 @@ class ProviderCallBudget:
 
 @dataclass
 class _GatewayAttemptState:
-    repository: Any
+    repository: Any | None
+    durable_ledger: DurableProviderCallLedger | None
     should_persist: bool
     recovery_session: Session | None
     call_budget: ProviderCallBudget
@@ -75,10 +93,18 @@ class ProviderGateway:
         policy_resolver: ProviderPolicyResolver | None = None,
         provider_call_repository: Any | None = None,
         event_emitter: EventEmitter | None = None,
+        *,
+        durable_ledger: DurableProviderCallLedger | None = None,
     ) -> None:
+        if provider_call_repository is not None and durable_ledger is not None:
+            raise ValueError(
+                "ProviderGateway accepts either provider_call_repository or durable_ledger, "
+                "not both"
+            )
         self._adapters = dict(adapters)
         self._policy_resolver = policy_resolver
         self._provider_call_repository = provider_call_repository
+        self._durable_ledger = durable_ledger
         self._event_emitter = event_emitter
         # Keyed by action_run_id so every request() call for the same action -
         # including PydanticAI semantic validation retries, which each call
@@ -99,12 +125,27 @@ class ProviderGateway:
                 "ProviderGateway.request() requires a policy_resolver configured on the gateway"
             )
 
-        repository = self._resolve_provider_call_repository(session)
+        repository = (
+            None
+            if self._durable_ledger is not None
+            else self._resolve_provider_call_repository(session)
+        )
+        recovery_session = (
+            session
+            if session is not None
+            else self._session_from_event_emitter()
+            if self._durable_ledger is not None
+            else None
+        )
+        clear_session_ledger_error(recovery_session)
+        clear_session_provider_event_error(recovery_session)
+        clear_session_cancellation(recovery_session)
         call_budget = self._call_budgets.setdefault(request.action_run_id, ProviderCallBudget())
         gateway_state = _GatewayAttemptState(
             repository=repository,
+            durable_ledger=self._durable_ledger,
             should_persist=self._should_persist_provider_call(request),
-            recovery_session=session,
+            recovery_session=recovery_session,
             call_budget=call_budget,
         )
         initial_policy = request.policy_override or self._policy_resolver.resolve(
@@ -154,7 +195,7 @@ class ProviderGateway:
             )
         except ProviderGatewayExecutionError as exc:
             error = exc
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, ProviderCallLedgerError, ProviderCallEventError):
             raise
         except Exception as exc:  # pragma: no cover - defensive wrapper
             error = ProviderGatewayExecutionError(
@@ -240,145 +281,60 @@ class ProviderGateway:
                 metadata=build_provider_call_metadata(attempt_request),
             )
             context = event_context_from_resolved_request(attempt_request)
-            emit_provider_started(
-                self._event_emitter,
-                context,
+            stored, recovery_state = self._start_provider_call_attempt(
                 provider_call=provider_call,
+                context=context,
+                gateway_state=gateway_state,
             )
 
-            stored = None
-            recovery_state: dict[str, ProviderCallRecord] | None = None
-            if gateway_state.should_persist:
-                stored = gateway_state.repository.create(provider_call)
-                recovery_state = {"record": stored}
-                self._register_provider_call_recovery(
-                    session=gateway_state.recovery_session,
-                    recovery_state=recovery_state,
-                    emit_events=self._event_emitter is not None,
-                )
-
             started = perf_counter()
-            try:
-                adapter = self._adapters[attempt_request.provider]
-                raw_response = await asyncio.wait_for(
-                    self._invoke_adapter(adapter, attempt_request),
-                    timeout=attempt_request.timeout_seconds,
-                )
-                response = self._normalize_internal_response(raw_response)
-                response = replace(
-                    response,
-                    latency_ms=response.latency_ms or self._latency_ms(started),
-                    pydantic_run_id=attempt_request.pydantic_run_id or response.pydantic_run_id,
-                )
-                if self._is_success_status(response.status):
-                    updated = self._update_provider_call_success(
-                        stored=stored,
-                        provider_call=provider_call,
-                        request=attempt_request,
-                        response=response,
-                        gateway_state=gateway_state,
-                    )
-                    self._update_recovery_state(
-                        recovery_state,
-                        updated,
-                    )
-                    emit_provider_succeeded(
-                        self._event_emitter,
-                        context,
-                        provider_call=provider_call,
-                        response=response,
-                    )
-                    return response
+            succeeded_response, error = await self._dispatch_adapter_attempt(
+                attempt_request=attempt_request,
+                started=started,
+                stored=stored,
+                provider_call=provider_call,
+                context=context,
+                recovery_state=recovery_state,
+                gateway_state=gateway_state,
+            )
 
-                error = ProviderGatewayExecutionError(
-                    provider_policy_ref=attempt_request.provider_policy_ref,
-                    provider=response.provider,
-                    model=response.model,
-                    error_code=self._response_error_code(response),
-                    error_type=response.error_type or type(response).__name__,
-                    message=self._safe_response_error_message(response),
-                    resolved_request=attempt_request,
-                    failure_kind=response.failure_kind
-                    or self._failure_kind_for_status(response.status),
-                )
-            except asyncio.CancelledError:
-                latency_ms = self._latency_ms(started)
-                error = ProviderGatewayExecutionError(
-                    provider_policy_ref=attempt_request.provider_policy_ref,
-                    provider=attempt_request.provider,
-                    model=attempt_request.model,
-                    error_code="provider_request_cancelled",
-                    error_type="CancelledError",
-                    message=_PROVIDER_CANCELLED_MESSAGE,
-                    resolved_request=attempt_request,
-                    failure_kind="cancelled",
-                )
-                updated = self._update_provider_call_failure(
+            if succeeded_response is not None:
+                updated = self._update_provider_call_success(
                     stored=stored,
                     provider_call=provider_call,
                     request=attempt_request,
+                    response=succeeded_response,
+                    recovery_state=recovery_state,
                     gateway_state=gateway_state,
-                    error=error,
-                    latency_ms=latency_ms,
                 )
-                self._update_recovery_state(
-                    recovery_state,
-                    updated,
-                )
-                emit_provider_failed(
-                    self._event_emitter,
-                    context,
+                self._emit_terminal_provider_event(
+                    context=context,
                     provider_call=provider_call,
-                    error=error,
+                    updated=updated,
+                    gateway_state=gateway_state,
+                    response=succeeded_response,
+                    raise_on_error=True,
                 )
-                raise
-            except TimeoutError:
-                error = ProviderGatewayExecutionError(
-                    provider_policy_ref=attempt_request.provider_policy_ref,
-                    provider=attempt_request.provider,
-                    model=attempt_request.model,
-                    error_code="provider_request_timed_out",
-                    error_type="TimeoutError",
-                    message=_PROVIDER_TIMEOUT_MESSAGE,
-                    resolved_request=attempt_request,
-                    failure_kind="timeout",
-                )
-            except ProviderGatewayExecutionError as exc:  # pragma: no cover - defensive seam
-                error = self._sanitize_provider_gateway_error(
-                    exc,
-                    resolved_request=attempt_request,
-                    failure_kind="transport",
-                )
-            except Exception as exc:  # pragma: no cover - exercised by tests via adapters
-                error = ProviderGatewayExecutionError(
-                    provider_policy_ref=attempt_request.provider_policy_ref,
-                    provider=attempt_request.provider,
-                    model=attempt_request.model,
-                    error_code=self._safe_error_code(exc),
-                    error_type=type(exc).__name__,
-                    message=self._safe_error_message(exc),
-                    resolved_request=attempt_request,
-                    failure_kind="transport",
-                )
+                return succeeded_response
 
+            assert error is not None
             latency_ms = self._latency_ms(started)
             updated = self._update_provider_call_failure(
                 stored=stored,
                 provider_call=provider_call,
                 request=attempt_request,
+                recovery_state=recovery_state,
                 gateway_state=gateway_state,
                 error=error,
                 latency_ms=latency_ms,
             )
-            self._update_recovery_state(
-                recovery_state,
-                updated,
-            )
-            emit_provider_failed(
-                self._event_emitter,
-                context,
+            self._emit_terminal_provider_event(
+                context=context,
                 provider_call=provider_call,
+                updated=updated,
+                gateway_state=gateway_state,
                 error=error,
+                raise_on_error=True,
             )
             last_error = error
             if transport_attempt_index == max_attempts:
@@ -388,6 +344,284 @@ class ProviderGateway:
             raise RuntimeError("transport loop exhausted without a provider error")
         raise last_error
 
+    def _start_provider_call_attempt(
+        self,
+        *,
+        provider_call: ProviderCallRecord,
+        context: Any,
+        gateway_state: _GatewayAttemptState,
+    ) -> tuple[ProviderCallRecord | None, dict[str, ProviderCallRecord] | None]:
+        emit_provider_started(
+            self._event_emitter,
+            context,
+            provider_call=provider_call,
+        )
+        if not gateway_state.should_persist:
+            return None, None
+        if gateway_state.durable_ledger is not None:
+            self._register_provider_call_event_recovery(
+                session=gateway_state.recovery_session,
+                provider_call_id=provider_call.id,
+                emit_events=self._event_emitter is not None,
+            )
+            try:
+                stored = gateway_state.durable_ledger.create(provider_call)
+            except Exception as exc:
+                ledger_error = ProviderCallLedgerError(
+                    error_code=ProviderLedgerErrorCode.start_failed,
+                    provider_call_id=provider_call.id,
+                )
+                record_session_ledger_error(gateway_state.recovery_session, ledger_error)
+                # `emit_provider_started()` may already have flushed `provider.request_started`
+                # into the caller transaction. Mark the caller session rollback-only so catching
+                # `ProviderCallLedgerError` inside `transaction_boundary()` cannot commit an
+                # orphaned start event when durable start persistence fails.
+                mark_session_rollback_only(
+                    self._caller_transactional_session(gateway_state),
+                    ledger_error,
+                )
+                raise ledger_error from exc
+            return stored, None
+
+        try:
+            stored = gateway_state.repository.create(provider_call)
+        except Exception as exc:
+            ledger_error = ProviderCallLedgerError(
+                error_code=ProviderLedgerErrorCode.start_failed,
+                provider_call_id=provider_call.id,
+            )
+            record_session_ledger_error(gateway_state.recovery_session, ledger_error)
+            # `emit_provider_started()` may already have flushed `provider.request_started`
+            # into a still-usable caller transaction (e.g. SQLite statement abort). Fail
+            # closed at commit and bypass fallback instead of committing an orphaned event.
+            mark_session_rollback_only(
+                self._caller_transactional_session(gateway_state),
+                ledger_error,
+            )
+            raise ledger_error from exc
+        recovery_state = {"record": stored}
+        self._register_provider_call_recovery(
+            session=gateway_state.recovery_session,
+            recovery_state=recovery_state,
+            emit_events=self._event_emitter is not None,
+        )
+        return stored, recovery_state
+
+    async def _dispatch_adapter_attempt(
+        self,
+        *,
+        attempt_request: ResolvedProviderRequest,
+        started: float,
+        stored: ProviderCallRecord | None,
+        provider_call: ProviderCallRecord,
+        context: Any,
+        recovery_state: dict[str, ProviderCallRecord] | None,
+        gateway_state: _GatewayAttemptState,
+    ) -> tuple[ProviderResponse | None, ProviderGatewayExecutionError | None]:
+        try:
+            adapter = self._adapters[attempt_request.provider]
+            raw_response = await asyncio.wait_for(
+                self._invoke_adapter(adapter, attempt_request),
+                timeout=attempt_request.timeout_seconds,
+            )
+            response = self._normalize_internal_response(raw_response)
+            response = replace(
+                response,
+                latency_ms=response.latency_ms or self._latency_ms(started),
+                pydantic_run_id=attempt_request.pydantic_run_id or response.pydantic_run_id,
+            )
+            if self._is_success_status(response.status):
+                return response, None
+            return None, ProviderGatewayExecutionError(
+                provider_policy_ref=attempt_request.provider_policy_ref,
+                provider=response.provider,
+                model=response.model,
+                error_code=self._response_error_code(response),
+                error_type=response.error_type or type(response).__name__,
+                message=self._safe_response_error_message(response),
+                resolved_request=attempt_request,
+                failure_kind=response.failure_kind
+                or self._failure_kind_for_status(response.status),
+            )
+        except asyncio.CancelledError as cancelled_exc:
+            record_session_cancellation(gateway_state.recovery_session, cancelled_exc)
+            latency_ms = self._latency_ms(started)
+            cancelled_error = ProviderGatewayExecutionError(
+                provider_policy_ref=attempt_request.provider_policy_ref,
+                provider=attempt_request.provider,
+                model=attempt_request.model,
+                error_code="provider_request_cancelled",
+                error_type="CancelledError",
+                message=_PROVIDER_CANCELLED_MESSAGE,
+                resolved_request=attempt_request,
+                failure_kind="cancelled",
+            )
+            try:
+                updated = self._update_provider_call_failure(
+                    stored=stored,
+                    provider_call=provider_call,
+                    request=attempt_request,
+                    recovery_state=recovery_state,
+                    gateway_state=gateway_state,
+                    error=cancelled_error,
+                    latency_ms=latency_ms,
+                )
+            except ProviderCallLedgerError as ledger_error:
+                # `record_session_ledger_error()` already recorded `ledger_error` on
+                # `recovery_session` (and in caller mode retained the canceled snapshot
+                # for rollback recovery and marked the caller session rollback-only).
+                # Re-raise the original cancellation chained from `ledger_error` so
+                # rollback and handler cancellation recovery preserve both cancellation
+                # intent and the specific ledger failure code.
+                raise cancelled_exc from ledger_error
+            # Preserve asyncio.CancelledError so rollback / cancellation recovery
+            # marks the job canceled and replays the missing provider event.
+            self._emit_terminal_provider_event(
+                context=context,
+                provider_call=provider_call,
+                updated=updated,
+                gateway_state=gateway_state,
+                error=cancelled_error,
+                raise_on_error=False,
+            )
+            raise
+        except TimeoutError:
+            return None, ProviderGatewayExecutionError(
+                provider_policy_ref=attempt_request.provider_policy_ref,
+                provider=attempt_request.provider,
+                model=attempt_request.model,
+                error_code="provider_request_timed_out",
+                error_type="TimeoutError",
+                message=_PROVIDER_TIMEOUT_MESSAGE,
+                resolved_request=attempt_request,
+                failure_kind="timeout",
+            )
+        except ProviderGatewayExecutionError as exc:  # pragma: no cover - defensive seam
+            return None, self._sanitize_provider_gateway_error(
+                exc,
+                resolved_request=attempt_request,
+                failure_kind="transport",
+            )
+        except Exception as exc:  # pragma: no cover - exercised by tests via adapters
+            return None, ProviderGatewayExecutionError(
+                provider_policy_ref=attempt_request.provider_policy_ref,
+                provider=attempt_request.provider,
+                model=attempt_request.model,
+                error_code=self._safe_error_code(exc),
+                error_type=type(exc).__name__,
+                message=self._safe_error_message(exc),
+                resolved_request=attempt_request,
+                failure_kind="transport",
+            )
+
+    def _persist_terminal_provider_call_record(
+        self,
+        *,
+        target: ProviderCallRecord,
+        recovery_state: dict[str, ProviderCallRecord] | None,
+        gateway_state: _GatewayAttemptState,
+    ) -> ProviderCallRecord:
+        if gateway_state.durable_ledger is not None:
+            try:
+                return gateway_state.durable_ledger.finish(target)
+            except Exception as exc:
+                ledger_error = ProviderCallLedgerError(
+                    error_code=ProviderLedgerErrorCode.finish_failed,
+                    provider_call_id=target.id,
+                )
+                record_session_ledger_error(gateway_state.recovery_session, ledger_error)
+                mark_session_rollback_only(
+                    self._caller_transactional_session(gateway_state),
+                    ledger_error,
+                )
+                raise ledger_error from exc
+        try:
+            updated = gateway_state.repository.update(target)
+        except Exception as exc:
+            # Retain the observed terminal snapshot for registered rollback recovery so
+            # rollback persists the observed outcome instead of the initial `running` row,
+            # and mark the caller session rollback-only so catching the error inside a
+            # still-usable transaction (e.g. SQLite statement abort) cannot commit a
+            # stranded `running` row.
+            self._update_recovery_state(recovery_state, target)
+            ledger_error = ProviderCallLedgerError(
+                error_code=ProviderLedgerErrorCode.finish_failed,
+                provider_call_id=target.id,
+            )
+            record_session_ledger_error(gateway_state.recovery_session, ledger_error)
+            mark_session_rollback_only(
+                self._caller_transactional_session(gateway_state),
+                ledger_error,
+            )
+            raise ledger_error from exc
+        self._update_recovery_state(recovery_state, updated)
+        return updated
+
+    def _emit_terminal_provider_event(
+        self,
+        *,
+        context: Any,
+        provider_call: ProviderCallRecord,
+        updated: ProviderCallRecord | None,
+        gateway_state: _GatewayAttemptState,
+        raise_on_error: bool,
+        response: ProviderResponse | None = None,
+        error: ProviderGatewayExecutionError | None = None,
+    ) -> None:
+        if (response is None) == (error is None):
+            raise ValueError(
+                "_emit_terminal_provider_event requires exactly one of response or error"
+            )
+        try:
+            if response is not None:
+                emit_provider_succeeded(
+                    self._event_emitter,
+                    context,
+                    provider_call=provider_call,
+                    response=response,
+                )
+            elif error is not None:
+                emit_provider_failed(
+                    self._event_emitter,
+                    context,
+                    provider_call=provider_call,
+                    error=error,
+                )
+            return
+        except Exception as emit_exc:
+            event_error = ProviderCallEventError(provider_call_id=provider_call.id)
+            if self._event_emitter is not None:
+                # In both caller-transactional and durable modes, a direct caller may
+                # catch ProviderCallEventError or CancelledError inside a still-usable
+                # transaction and commit without triggering rollback recovery. Attempt
+                # an idempotent in-session repair from the terminal row; if repair
+                # cannot complete, taint the caller session rollback-only so commit
+                # fails closed instead of committing an incomplete row/event pair.
+                event_log_repository = self._caller_event_log_repository(gateway_state)
+                repaired = False
+                repair_error: Exception = emit_exc
+                if updated is not None and event_log_repository is not None:
+                    try:
+                        emit_recovered_provider_events(event_log_repository, updated)
+                        repaired = True
+                    except Exception as exc:
+                        repair_error = exc
+                if not repaired:
+                    event_error.__cause__ = repair_error
+                    mark_session_rollback_only(
+                        self._caller_transactional_session(
+                            gateway_state,
+                            event_log_repository=event_log_repository,
+                        ),
+                        event_error,
+                    )
+            if raise_on_error:
+                record_session_provider_event_error(
+                    gateway_state.recovery_session,
+                    event_error,
+                )
+                raise event_error from emit_exc
+
     def _update_provider_call_success(
         self,
         *,
@@ -395,31 +629,65 @@ class ProviderGateway:
         provider_call: ProviderCallRecord,
         request: ResolvedProviderRequest,
         response: ProviderResponse,
+        recovery_state: dict[str, ProviderCallRecord] | None,
         gateway_state: _GatewayAttemptState,
     ) -> ProviderCallRecord | None:
         if not gateway_state.should_persist or stored is None:
             return None
-        return gateway_state.repository.update(
-            replace(
-                stored,
-                provider=response.provider,
-                model=response.model,
-                status=response.status,
-                input_tokens=response.usage.input_tokens,
-                output_tokens=response.usage.output_tokens,
-                total_tokens=response.usage.total_tokens,
-                latency_ms=response.latency_ms,
-                estimated_cost=response.estimated_cost,
-                failure_kind=response.failure_kind,
-                http_status=response.http_status,
-                pydantic_run_id=response.pydantic_run_id,
-                litellm_response_id=response.litellm_response_id,
-                completed_at=utc_now(),
-                metadata=build_provider_call_metadata(
-                    request,
-                    response=response,
-                ),
-            )
+        target = replace(
+            stored,
+            provider=response.provider,
+            model=response.model,
+            status=response.status,
+            input_tokens=response.usage.input_tokens,
+            output_tokens=response.usage.output_tokens,
+            total_tokens=response.usage.total_tokens,
+            latency_ms=response.latency_ms,
+            estimated_cost=response.estimated_cost,
+            failure_kind=response.failure_kind,
+            http_status=response.http_status,
+            pydantic_run_id=response.pydantic_run_id,
+            litellm_response_id=response.litellm_response_id,
+            completed_at=utc_now(),
+            metadata=build_provider_call_metadata(
+                request,
+                response=response,
+            ),
+        )
+        return self._persist_terminal_provider_call_record(
+            target=target,
+            recovery_state=recovery_state,
+            gateway_state=gateway_state,
+        )
+
+    def _build_failed_provider_call_record(
+        self,
+        *,
+        stored: ProviderCallRecord,
+        request: ResolvedProviderRequest,
+        error: ProviderGatewayExecutionError,
+        latency_ms: int,
+    ) -> ProviderCallRecord:
+        return replace(
+            stored,
+            status=(
+                ProviderCallStatus.timed_out
+                if error.error_code == "provider_request_timed_out"
+                else ProviderCallStatus.failed
+            ),
+            latency_ms=latency_ms,
+            error_code=error.error_code,
+            error_message_safe=error.message,
+            failure_kind=error.failure_kind,
+            pydantic_run_id=request.pydantic_run_id,
+            completed_at=utc_now(),
+            metadata=build_provider_call_metadata(
+                request,
+                error_type=error.error_type,
+                error_code=error.error_code,
+                error_message_safe=error.message,
+                failure_kind=error.failure_kind,
+            ),
         )
 
     def _update_provider_call_failure(
@@ -428,34 +696,23 @@ class ProviderGateway:
         stored: ProviderCallRecord | None,
         provider_call: ProviderCallRecord,
         request: ResolvedProviderRequest,
+        recovery_state: dict[str, ProviderCallRecord] | None,
         gateway_state: _GatewayAttemptState,
         error: ProviderGatewayExecutionError,
         latency_ms: int,
     ) -> ProviderCallRecord | None:
         if not gateway_state.should_persist or stored is None:
             return None
-        return gateway_state.repository.update(
-            replace(
-                stored,
-                status=(
-                    ProviderCallStatus.timed_out
-                    if error.error_code == "provider_request_timed_out"
-                    else ProviderCallStatus.failed
-                ),
-                latency_ms=latency_ms,
-                error_code=error.error_code,
-                error_message_safe=error.message,
-                failure_kind=error.failure_kind,
-                pydantic_run_id=request.pydantic_run_id,
-                completed_at=utc_now(),
-                metadata=build_provider_call_metadata(
-                    request,
-                    error_type=error.error_type,
-                    error_code=error.error_code,
-                    error_message_safe=error.message,
-                    failure_kind=error.failure_kind,
-                ),
-            )
+        target = self._build_failed_provider_call_record(
+            stored=stored,
+            request=request,
+            error=error,
+            latency_ms=latency_ms,
+        )
+        return self._persist_terminal_provider_call_record(
+            target=target,
+            recovery_state=recovery_state,
+            gateway_state=gateway_state,
         )
 
     def _resolved_request_from_policy(
@@ -523,6 +780,48 @@ class ProviderGateway:
             )
         return ProviderCallRepository(session)
 
+    def _caller_event_log_repository(
+        self,
+        gateway_state: _GatewayAttemptState,
+    ) -> EventLogRepository | None:
+        candidate_repository = getattr(self._event_emitter, "_repository", None)
+        if isinstance(candidate_repository, EventLogRepository):
+            return candidate_repository
+        caller_session = self._caller_transactional_session(gateway_state)
+        if caller_session is not None:
+            return EventLogRepository(caller_session)
+        return None
+
+    def _session_from_event_emitter(self) -> Session | None:
+        emitter_repository = getattr(self._event_emitter, "_repository", None)
+        for candidate in (
+            getattr(emitter_repository, "_session", None),
+            getattr(emitter_repository, "session", None),
+        ):
+            if isinstance(candidate, Session):
+                return candidate
+        return None
+
+    def _caller_transactional_session(
+        self,
+        gateway_state: _GatewayAttemptState,
+        *,
+        event_log_repository: EventLogRepository | None = None,
+    ) -> Session | None:
+        emitter_repository = getattr(self._event_emitter, "_repository", None)
+        for candidate in (
+            gateway_state.recovery_session,
+            getattr(gateway_state.repository, "_session", None),
+            getattr(gateway_state.repository, "session", None),
+            getattr(event_log_repository, "_session", None),
+            getattr(event_log_repository, "session", None),
+            getattr(emitter_repository, "_session", None),
+            getattr(emitter_repository, "session", None),
+        ):
+            if isinstance(candidate, Session):
+                return candidate
+        return None
+
     def _register_provider_call_recovery(
         self,
         *,
@@ -540,15 +839,29 @@ class ProviderGateway:
             ),
             phase=RollbackRecoveryPhase.provider_rows,
         )
-        if emit_events:
-            register_rollback_recovery_callback(
-                session,
-                lambda recovery_session_factory: recover_provider_call_events_after_rollback(
-                    recovery_session_factory,
-                    recovery_state["record"].id,
-                ),
-                phase=RollbackRecoveryPhase.provider_events,
-            )
+        self._register_provider_call_event_recovery(
+            session=session,
+            provider_call_id=recovery_state["record"].id,
+            emit_events=emit_events,
+        )
+
+    def _register_provider_call_event_recovery(
+        self,
+        *,
+        session: Session | None,
+        provider_call_id: str,
+        emit_events: bool,
+    ) -> None:
+        if session is None or not emit_events:
+            return
+        register_rollback_recovery_callback(
+            session,
+            lambda recovery_session_factory: recover_provider_call_events_after_rollback(
+                recovery_session_factory,
+                provider_call_id,
+            ),
+            phase=RollbackRecoveryPhase.provider_events,
+        )
 
     @staticmethod
     def _update_recovery_state(

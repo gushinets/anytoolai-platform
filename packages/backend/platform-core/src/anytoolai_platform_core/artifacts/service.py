@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import sqlalchemy as sa
+
 from anytoolai_platform_core.artifacts.correlation import (
     artifact_execution_context_from_record,
 )
@@ -14,11 +16,13 @@ from anytoolai_platform_core.events.replay import (
     sequence_existing_replay_event,
 )
 from anytoolai_platform_core.events.repository import EventLogRepository
+from anytoolai_platform_core.storage.db import jobs_table
 from anytoolai_platform_core.storage.transactions import (
     RollbackRecoveryPhase,
     register_rollback_recovery_callback,
     transaction_boundary,
 )
+from anytoolai_platform_core.workflows.models import JobStatus
 
 
 class ArtifactService:
@@ -117,19 +121,34 @@ class ArtifactService:
         )
 
 
+_TERMINAL_JOB_STATUSES = frozenset(
+    {
+        JobStatus.succeeded,
+        JobStatus.failed,
+        JobStatus.canceled,
+    }
+)
+
+
 def _recover_artifact_row_after_rollback(
     recovery_session_factory: Any,
     record: ArtifactRecord,
 ) -> None:
     with transaction_boundary(recovery_session_factory) as recovery_session:
+        if record.job_id is not None:
+            job_status = recovery_session.execute(
+                sa.select(jobs_table.c.status)
+                .where(jobs_table.c.id == record.job_id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            if job_status in _TERMINAL_JOB_STATUSES:
+                return
         repository = ArtifactRepository(recovery_session)
 
         existing = repository.get(record.id)
         if existing is None:
             repository.create(record)
             return
-
-        repository.update(record)
 
 
 def _recover_artifact_events_after_rollback(
