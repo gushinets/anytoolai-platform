@@ -1386,6 +1386,45 @@ it.each(["healthy", "getter", "write"] as const)("retains exact isolated mode fi
   }
 });
 
+it.each([false, true])("retains an empty fallback only if the form was displayed (displayed=%s)", async (displayed) => {
+  const ids = MODE_IDS.update;
+  const r = routesFor(ids);
+  const key = "anytoolai.product_draft.client_update_writer.update";
+  window.sessionStorage.setItem(key, JSON.stringify({
+    v: 1, values: { progressNotes: "  Previously saved  ", tone: "warm" },
+  }));
+  const made = makeClientWithDeferredCalls({
+    [r.GUEST_IDENTITY]: [guestIdentityResponse()],
+    [r.QUOTA]: Array.from({ length: 6 }, () => quotaResponse(ids)),
+  }, { [r.RUNTIME_CONFIG]: 1 });
+  const getItem = Storage.prototype.getItem;
+  const storage = vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, item) {
+    if (item === key) throw new Error("Draft temporarily unreadable");
+    return getItem.call(this, item);
+  });
+  try {
+    render(<ClientUpdateWriterProduct client={made.client} />);
+    await waitFor(() => expect(made.calls.some((call) => call.key === r.RUNTIME_CONFIG)).toBe(true));
+    if (displayed) {
+      made.resolveCall(r.RUNTIME_CONFIG, 0, fullRuntimeConfigResponse(ids));
+      expect((await screen.findByLabelText("Progress notes") as HTMLTextAreaElement).value).toBe("");
+    } else {
+      expect(screen.queryByLabelText("Progress notes")).toBeNull();
+    }
+    fireEvent.click(screen.getByRole("radio", { name: "Reply Draft" }));
+    storage.mockRestore();
+    if (!displayed) made.resolveCall(r.RUNTIME_CONFIG, 0, fullRuntimeConfigResponse(ids));
+    await screen.findByLabelText("Client message");
+    fireEvent.click(screen.getByRole("radio", { name: "Update" }));
+    expect((await screen.findByLabelText("Progress notes") as HTMLTextAreaElement).value)
+      .toBe(displayed ? "" : "  Previously saved  ");
+    expect((screen.getByRole("radio", { name: displayed ? "neutral" : "warm" }) as HTMLInputElement).checked).toBe(true);
+    expect(made.calls.some((call) => call.key.endsWith("/start") || call.key.includes("/scenario-sessions/"))).toBe(false);
+  } finally {
+    storage.mockRestore();
+  }
+});
+
 it("retains a restored draft when storage becomes unavailable before any edit", async () => {
   window.sessionStorage.setItem("anytoolai.product_draft.client_update_writer.update", JSON.stringify({
     v: 1, values: { progressNotes: "  Previously saved  ", tone: "warm" },

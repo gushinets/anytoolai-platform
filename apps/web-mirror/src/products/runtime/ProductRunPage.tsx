@@ -623,6 +623,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   }
 
   const restoredDraftRef = useRef(false);
+  const pendingVisitValuesRef = useRef<V | null>(null);
   const [manualDraft, setManualDraft] = useState<V | null>(null);
   useEffect(() => {
     if (restoredDraftRef.current || draftKey === null || (client.portalIdentity && !client.portalIdentity.isCurrent())) return;
@@ -635,19 +636,26 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     if (selection.kind === "form") {
       if (initialVisitForm?.values !== undefined) return;
       const visibleValues = restored ?? definition.emptyValues;
+      pendingVisitValuesRef.current = visibleValues;
       setValues(visibleValues);
-      onVisitFormChange?.({ values: visibleValues });
       return;
     }
     if (restored === null) return;
     if (!attachSessionId || (paid && stored?.run?.scenarioSessionId === attachSessionId)) {
+      pendingVisitValuesRef.current = restored;
       setValues(restored);
-      onVisitFormChange?.({ values: restored });
     } else if (paid) {
       // An older draft has no proof of belonging to this result. Restore only on request.
       setManualDraft(restored);
     }
-  }, [client, draftKey, parseStoredValues, attachSessionId, paid, selection.kind, initialVisitForm, definition.emptyValues, onVisitFormChange]);
+  }, [client, draftKey, parseStoredValues, attachSessionId, paid, selection.kind, initialVisitForm, definition.emptyValues]);
+  useIsomorphicLayoutEffect(() => {
+    // A mode can be left during boot; only committed form values may supersede storage.
+    if ((boot.kind !== "ready" && boot.kind !== "recovery") || !formRef.current ||
+      pendingVisitValuesRef.current !== values || (client.portalIdentity && !client.portalIdentity.isCurrent())) return;
+    pendingVisitValuesRef.current = null;
+    onVisitFormChange?.({ values });
+  }, [boot.kind, values, client, onVisitFormChange]);
   const scenarioId = definition.scenarioId;
   const recoverySchemaRef = definition.outputSchema.schemaRef;
   const recoverySchemaVersion = definition.outputSchema.schemaVersion;
