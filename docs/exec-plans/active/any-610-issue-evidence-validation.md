@@ -7,7 +7,7 @@
 - Created: 2026-12-04
 - Last updated: 2026-12-04
 - Review date: 2026-12-04
-- Next action: owner review and authorize branch push; re-run quick-check in clean CI.
+- Next action: owner review of the browser-smoke fix; re-run quick-check in clean CI.
 - Blocker: local quick-check has three pre-existing environment-related runner failures; live acceptance pending under ANY-614.
 
 ## Goal
@@ -61,6 +61,10 @@ Reject A04 evidence that is not a contiguous excerpt of its input source, using 
 | 2026-12-04 | Executor module: 27 passed on PostgreSQL 18, including validation retry, exhaustion, exact diagnostic metadata and default action-type finalization. Production validator lint and diff checks passed; unrelated existing test lint findings left intact. | Await broader gates. |
 | 2026-12-04 | PostgreSQL gate: 776 passed, no skips. Isolated HTTP atoms-proof on fresh PostgreSQL 18, API and worker: 11/11 atoms and 3/3 composites passed. Temporary processes and DB stopped. | Complete handoff. |
 | 2026-12-04 | Canonical quick-check: 4,573 passed, 3 failed, 12 skipped, 782 deselected. Config, architecture, docs, generated-doc drift passed. Same failures recorded in ANY-609: two mock Compose tests affected by existing local production env file, and non-root activation marker test requires passwordless sudo. No unrelated tests or environment files modified. | Recheck in clean CI; owner review. |
+
+| 2026-12-04 | Review round 1: CI found a P1 browser smoke mismatch; the fixed default fake response contains bakery evidence, but the correction test sent junk and a recipe. Owner approved splitting backend and renderer proof. Align both real starts with the happy input, keep first-only result override and all correction assertions, and verify two persisted successful sessions. Broader audit found no other affected real A04 browser inputs. | Run affected browser, component and backend suites. |
+
+| 2026-12-04 | Review fix validation: 1,096 backend tests passed without skips (A04 validator, executor, all affected product bundles, kernel matrices and Atom Lab config); all 1,252 web-mirror tests passed. Isolated HTTP browser suites passed: Brief Decoder 12/12, Acceptance Builder 13/13 (both handoff paths), ProposalAI 11/11. All three smoke TypeScript checks, Brief Decoder lint and documentation validation passed. No production validation or fixtures changed. | Owner review. |
 
 ## Open questions
 

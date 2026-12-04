@@ -22,8 +22,9 @@ import {
  * apps/web-mirror/test/BriefDecoderProduct.test.tsx and the backend pytest bundle tests.
  *
  * A real HTTP run never sets `fixture_key`, so the real stack only ever serves the happy fixtures.
- * The weak-input and zero-question tests therefore run a real start and substitute only the final
- * canonical-result body with the same checked-in fixtures the backend tests use (the
+ * The weak-input, zero-question and missing-task tests therefore use happy-fixture-compatible
+ * inputs for real starts, then substitute only the final canonical-result body with the same
+ * checked-in fixtures the backend tests use (the
  * proposal-ai-smoke / client-update-writer-smoke precedent). The worker-to-artifact half of those
  * variants is proven by apps/platform-api/tests/test_brief_decoder_bundle.py.
  *
@@ -48,6 +49,7 @@ const GUEST_QUOTA_LIMIT = Number(/limit_count:\s*(\d+)/.exec(readFileSync(join(P
 const BRIEF = (JSON.parse(readFileSync(join(
   FIXTURE_ROOT, "../../brief_decoder_eval/happy_path_input.json",
 ), "utf8")) as { brief_text: string }).brief_text;
+const CORRECTED_BRIEF = `${BRIEF} Also a logo.`;
 const ACTION_CONFIG_IDS = [
   "brief_decoder.extract_brief_v1",
   "brief_decoder.detect_issues_v1",
@@ -134,11 +136,13 @@ function trackClientEvents(page: Page): string[] {
   return eventTypes;
 }
 
-test("happy-path fixture evidence matches the brief", () => {
-  for (const { evidence } of composedOutput("").issues) {
-    if (evidence !== undefined) {
-      expect(evidence.trim()).not.toBe("");
-      expect(BRIEF).toContain(evidence);
+test("happy-path fixture evidence matches both real smoke inputs", () => {
+  for (const brief of [BRIEF, CORRECTED_BRIEF]) {
+    for (const { evidence } of composedOutput("").issues) {
+      if (evidence !== undefined) {
+        expect(evidence.trim()).not.toBe("");
+        expect(brief).toContain(evidence);
+      }
     }
   }
 });
@@ -271,7 +275,7 @@ test.describe("Brief Decoder web product", () => {
     await expectWorkspaceLayout(page, "side-by-side");
 
     // Edited brief: the earlier result stays, marked as made from earlier details, then repeats.
-    await page.locator("#brief-decoder-brief-text").fill(`${BRIEF} Also a logo.`);
+    await page.locator("#brief-decoder-brief-text").fill(CORRECTED_BRIEF);
     await expect(page.getByText("Created from previous details")).toBeVisible();
     await page.getByRole("button", { name: "Decode brief again" }).click();
     // The progress line sits next to the "previous details" notice, both announced as status.
@@ -294,13 +298,17 @@ test.describe("Brief Decoder web product", () => {
   test("missing task: shows field feedback and accepts a corrected brief", async ({ page }) => {
     const starts = trackScenarioStarts(page, START_ROUTE_PATTERN);
     const clientEvents = trackClientEvents(page);
-    const junk = "asdf ::: 12345 !!!";
+    const run = trackRun(page, START_ROUTE_PATTERN);
+    // The real worker always returns the happy fixture. Only the first result is mocked;
+    // literal junk and recipe inputs are covered by backend and component tests.
     await page.route("**/v1/results/**", async (route) => {
       const response = await route.fetch();
-      const body = (await response.json()) as Record<string, unknown>;
+      expect(response.ok()).toBe(true);
+      const body = (await response.json()) as { output: { brief_text: string } };
+      expect(body.output.brief_text).toBe(BRIEF);
       await route.fulfill({
         response,
-        json: { ...body, output: { ...composedOutput(".missing_task"), brief_text: junk } },
+        json: { ...body, output: { ...composedOutput(".missing_task"), brief_text: BRIEF } },
       });
     }, { times: 1 });
     await page.goto(PRODUCT_URL);
@@ -308,29 +316,37 @@ test.describe("Brief Decoder web product", () => {
     const submit = page.getByRole("button", { name: "Decode brief", exact: true });
     const copy = page.getByRole("button", { name: "Copy", exact: true });
     const handoff = page.getByRole("button", { name: "Create acceptance criteria" });
-    await field.fill(junk);
+    await field.fill(BRIEF);
     await submit.click();
     const hint = page.locator("#brief-decoder-brief-text-error");
     await expect(hint).toContainText("Describe what the client wants you to do or deliver.", { timeout: 60_000 });
     await expect(field).toHaveAttribute("aria-invalid", "true");
     await expect(field).toBeFocused();
-    await expect(field).toHaveValue(junk);
+    await expect(field).toHaveValue(BRIEF);
     await expect(copy).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Copy questions", exact: true })).toHaveCount(0);
     await expect(handoff).toHaveCount(0);
     expect(clientEvents).not.toContain("web.result_viewed");
+    expect(starts).toHaveLength(1);
+    const firstSessionId = run.sessionId();
+    const firstArtifactId = run.resultArtifactId();
+    await expectCorrelatedRun(firstSessionId, firstArtifactId, ACTION_CONFIG_IDS);
 
-    await field.fill(` ${junk}\n`);
+    await field.fill(` ${BRIEF}\n`);
     await submit.click();
     await expect(hint).toBeVisible();
     expect(starts).toHaveLength(1);
 
-    await field.fill("Write a borscht recipe.");
+    await field.fill(CORRECTED_BRIEF);
     await expect(hint).toHaveCount(0);
+    await expect(field).toHaveAttribute("aria-invalid", "false");
     await submit.click();
     await expect(copy).toBeVisible({ timeout: 60_000 });
     await expect(handoff).toBeVisible();
     expect(starts).toHaveLength(2);
+    expect(run.sessionId()).not.toBe(firstSessionId);
+    expect(run.resultArtifactId()).not.toBe(firstArtifactId);
+    await expectCorrelatedRun(run.sessionId(), run.resultArtifactId(), ACTION_CONFIG_IDS);
   });
 
   test("weak input: four questions copied as plain text with one copy activation and one result_viewed", async ({
