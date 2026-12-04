@@ -11,8 +11,7 @@
   "issues": [{
     "category": "ambiguity",
     "description": "The audio rights are not specified.",
-    "severity": "medium",
-    "evidence": "Нужна одна аудиозапись."
+    "severity": "medium"
   }],
   "questions": [{
     "question": "Who holds the audio rights?",

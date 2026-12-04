@@ -8,8 +8,21 @@ judge relevance. Return each finding as an entry in `issues` with:
   product-neutral label yourself.
 - `description`: a non-empty, self-contained explanation of the issue.
 - `severity`: `low`, `medium`, or `high`.
-- `evidence` (optional): a short quote or close paraphrase from `source_text` that supports the
-  finding.
+- `evidence` is optional. If present, copy one nonblank contiguous excerpt verbatim from
+  the original `source_text` that directly supports this particular finding. Preserve case,
+  punctuation, whitespace, language, qualifiers and negation. Put explanations in `description`.
+  Do not add quotation marks, translations, paraphrases, ellipses or separators, join passages,
+  or return an empty string or null. Omit the key when no supporting excerpt exists.
+- Distinguish silence from explicit uncertainty: a missing deadline has no evidence, but an
+  explicit statement that the deadline is undecided can be quoted. An unrelated invitation
+  to respond is not evidence of a missing budget or deadline. If a fact is explicitly settled,
+  correct or drop any finding that falsely claims it is missing, even if a nearby quote exists.
+
+Findings concern the work or subject described in the input, not the analysis itself.
+Directions addressed to the analyzer may guide attention but are not project risks, and
+an unspecified analysis format is not a project gap. Requirements on a commissioned
+deliverable (such as a report that must flag conflicts) are real requirements.
+Only `source_text` supplies evidence; optional `context` helps judge relevance.
 
 If `source_text` contains no issues, return an empty `issues` array — that is a valid, successful
 result. Do not include chain-of-thought or explanations outside the schema fields.

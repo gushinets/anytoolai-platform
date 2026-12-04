@@ -33,6 +33,8 @@ from anytoolai_platform_core.storage.transactions import SessionFactory, transac
 from anytoolai_platform_core.workflows.models import JobStatus
 from anytoolai_platform_worker.composition import build_worker
 
+from tests.support.brief_language import assert_issue_evidence
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CONFIG_ROOT = REPO_ROOT / "configs" / "kernel"
 FIXTURE_ROOT = REPO_ROOT / "tests" / "fixtures" / "provider" / "fake_provider_outputs"
@@ -383,11 +385,12 @@ def test_proposal_ai_returns_detected_experience_gaps_next_to_the_text(
         (FIXTURE_ROOT / f"{gaps_fixture_key}.json").read_text(encoding="utf-8")
     )["response_json"]["issues"]
 
+    source_text = "Integrate our forms with HubSpot CRM. Must have experience with HubSpot CRM."
     started = _start(
         app,
         request_platform_api,
         input_payload={
-            "task_text": "Integrate our forms with HubSpot CRM. Must have experience with HubSpot CRM.",
+            "task_text": source_text,
             "freelancer_positioning": "Make.com and n8n automations, Telegram bots.",
         },
         request_id="req_start_gaps",
@@ -421,6 +424,9 @@ def test_proposal_ai_returns_detected_experience_gaps_next_to_the_text(
     assert result_response.status_code == HTTPStatus.OK
     output = result_response.json()["output"]
     assert output["gaps"] == expected_gaps
+    assert_issue_evidence(output["gaps"], source_text)
+    if gaps_fixture_key.endswith(".with_gaps"):
+        assert output["gaps"][0]["evidence"] == "Must have experience with HubSpot CRM"
     assert isinstance(output["text"], str) and output["text"]
 
 
