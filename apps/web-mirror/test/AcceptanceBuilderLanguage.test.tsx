@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { AcceptanceBuilderResultView } from "../src/products/acceptanceBuilder/AcceptanceBuilderResult";
 import { ACCEPTANCE_BUILDER_MESSAGES } from "../src/products/acceptanceBuilder/messages";
@@ -183,4 +183,64 @@ it("preserves foreign multiline source quotes with authored explanation outside 
   expect(composeCopyText(extractCheckResult(output)!)).not.toContain('“PDF');
   delta.explanation = "\u200b";
   expect(extractCheckResult(output)).toBeNull();
+});
+
+it.each([
+  {
+    language: "RU", ui: "en", copy: "Copy", recap: "Structured recap",
+    titles: ["Критерии приёмки", "Допущения", "Результаты работы", "Риски и противоречия", "Вопросы клиенту", "Открытые вопросы"],
+    missing: "Не указано в брифе.", confirm: "клиенту следует подтвердить",
+    empty: ["Рисков и противоречий в брифе не обнаружено.", "Уточняющих вопросов нет."],
+  },
+  {
+    language: "EN", ui: "ru", copy: "Скопировать", recap: ACCEPTANCE_BUILDER_MESSAGES.ru.result.recap,
+    titles: ["Acceptance criteria", "Assumptions", "Deliverables", "Risks and contradictions", "Questions for the client", "Open gaps"],
+    missing: "Not specified in the brief.", confirm: "the client should confirm it",
+    empty: ["No risks or contradictions detected in the brief.", "No clarifying questions."],
+  },
+])("$language Draft: absent lists, gaps and empty blocks agree in recap and Copy", async ({ language, ui, copy, recap, titles, missing, confirm, empty }) => {
+  window.localStorage.setItem(LOCALE_STORAGE_KEY, ui);
+  const output = { ...fixtures[`ANY761-AB-D-${language}-weak`]!, issues: [], questions: [] };
+  const result = extractDraftResult(output)!;
+  const onCopy = vi.fn<(text: string) => Promise<boolean>>().mockResolvedValue(true);
+  render(<AcceptanceBuilderResultView result={result} onCopy={onCopy} />);
+  const details = screen.getByText(recap).closest("details")!;
+  fireEvent.click(screen.getByText(recap));
+  expect(within(details).getAllByText((text) => titles.includes(text)).map((node) => node.textContent)).toEqual(titles);
+  expect(within(details).getAllByText(missing)).toHaveLength(3);
+  for (const line of empty) expect(within(details).getByText(line)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: copy }));
+  await waitFor(() => expect(onCopy).toHaveBeenCalledTimes(1));
+  const text = onCopy.mock.calls[0]![0];
+  for (const title of titles.slice(0, 3)) expect(text).toContain(`${title}\n${missing}`);
+  expect(text).toContain(`${titles[3]}\n${empty[0]}\n\n${titles[4]}\n${empty[1]}`);
+  expect(text).toContain(`${titles[5]}\n`);
+  for (const title of titles.slice(0, 3)) expect(text).toContain(`- ${title.toLowerCase()}: ${confirm}.`);
+});
+
+it.each([
+  { language: "RU", ui: "en", button: "Copy", verdict: "Вердикт: не соответствует ожиданиям.", deltas: ["Охват объёма работ: подтверждено не полностью.", "Соответствие требованиям: подтверждено не полностью.", "Полнота: не выполнено.", "Ясность: подтверждено."] },
+  { language: "EN", ui: "ru", button: "Скопировать", verdict: "Verdict: does not meet expectations.", deltas: ["Scope coverage: not fully confirmed.", "Requirement fit: not fully confirmed.", "Completeness: not met.", "Clarity: confirmed."] },
+] as const)("$language Check: verdict, delta order and multiline evidence agree in recap and Copy", async ({ language, ui, button, verdict, deltas }) => {
+  window.localStorage.setItem(LOCALE_STORAGE_KEY, ui);
+  const output = structuredClone(fixtures[`ANY761-AB-C-${language}-basic`]!) as {
+    comparison: { deltas: { evidence: string; explanation: string }[] };
+  };
+  const quote = 'PDF "Ready to ship"\nJSON missing';
+  output.comparison.deltas[0]!.evidence = quote;
+  const result = extractCheckResult(output)!;
+  const onCopy = vi.fn<(text: string) => Promise<boolean>>().mockResolvedValue(true);
+  render(<AcceptanceBuilderResultView result={result} onCopy={onCopy} />);
+  expect(screen.getByText(verdict)).toBeTruthy();
+  const recap = screen.getByText(ACCEPTANCE_BUILDER_MESSAGES[ui].result.recap);
+  const details = recap.closest("details")!;
+  fireEvent.click(recap);
+  const rows = within(details).getAllByText((text) => deltas.some((delta) => text.startsWith(delta)));
+  expect(rows.map((row, index) => row.textContent?.startsWith(deltas[index]!))).toEqual([true, true, true, true]);
+  expect(rows[0]?.textContent).toContain(quote);
+  fireEvent.click(screen.getByRole("button", { name: button }));
+  await waitFor(() => expect(onCopy).toHaveBeenCalledTimes(1));
+  const text = onCopy.mock.calls[0]![0];
+  expect(text).toContain(verdict);
+  expect(text).toContain(rows.map((row) => row.textContent).join("\n"));
 });

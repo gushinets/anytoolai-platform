@@ -39,6 +39,12 @@
     "rationale": "Perché chiederlo: {text}",
     "document": "Documento di riepilogo"
   },
+  "documentSectionTitles": {
+    "overview": "Panoramica del progetto",
+    "key-details": "Dettagli chiave",
+    "gaps": "Informazioni mancanti e rischi",
+    "next-steps": "Domande da porre"
+  },
   "copy": {
     "questions": "Copia le domande",
     "questionsCopied": "Domande copiate",
