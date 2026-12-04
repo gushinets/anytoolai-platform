@@ -2,7 +2,7 @@
 
 ## Status
 
-- State: active
+- State: completed
 - Owner: agent
 - Created: 2026-11-16
 - Last updated: 2026-11-18
@@ -142,7 +142,7 @@ remain live-acceptance concerns. It may conservatively flag such valid rewrites 
 30 generated documents, including the unpublished document recovered from the failed job's
 persisted workflow state. This is not a fully green acceptance or authorization to close the issue.
 
-Evidence: [complete inputs, outputs, ledger and agent assessment](any-615-live-acceptance.evidence.json).
+Evidence: [complete inputs, outputs, ledger and agent assessment](../active/any-615-live-acceptance.evidence.json).
 The artifact retains exact source text, labelled translations, session/result IDs, all 120 physical
 provider-call records, runtime hashes and the failed job's persisted state. Review is by the agent,
 not independent human sign-off. Raw results were not edited, and no failed run was replaced.
