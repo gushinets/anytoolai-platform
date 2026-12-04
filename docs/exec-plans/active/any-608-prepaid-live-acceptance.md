@@ -5,7 +5,7 @@
 - State: active
 - Owner: agent
 - Created: 2026-12-03
-- Last updated: 2026-12-03
+- Last updated: 2026-12-04
 - Review date: 2026-12-09
 - Next action: owner/coordinator review of the passing evidence and authorized handoff.
 - Blocker: none; owner confirmed synthetic inputs and explicitly authorized external submissions and private traces.
@@ -91,9 +91,9 @@ frontend runtime, workflows, or model settings are needed for this
 iteration. The S6 question of explicitly authorized direct demands
 remains a separate product decision; this series tests the current
 confirmation-first rule. Non-blocking observations are recorded per run
-(slight Spanish register inconsistency and an imprecise Cedar Studio
-scope phrasing); no extra prompt tuning is proposed. This is a single
-live sample matrix, not proof of every future stochastic generation or
+(an imprecise Cedar Studio scope phrasing and two less explicit descriptions
+of the site-support discussion); no extra prompt tuning is proposed. This is a
+single live sample matrix, not proof of every future stochastic generation or
 a public production deployment verification.
 
 Documentation validation and final evidence reconciliation are the local

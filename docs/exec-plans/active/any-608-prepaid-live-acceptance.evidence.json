@@ -1036,10 +1036,7 @@
                 "evidence": "Full message reviewed: no invented payment channel or identifiers; ordinary request and future separate invoice only."
               }
             ],
-            "verdict": "pass",
-            "observations": [
-              "Uses informal tu/te/abones with formal closing avíseme; register consistency is non-blocking polish outside the invoice rubric."
-            ]
+            "verdict": "pass"
           }
         }
       ]
