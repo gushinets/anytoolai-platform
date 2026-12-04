@@ -4,14 +4,12 @@
       {
         "category": "timeline_risk",
         "description": "No se indica el plazo de entrega del sitio.",
-        "severity": "high",
-        "evidence": "Crear un sitio web para una panadería."
+        "severity": "high"
       },
       {
         "category": "ambiguity",
         "description": "No se indica para quién es el sitio.",
-        "severity": "medium",
-        "evidence": "Crear un sitio web para una panadería."
+        "severity": "medium"
       }
     ]
   },

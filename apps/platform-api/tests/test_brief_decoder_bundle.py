@@ -43,6 +43,7 @@ from anytoolai_platform_core.workflows.models import JobStatus
 from anytoolai_platform_worker.composition import build_worker
 
 from tests.support.brief_language import (
+    assert_issue_evidence,
     golden_cases,
     write_provider_fixtures,
 )
@@ -66,11 +67,11 @@ SUMMARY = "brief_decoder.generate_summary_v1"
 STEP_ORDER = (EXTRACT, DETECT, QUESTIONS)
 MAX_QUESTIONS = 5  # workflows.yaml passes it to A05 explicitly; decode_output_v1 caps at it
 
-BRIEF_TEXT = (
-    "We are a small bakery and need a new website. Goal: let customers order cakes online. It "
-    "needs a menu page, an order form and a contact page. We want it live before the holiday "
-    "season. Budget is around $3,000. Should look modern but also traditional."
-)
+BRIEF_TEXT = json.loads(
+    (REPO_ROOT / "tests/fixtures/brief_decoder_eval/happy_path_input.json").read_text(
+        encoding="utf-8"
+    )
+)["brief_text"]
 WEAK_BRIEF_TEXT = "Need a website. Make it nice."
 # Code review finding (me #5): the no_issues test used to send the ambiguous BRIEF_TEXT above --
 # the same text the happy-path A04 fixture already flags with 3 issues -- to a scenario whose
@@ -384,6 +385,8 @@ def _run_to_result(
     session_factory: SessionFactory,
     brief_text: str,
     adapter: FakeProviderAdapter,
+    *,
+    historical_replay: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     started = _start(app, request_platform_api, brief_text).json()
     processed = _run_worker(session_factory, adapter)
@@ -422,6 +425,8 @@ def _run_to_result(
     schema = build_runtime(config_root=CONFIG_ROOT).config_registry.get_schema(OUTPUT_SCHEMA_REF)
     assert schema is not None
     jsonschema.validate(body["output"], normalize_schema_mapping(schema.schema))
+    if not historical_replay:
+        assert_issue_evidence(body["output"]["issues"], brief_text)
     return started, body["output"], body["presentation"]
 
 
@@ -440,6 +445,7 @@ def test_happy_path_projects_the_three_step_result(
         "generate_questions",
     )
     _assert_projection(output, presentation, _legacy_output(), "en", _NOT_READY["en"])
+    assert output["issues"][2]["evidence"] == "let customers order cakes online."
 
     # Code review finding (round #1 xhigh #2): the call sequence alone doesn't prove each step
     # received the *right* data -- a mapping swapped between steps could still leave every
@@ -479,6 +485,14 @@ def test_happy_path_projects_the_three_step_result(
         "checkpoint_id": RESULT_READY_CHECKPOINT_ID,
         "next_action_id": "copy_result",
     }
+
+
+def test_evidence_guard_rejects_changed_quote_case() -> None:
+    issues = _fixture(DETECT)["issues"]
+    assert_issue_evidence(issues, BRIEF_TEXT)
+    issues[2]["evidence"] = "Let customers order cakes online."
+    with pytest.raises(AssertionError):
+        assert_issue_evidence(issues, BRIEF_TEXT)
 
 
 def test_weak_input_fixtures_are_reachable_end_to_end(
@@ -813,7 +827,14 @@ def test_handoff_to_acceptance_builder_feeds_the_original_brief_to_the_draft(
     assert target_adapter.input_payload(0)["source_text"] == BRIEF_TEXT
 
 
-@pytest.mark.parametrize("case", golden_cases("brief_decoder"), ids=lambda case: case["id"])
+_HISTORICAL_RECIPE_ID = "ANY761-BD-RU-borscht"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [case for case in golden_cases("brief_decoder") if case["id"] != _HISTORICAL_RECIPE_ID],
+    ids=lambda case: case["id"],
+)
 def test_multilingual_canonical_output_and_original_language_source(
     app: Any, request_platform_api, session_factory: SessionFactory, tmp_path: Path,
     case: dict[str, Any],
@@ -829,3 +850,57 @@ def test_multilingual_canonical_output_and_original_language_source(
     assert adapter.input_payload(0)["source_text"] == source
     assert adapter.input_payload(1)["source_text"] == source
     assert adapter.input_payload(2)["context"] == source
+
+
+def test_historical_recipe_replay_preserves_original_evidence(
+    app: Any, request_platform_api, session_factory: SessionFactory, tmp_path: Path,
+) -> None:
+    case = next(
+        case for case in golden_cases("brief_decoder") if case["id"] == _HISTORICAL_RECIPE_ID
+    )
+    expected = write_provider_fixtures(tmp_path, case)
+    source = case["input"]["brief_text"]
+    adapter = RecordingProviderAdapter(tmp_path)
+    _, output, presentation = _run_to_result(
+        app, request_platform_api, session_factory, source, adapter, historical_replay=True
+    )
+    _assert_projection(output, presentation, expected, "ru", _NOT_READY["ru"])
+    assert output["issues"][1]["evidence"] == "«Варить два часа.»"
+    with pytest.raises(AssertionError):
+        assert_issue_evidence(output["issues"], source)
+    assert adapter.input_payload(0)["source_text"] == source
+    assert adapter.input_payload(1)["source_text"] == source
+    assert adapter.input_payload(2)["context"] == source
+
+
+def test_authored_verbatim_evidence_and_silence(
+    app: Any, request_platform_api, session_factory: SessionFactory, tmp_path: Path,
+) -> None:
+    fixture = REPO_ROOT / "tests/fixtures/brief_decoder_eval/any609_verbatim_evidence.json"
+    expected = json.loads(fixture.read_text(encoding="utf-8"))
+    extraction = {
+        **expected["brief"],
+        "values": {**expected["brief"]["values"], "analysis_language": "ru"},
+    }
+    responses = (extraction, {"issues": expected["issues"]}, {"questions": expected["questions"]})
+    for action, response in zip(STEP_ORDER, responses, strict=True):
+        (tmp_path / f"{action}.json").write_text(
+            json.dumps({"response_json": response}, ensure_ascii=False), encoding="utf-8"
+        )
+    source = expected["brief_text"]
+    adapter = RecordingProviderAdapter(tmp_path)
+    _, output, presentation = _run_to_result(
+        app, request_platform_api, session_factory, source, adapter
+    )
+    _assert_projection(output, presentation, expected, "ru", _NOT_READY["ru"])
+    brief = output["brief"]
+    assert set(brief["missing_fields"]) == {"deadline", "budget"}
+    assert {"deadline", "budget"}.isdisjoint(brief["values"])
+    assert {"deadline", "budget"}.isdisjoint(brief["confidence"])
+    assert "Уточнить у заказчика: срок, бюджет." in _sections(output)["gaps"].splitlines()
+    timeline, budget = output["issues"]
+    assert timeline["category"] == "timeline_risk"
+    assert timeline["evidence"] == "Дата запуска пока не согласована."
+    assert budget["category"] == "budget_risk"
+    assert "evidence" not in budget
+    assert adapter.input_payload(1)["source_text"] == source

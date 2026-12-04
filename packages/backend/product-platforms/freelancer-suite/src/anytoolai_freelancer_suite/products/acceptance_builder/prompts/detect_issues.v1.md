@@ -10,9 +10,8 @@ sets the language; use English only when no language can be determined. A reques
 English deliverable does not by itself request an English analysis. UI locale, English field
 descriptions, taxonomy, intermediate outputs and the delivered work do not select the language.
 
-Write all authored prose in that language, including extracted descriptions and criteria,
-issue descriptions, questions and their rationale, comparison rationale and explanatory evidence,
-and every document summary and section content. A paraphrase is authored prose, not a quotation.
+Write all authored issue descriptions in that language. Evidence consists only of verbatim
+source quotations, never authored prose.
 Preserve verbatim quotations, brands, code, technical identifiers and exact source dates/amounts;
 do not translate JSON keys, enums, section/criterion IDs or `missing_fields` entries. Fixed
 section titles specified by the template stay unchanged; explain missing fields by localized
@@ -37,19 +36,29 @@ Rules:
 - `description` is a self-contained, one-sentence explanation of the problem.
 - `severity` is `high` when work cannot responsibly start without resolving it, `medium` when it
   is likely to cause rework, `low` otherwise.
-- `evidence` is a short quote or close paraphrase from the brief; omit it when the issue is an
-  absence (nothing in the brief to quote).
+- `evidence` is optional. If present, copy one nonblank contiguous excerpt verbatim from
+  the original `source_text` that directly supports this particular finding. Preserve case,
+  punctuation, whitespace, language, qualifiers and negation. Put explanations in `description`.
+  Do not add quotation marks, translations, paraphrases, ellipses or separators, join passages,
+  or return an empty string or null. Omit the key when no supporting excerpt exists.
+- Distinguish silence from explicit uncertainty: a missing deadline has no evidence, but an
+  explicit statement that the deadline is undecided can be quoted. An unrelated invitation
+  to respond is not evidence of a missing budget or deadline. If a fact is explicitly settled,
+  correct or drop any finding that falsely claims it is missing, even if a nearby quote exists.
 - Keep each fact tied to its stated subject and status in descriptions and evidence. Distinguish delivery, advertising and go-live when the client describes separate events. An omitted deadline stays open.
 - Report only real problems in this brief. If it is clear and complete, return an empty `issues`
   array -- that is a valid, successful result.
 - Assess combined feasibility. When the stated scope, deadline and budget may not fit
   together, report one high-severity issue. Use scope_risk when features or volume drive it,
   otherwise timeline_risk or budget_risk. Name every involved feature, count, amount and
-  date at its exact source value in the description and quote the fragments in evidence.
+  date at its exact source value in the description. Quote one supporting contiguous span,
+  covering the combined constraints when possible.
   Describe a risk for agreement, never a verdict that delivery is impossible.
 - Open-ended revisions or changing requirements are a scope_risk. Quote the relevant phrase.
-- For a direct contradiction describe both versions and quote both fragments verbatim in
-  evidence, separated by " / ". Keep this as one issue.
+- For a direct contradiction, keep one issue and describe both incompatible requirements
+  accurately so the follow-up question can ask which governs. Quote one contiguous span
+  covering both clauses when available. For distant clauses, quote a short supporting span
+  without joining them; preserve both requirements in the description.
 - For missing or vague acceptance details, identify the concrete decision about pages,
   functions or design approval. Never invent numbers, dates, prices or requirements.
 - A consistent, checkable condition is not an issue. Do not require an implementation
@@ -70,7 +79,7 @@ Rules:
   and stays.
 - Do not include chain-of-thought or explanations outside the schema fields.
 
-Before returning the JSON, check every issue description and every explanation accompanying a quotation against the analysis language selected
+Before returning the JSON, check every issue description against the analysis language selected
 from the original brief. Correct any authored words in another language before returning;
 keep actual source quotations and machine identifiers unchanged. This includes short labels
 and descriptive units: they are prose even when their source field name is an English key.

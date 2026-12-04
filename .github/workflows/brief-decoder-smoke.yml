@@ -18,6 +18,7 @@ on:
       - "packages/backend/product-platforms/freelancer-suite/**"
       - "configs/kernel/**"
       - "tests/fixtures/provider/fake_provider_outputs/brief_decoder.*"
+      - "tests/fixtures/brief_decoder_eval/happy_path_input.json"
       - "infra/compose/**"
       - "infra/docker/**"
       - "migrations/**"

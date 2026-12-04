@@ -4,14 +4,12 @@
       {
         "category": "timeline_risk",
         "description": "Срок готовности сайта не указан.",
-        "severity": "high",
-        "evidence": "Создать сайт пекарни."
+        "severity": "high"
       },
       {
         "category": "ambiguity",
         "description": "Не указано, для кого делается сайт.",
-        "severity": "medium",
-        "evidence": "Создать сайт пекарни."
+        "severity": "medium"
       }
     ]
   },
