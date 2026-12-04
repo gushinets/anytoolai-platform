@@ -2,13 +2,13 @@
 
 ## Status
 
-- State: active
+- State: completed
 - Owner: agent
 - Created: 2026-11-27
-- Last updated: 2026-11-27
+- Last updated: 2026-12-04
 - Review date: 2026-11-27
-- Next action: owner reviews the scoped fix, model evidence, and remaining validation caveats
-- Blocker: quick-check/full-check have three failures in unchanged deployment-runner tests; no green full-check claim
+- Next action: None; Linear issue Done. Retain the recorded model and validation caveats.
+- Blocker: None for documented completion; historical full-check limitations retained below.
 - Baseline: `26128baa3ae87ad9213906af18697feafff28470`
 
 ## Goal and boundaries
@@ -186,3 +186,7 @@ model-selection consideration. Do not switch the default or mark acceptance comp
 of the owner: the Sol settlement caveat, Luna's semantic failures and the non-green repository
 gate remain visible. This is a low-priority iterative generation improvement, not a reason to
 expand the task into general linguistic or model-policy redesign.
+
+## Completion — 2026-12-04
+
+Linear issue status verified as Done. Archived without changing historical results or limitations.

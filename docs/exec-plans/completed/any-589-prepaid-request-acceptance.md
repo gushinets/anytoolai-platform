@@ -13,7 +13,7 @@
 ## Goal and scope
 
 Verify [ANY-589](https://linear.app/paveldik/issue/ANY-589) against the merged
-implementation and [ANY-608 live acceptance](../active/any-608-prepaid-live-acceptance.md).
+implementation and [ANY-608 live acceptance](any-608-prepaid-live-acceptance.md).
 No source, prompt, configuration, test or prior evidence changes are needed for
 the formal parent acceptance. The owner retains the decision to close the issues.
 
@@ -57,7 +57,7 @@ the formal parent acceptance. The owner retains the decision to close the issues
 
 ## Acceptance evidence
 
-Source: [full ANY-608 per-attempt evidence](../active/any-608-prepaid-live-acceptance.evidence.json).
+Source: [full ANY-608 per-attempt evidence](any-608-prepaid-live-acceptance.evidence.json).
 The December 3 browser run used a rebuilt local dev-live deployment, not
 the public production deployment. Its recorded profile fingerprint is
 `e61a6ce6fe74b3b1f2a81d7b935d419638f4009bb2c59b87b77fd3a97e45dac4`.
