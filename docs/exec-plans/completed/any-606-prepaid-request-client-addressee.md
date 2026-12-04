@@ -2,14 +2,14 @@
 
 ## Status
 
-- State: active
+- State: completed
 - Owner: agent
 - Linear: ANY-606
 - Created: 2026-11-18
-- Last updated: 2026-11-19
+- Last updated: 2026-12-04
 - Review date: 2026-11-20
-- Next action: review and merge the Prepaid Request addressee rule; live check in ANY-608.
-- Blocker: none
+- Next action: None; named-greeting live checks passed in ANY-608.
+- Blocker: None for accepted scope; historical full-check limitation retained below.
 
 ## Goal
 
@@ -63,4 +63,10 @@ The only configuration change is the text of the existing v1 prompt. API, databa
 
 ## Open questions / Follow-up
 
-For ANY-608, follow the [ANY-604 live browser procedure](../completed/any-604-prepaid-request-live-acceptance.md) with provider credentials. Run each case three times through `tests/e2e/client-update-writer-smoke/collect-live.mjs`. In the input JSON set `mode` to `prepaid_request`, supply `billing_context` with string fields `notes`, `amount` and optional `due_date`, and set `tone` for the case. The collector selects Prepaid Request in the web UI and submits those fields. Count the run only after capturing a successful `POST` to `/scenarios/client_update_writer.prepaid_request_v1/start`. Use the returned `scenario_session_id` to identify the output being checked. Verify that the greeting names Елена (A01), Jordan is greeted by name and addressed directly (A02), Никита is greeted in the nominative and addressed as «вы» (A03), and the company-only input gets a greeting without a person's name (A05).
+For ANY-608, follow the [ANY-604 live browser procedure](any-604-prepaid-request-live-acceptance.md) with provider credentials. Run each case three times through `tests/e2e/client-update-writer-smoke/collect-live.mjs`. In the input JSON set `mode` to `prepaid_request`, supply `billing_context` with string fields `notes`, `amount` and optional `due_date`, and set `tone` for the case. The collector selects Prepaid Request in the web UI and submits those fields. Count the run only after capturing a successful `POST` to `/scenarios/client_update_writer.prepaid_request_v1/start`. Use the returned `scenario_session_id` to identify the output being checked. Verify that the greeting names Елена (A01), Jordan is greeted by name and addressed directly (A02), Никита is greeted in the nominative and addressed as «вы» (A03), and the company-only input gets a greeting without a person's name (A05).
+
+## Completion — 2026-12-04
+
+Linear implementation issue is Done. The [ANY-608 live evidence](any-608-prepaid-live-acceptance.md)
+and [parent verification](any-589-prepaid-request-acceptance.md) record the passing formal criteria.
+Historical validation results and limitations above are preserved.

@@ -2,13 +2,13 @@
 
 ## Status
 
-- State: active
+- State: completed
 - Owner: agent
 - Created: 2026-12-02
-- Last updated: 2026-12-03
+- Last updated: 2026-12-04
 - Review date: 2026-12-09
-- Next action: Live acceptance in [ANY-608](https://linear.app/paveldik/issue/ANY-608).
-- Blocker: None for local verification. Live acceptance is explicitly deferred to ANY-608.
+- Next action: None; invoice live acceptance passed in ANY-608.
+- Blocker: none
 
 ## Goal and scope
 
@@ -152,13 +152,13 @@ an evidence gap, not a semantic pass. Use the existing
 | --- | --- |
 | Parent policy approval | Confirmed by the owner on 2026-12-02; recorded and read back in [ANY-589](https://linear.app/paveldik/issue/ANY-589), “Решения до старта”. |
 | Local contract | Passed: existing invoice-retention and grounding instructions, one-step workflow, and the strengthened regression assertion. |
-| Current deployed A01/A02 and controls | Pending: [ANY-608](https://linear.app/paveldik/issue/ANY-608) owns live acceptance (0/24 current attempts executed). |
+| Deployed A01/A02 and controls | PASS: [ANY-608](any-608-prepaid-live-acceptance.md) records 24/24 successful live attempts on the verified local profile. |
 
 ANY-607 changes documentation and Python contract-test coverage only,
 including the non-invention regression assertion. No production prompt,
 Python runtime, workflow, model configuration or other product behavior
-changed. Local verification and parent approval are complete; overall
-behavioral acceptance remains pending the live evidence.
+changed. Local verification and parent policy approval are complete; subsequent
+behavioral acceptance passed in ANY-608.
 
 ## Review P2 — non-invention regression contract
 
@@ -196,3 +196,9 @@ all four instruction-removal mutations were detected, and configuration,
 architecture, documentation and generated-documentation checks passed.
 The production prompt hash remains unchanged. No issue status or production
 behavior was changed; deployed acceptance remains pending ANY-608.
+
+## Completion — 2026-12-04
+
+Linear implementation issue is Done. The [ANY-608 live evidence](any-608-prepaid-live-acceptance.md)
+and [parent verification](any-589-prepaid-request-acceptance.md) record the passing formal criteria.
+Historical validation results and limitations above are preserved.
