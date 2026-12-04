@@ -459,28 +459,31 @@ class TestDetectIssuesByTaxonomyCrossValidator:
     def setup_method(self) -> None:
         self.validator = DetectIssuesByTaxonomyCrossValidator()
 
-    def test_accepts_category_within_taxonomy(self) -> None:
+    @pytest.mark.parametrize(
+        "taxonomy", [{"taxonomy": ["timeline", "scope"]}, {}, {"taxonomy": []}]
+    )
+    def test_accepts_issue_without_evidence(self, taxonomy: dict[str, list[str]]) -> None:
         self.validator.validate(
-            input_payload={"taxonomy": ["timeline", "scope"]},
+            input_payload={"source_text": "text", **taxonomy},
             output={"issues": [{"category": "timeline", "description": "d", "severity": "high"}]},
         )
 
     def test_rejects_category_outside_taxonomy(self) -> None:
         with pytest.raises(StructuredOutputValidationError):
             self.validator.validate(
-                input_payload={"taxonomy": ["timeline"]},
+                input_payload={"source_text": "text", "taxonomy": ["timeline"]},
                 output={"issues": [{"category": "scope", "description": "d", "severity": "high"}]},
             )
 
     def test_allows_free_form_category_when_taxonomy_omitted(self) -> None:
         self.validator.validate(
-            input_payload={},
+            input_payload={"source_text": "text"},
             output={"issues": [{"category": "anything", "description": "d", "severity": "low"}]},
         )
 
     def test_allows_empty_issues_list(self) -> None:
         self.validator.validate(
-            input_payload={"taxonomy": ["timeline"]},
+            input_payload={"source_text": "text", "taxonomy": ["timeline"]},
             output={"issues": []},
         )
 
@@ -488,7 +491,7 @@ class TestDetectIssuesByTaxonomyCrossValidator:
         overlong_category = "x" * 500
         with pytest.raises(StructuredOutputValidationError) as exc_info:
             self.validator.validate(
-                input_payload={"taxonomy": ["timeline"]},
+                input_payload={"source_text": "text", "taxonomy": ["timeline"]},
                 output={
                     "issues": [
                         {"category": overlong_category, "description": "d", "severity": "low"}
@@ -497,6 +500,79 @@ class TestDetectIssuesByTaxonomyCrossValidator:
             )
         assert len(exc_info.value.reason) < len(overlong_category)
         assert exc_info.value.reason.endswith("...")
+
+    @pytest.mark.parametrize("taxonomy", [{"taxonomy": ["scope"]}, {}, {"taxonomy": []}])
+    @pytest.mark.parametrize("evidence", ["The domain is missing", "We have a domain"])
+    def test_rejects_invented_evidence(self, taxonomy: dict[str, list[str]], evidence: str) -> None:
+        with pytest.raises(StructuredOutputValidationError) as exc_info:
+            self.validator.validate(
+                input_payload={"source_text": "The domain is available.", **taxonomy},
+                output={
+                    "issues": [
+                        {
+                            "category": "scope",
+                            "description": "d",
+                            "severity": "low",
+                            "evidence": evidence,
+                        }
+                    ]
+                },
+            )
+        assert exc_info.value.reason == "issue_evidence_must_be_contiguous_source_excerpt"
+
+    @pytest.mark.parametrize(
+        ("source", "evidence"),
+        [
+            ("The domain is available.", "domain"),
+            ("The domain is available.", "THE DOMAIN IS AVAILABLE"),
+            ("The domain\t\n is\u00a0available.", "The domain is available"),
+            ("«A» “B” „C” ‘D’ ‚E’ ‹F›", '"A" "B" "C" \'D\' \'E\' \'F\''),
+            ("Access... pending.", "Access... pending"),
+            ("Access… pending.", "Access… pending"),
+            ("El diseño está pendiente.", "DISEÑO ESTÁ"),
+            ("Дата не согласована.", "дата не согласована"),
+        ],
+    )
+    def test_accepts_normalized_excerpt_without_mutating_output(
+        self, source: str, evidence: str
+    ) -> None:
+        issue = {"category": "scope", "description": "d", "severity": "low", "evidence": evidence}
+        output = {"issues": [issue.copy()]}
+        self.validator.validate(input_payload={"source_text": source}, output=output)
+        assert output == {"issues": [issue]}
+
+    @pytest.mark.parametrize(
+        "evidence",
+        [
+            " ",
+            "\t\n\u00a0",
+            "\u200b",
+            None,
+            42,
+            '"The domain is available."',
+            "Context only",
+            "The domain... Access is pending.",
+            "The domain… Access is pending.",
+            "The domain is available!",
+            "diseno",
+        ],
+    )
+    def test_rejects_invalid_excerpt_even_after_valid_issue(self, evidence: object) -> None:
+        issue = {"category": "scope", "description": "d", "severity": "low"}
+        with pytest.raises(StructuredOutputValidationError) as exc_info:
+            self.validator.validate(
+                input_payload={
+                    "source_text": "The domain is available. Access is pending. diseño \u200b",
+                    "context": "Context only",
+                },
+                output={
+                    "issues": [
+                        {**issue, "evidence": "Access is pending."},
+                        {**issue, "evidence": evidence},
+                    ]
+                },
+            )
+        assert exc_info.value.reason == "issue_evidence_must_be_contiguous_source_excerpt"
 
 
 class TestSynthesizeAngleCrossValidator:
