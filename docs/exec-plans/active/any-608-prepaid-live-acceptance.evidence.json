@@ -41,7 +41,7 @@
       "attempts": [
         {
           "attempt_id": "e8b0186d-b34d-481a-9e7f-c73c6c621ded",
-          "collected_at_utc": "2026-12-03T16:32:36.366065+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:32:36.366065+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:31:15.126Z",
@@ -175,7 +175,7 @@
       "attempts": [
         {
           "attempt_id": "26ebfa07-a8b7-4beb-a6c6-c7b176791769",
-          "collected_at_utc": "2026-12-03T16:32:36.450551+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:32:36.450551+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:32:40.247Z",
@@ -309,7 +309,7 @@
       "attempts": [
         {
           "attempt_id": "b0976fb4-4a54-41bc-ba03-ce1b225ec358",
-          "collected_at_utc": "2026-12-03T16:32:36.451156+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:32:36.451156+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:32:40.779Z",
@@ -442,7 +442,7 @@
       "attempts": [
         {
           "attempt_id": "6ccc17f1-2323-4379-b087-dcb7929d732d",
-          "collected_at_utc": "2026-12-03T16:32:36.452085+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:32:36.452085+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:32:40.117Z",
@@ -545,7 +545,7 @@
       "attempts": [
         {
           "attempt_id": "b0b4c685-251f-476c-9ef6-be6136fdcbd6",
-          "collected_at_utc": "2026-12-03T16:32:47.771319+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:32:47.771319+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:32:51.523Z",
@@ -648,7 +648,7 @@
       "attempts": [
         {
           "attempt_id": "cae086bb-f087-4402-b884-0ba33a38f50b",
-          "collected_at_utc": "2026-12-03T16:32:50.471332+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:32:50.471332+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:32:54.271Z",
@@ -751,7 +751,7 @@
       "attempts": [
         {
           "attempt_id": "cc963805-e219-470e-8b37-8a5b2e59afb3",
-          "collected_at_utc": "2026-12-03T16:32:55.028874+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:32:55.028874+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:32:58.276Z",
@@ -854,7 +854,7 @@
       "attempts": [
         {
           "attempt_id": "a36c7074-24fd-4ec8-a554-64af385195fa",
-          "collected_at_utc": "2026-12-03T16:32:57.631595+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:32:57.631595+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:33:01.583Z",
@@ -957,7 +957,7 @@
       "attempts": [
         {
           "attempt_id": "44102ed0-ef76-42fe-9926-c073750141c3",
-          "collected_at_utc": "2026-12-03T16:33:02.505049+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:33:02.505049+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:33:08.348Z",
@@ -1061,7 +1061,7 @@
       "attempts": [
         {
           "attempt_id": "e1064465-927d-41e5-8d53-d4ccbd15f90d",
-          "collected_at_utc": "2026-12-03T16:33:05.098679+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:33:05.098679+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:33:09.608Z",
@@ -1166,7 +1166,7 @@
       "attempts": [
         {
           "attempt_id": "81f460d8-03ed-484c-9a75-17294c9ba187",
-          "collected_at_utc": "2026-12-03T16:33:13.327111+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:33:13.327111+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:33:16.712Z",
@@ -1271,7 +1271,7 @@
       "attempts": [
         {
           "attempt_id": "c9f68f6e-900e-4843-be2b-d27d2119210d",
-          "collected_at_utc": "2026-12-03T16:33:18.033326+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:33:18.033326+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:33:22.062Z",
@@ -1377,7 +1377,7 @@
       "attempts": [
         {
           "attempt_id": "03a89857-0f8f-438a-9070-b764ad353127",
-          "collected_at_utc": "2026-12-03T16:33:27.968005+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:33:27.968005+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:33:31.486Z",
@@ -1525,7 +1525,7 @@
       "attempts": [
         {
           "attempt_id": "ab99c500-2b7f-4241-bf39-ad771f7df71f",
-          "collected_at_utc": "2026-12-03T16:33:34.794218+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:33:34.794218+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:33:38.704Z",
@@ -1676,7 +1676,7 @@
       "attempts": [
         {
           "attempt_id": "cc099cf1-dccd-461c-8002-2d27bf3fecf5",
-          "collected_at_utc": "2026-12-03T16:33:42.482981+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:33:42.482981+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:33:45.224Z",
@@ -1823,7 +1823,7 @@
       "attempts": [
         {
           "attempt_id": "63eb1876-ae6f-4cf1-9988-1ead65a64308",
-          "collected_at_utc": "2026-12-03T16:33:49.771749+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:33:49.771749+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:34:03.274Z",
@@ -1928,7 +1928,7 @@
       "attempts": [
         {
           "attempt_id": "a0da70cb-4048-4d51-8314-92d27cd00c27",
-          "collected_at_utc": "2026-12-03T16:33:58.692704+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:33:58.692704+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:34:03.039Z",
@@ -2033,7 +2033,7 @@
       "attempts": [
         {
           "attempt_id": "c9c09ed8-2a1b-48f9-995e-4c13d3fa3f3e",
-          "collected_at_utc": "2026-12-03T16:34:09.982679+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:34:09.982679+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:34:14.514Z",
@@ -2138,7 +2138,7 @@
       "attempts": [
         {
           "attempt_id": "c19fc6a8-14da-4282-81cb-4d3f26c05a86",
-          "collected_at_utc": "2026-12-03T16:34:18.625253+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:34:18.625253+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:34:21.977Z",
@@ -2231,7 +2231,7 @@
       "attempts": [
         {
           "attempt_id": "0f1a3725-a818-48c1-a6ce-d562002d366f",
-          "collected_at_utc": "2026-12-03T16:34:27.121728+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:34:27.121728+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:34:31.658Z",
@@ -2330,7 +2330,7 @@
       "attempts": [
         {
           "attempt_id": "194abb89-db24-4f8d-9c46-b560d0e03d21",
-          "collected_at_utc": "2026-12-03T16:34:36.268103+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:34:36.268103+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:34:39.373Z",
@@ -2423,7 +2423,7 @@
       "attempts": [
         {
           "attempt_id": "90884403-d2eb-42b7-8404-93d5114d820b",
-          "collected_at_utc": "2026-12-03T16:34:45.841403+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:34:45.841403+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:34:49.047Z",
@@ -2522,7 +2522,7 @@
       "attempts": [
         {
           "attempt_id": "d93e2f25-394e-4f86-8ea2-5d96fc50b72c",
-          "collected_at_utc": "2026-12-03T16:34:56.733022+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:34:56.733022+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:35:00.382Z",
@@ -2615,7 +2615,7 @@
       "attempts": [
         {
           "attempt_id": "a4b5665f-68fb-4ebe-ab8f-6aa14d4f0921",
-          "collected_at_utc": "2026-12-03T16:35:01.462432+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:35:01.462432+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:35:04.439Z",
@@ -2713,7 +2713,7 @@
       "attempts": [
         {
           "attempt_id": "ed8eb679-ea9f-4b31-b861-5086f26f92d8",
-          "collected_at_utc": "2026-12-03T16:35:06.476841+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:35:06.476841+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:35:09.177Z",
@@ -2825,7 +2825,7 @@
       "attempts": [
         {
           "attempt_id": "6236d68f-a401-44de-9141-db73fd8548f0",
-          "collected_at_utc": "2026-12-03T16:35:18.268400+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:35:18.268400+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:35:21.113Z",
@@ -2937,7 +2937,7 @@
       "attempts": [
         {
           "attempt_id": "4526349f-7c0c-43d2-b1a8-70229f89162d",
-          "collected_at_utc": "2026-12-03T16:35:25.995617+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:35:25.995617+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:35:29.170Z",
@@ -3047,7 +3047,7 @@
       "attempts": [
         {
           "attempt_id": "f9db80a1-e626-42dc-9c78-6fa07bbd2760",
-          "collected_at_utc": "2026-12-03T16:35:36.271082+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:35:36.271082+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:35:40.851Z",
@@ -3182,7 +3182,7 @@
       "attempts": [
         {
           "attempt_id": "8ad4d7e3-4a6e-4e6b-a074-88471ec2c753",
-          "collected_at_utc": "2026-12-03T16:35:43.283621+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:35:43.283621+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:35:46.949Z",
@@ -3317,7 +3317,7 @@
       "attempts": [
         {
           "attempt_id": "a4b4c756-19f4-459e-bba6-6c28429dabd7",
-          "collected_at_utc": "2026-12-03T16:35:52.921968+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:35:52.921968+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:35:57.067Z",
@@ -3452,7 +3452,7 @@
       "attempts": [
         {
           "attempt_id": "13fbb81a-8def-44b5-b29f-ddc1e4f97f14",
-          "collected_at_utc": "2026-12-03T16:35:57.058556+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:35:57.058556+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:36:01.265Z",
@@ -3557,7 +3557,7 @@
       "attempts": [
         {
           "attempt_id": "5a2aa9ba-bd86-476d-ab80-4cbaeff9db57",
-          "collected_at_utc": "2026-12-03T16:36:00.902366+00:00",
+          "attempt_record_started_at_utc": "2026-12-03T16:36:00.902366+00:00",
           "technical_status": "pass",
           "technical_problems": [],
           "submitted_at": "2026-12-03T16:36:03.893Z",
