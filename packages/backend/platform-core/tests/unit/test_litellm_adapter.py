@@ -674,6 +674,28 @@ def test_litellm_adapter_handles_response_content_lists() -> None:
     assert response.http_status == 200
 
 
+@pytest.mark.parametrize("invalid_count", [None, -1, True, 2.5, "5"])
+@pytest.mark.parametrize("invalid_key", ["cached_tokens", "cache_write_tokens"])
+def test_litellm_prompt_cache_usage_omits_invalid_counts_independently(
+    invalid_key: str, invalid_count: object
+) -> None:
+    valid_key = "cache_write_tokens" if invalid_key == "cached_tokens" else "cached_tokens"
+    router = RecordingRouter(
+        make_router_response(
+            usage={
+                "prompt_tokens_details": {
+                    invalid_key: invalid_count,
+                    valid_key: 0,
+                    "cache_creation_tokens": 3,
+                }
+            }
+        )
+    )
+    response = asyncio.run(LiteLLMProviderAdapter(router).complete(make_request()))
+
+    assert response.metadata["usage"] == {"total_tokens": 16, valid_key: 0}
+
+
 def test_load_litellm_router_config_resolves_env_sentinels(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

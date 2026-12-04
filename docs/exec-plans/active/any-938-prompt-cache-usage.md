@@ -1,0 +1,44 @@
+# ANY-938 — Preserve prompt cache usage in the provider call ledger
+
+## Status
+
+- State: active
+- Owner: agent
+- Created: 2026-12-04
+- Last updated: 2026-12-04
+- Review date: 2026-12-18
+- Next action: code review and CI validation.
+- Blocker: local quick-check has three deployment-runner environment failures (see validation).
+
+## Goal and scope
+
+Preserve reported cache read/write token counts in successful LiteLLM response metadata and
+the provider-call ledger for alias and direct model addressing. Missing/null counts stay absent;
+explicit zero stays present. No accounting, schema, policy, or retry changes.
+
+## Implementation and validation
+
+- [x] Extend the HTTP mock and add a durable PostgreSQL regression for both routes and six usage cases.
+- [x] Observe the regression on the unchanged normalizer.
+- [x] Normalize the two optional non-negative integer counters; test invalid values at the adapter boundary.
+- [x] Document the metadata contract in `docs/architecture/provider-gateway.md`.
+- [x] Run focused tests, quick-check, postgresql-check and validate-docs.
+
+## Decision log
+
+- Use flat `cached_tokens` and `cache_write_tokens` under `response_metadata.usage`; preserve the existing inclusive aggregate counts.
+
+
+## Validation
+
+- Regression before fix: 8 missing-counter assertions failed and 4 missing-details cases passed.
+- Adapter and durable-ledger focused tests: 73 passed, including all 12 HTTP/PostgreSQL cases
+  and 10 invalid-count cases.
+- PostgreSQL gate (18.4): 785 passed, no skips.
+- Documentation, configuration, architecture and generated-document checks passed.
+- Quick-check: 4556 passed, 12 skipped, 3 failed in unchanged deployment-runner tests.
+  An existing local production env file interferes with the two compose-stack mocks, and
+  passwordless sudo is unavailable for the non-root activation-marker test. No deployment
+  settings or permissions were changed.
+
+No live provider calls were made.

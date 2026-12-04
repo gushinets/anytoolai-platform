@@ -356,6 +356,14 @@ It owns:
 - direct adapter addressing for a validated Atom Lab model selection; direct mode calls the exact
   selected LiteLLM model string and does not resolve a static router alias or fallback
 
+For successful LiteLLM attempts, both alias and direct addressing preserve optional prompt-cache
+token counts at `metadata.response_metadata.usage.cached_tokens` (cache reads) and
+`metadata.response_metadata.usage.cache_write_tokens` (cache writes) in the provider-call ledger.
+Each is a non-negative integer when reported; explicit zero is retained. Missing keys, including
+in historical rows, mean unknown rather than zero. Both counts describe portions of the inclusive
+`input_tokens` count; they do not add to it or change the existing cost accounting. For example,
+12 input tokens with 5 cached tokens and 2 cache-write tokens still count as 12 input tokens.
+
 LiteLLM does not own:
 
 - provider-policy resolution
