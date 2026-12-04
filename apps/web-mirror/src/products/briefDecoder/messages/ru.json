@@ -39,6 +39,12 @@
     "rationale": "Зачем спрашивать: {text}",
     "document": "Итоговый документ"
   },
+  "documentSectionTitles": {
+    "overview": "Обзор проекта",
+    "key-details": "Ключевые детали",
+    "gaps": "Пробелы и риски",
+    "next-steps": "Вопросы клиенту"
+  },
   "copy": {
     "questions": "Скопировать вопросы",
     "questionsCopied": "Вопросы скопированы",

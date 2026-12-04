@@ -20,14 +20,20 @@ export function briefMissingFields(fields: unknown, locale: Locale): string[] {
 
 export function briefDocumentForDisplay(result: BriefDecoderResult, locale: Locale): BriefDecoderResult["document"] {
   const { brief, document, issues, questions, presentation } = result;
+  const analysisLocale = presentation && briefAnalysisLocale(presentation);
+  const messages = BRIEF_DECODER_MESSAGES[analysisLocale ?? locale];
+  const titles = messages.documentSectionTitles;
+  const isSectionId = (id: string | undefined): id is keyof typeof titles =>
+    id !== undefined && Object.hasOwn(titles, id);
+  const sections = document.sections.map((section) =>
+    isSectionId(section.id) ? { ...section, title: titles[section.id] } : section
+  );
   if (!presentation) {
-    return document;
+    return { ...document, sections };
   }
-  const analysisLocale = briefAnalysisLocale(presentation);
   if (analysisLocale) {
-    return { ...document, summary: briefReadiness(presentation, analysisLocale) };
+    return { sections, summary: briefReadiness(presentation, analysisLocale) };
   }
-  const messages = BRIEF_DECODER_MESSAGES[locale];
   const { project_goal: goal, target_audience: audience } = brief.values;
   const overview = [
     goal,
@@ -54,7 +60,7 @@ export function briefDocumentForDisplay(result: BriefDecoderResult, locale: Loca
   };
   return {
     summary: briefReadiness(presentation, locale),
-    sections: document.sections.map((section) => (
+    sections: sections.map((section) => (
       section.id && Object.hasOwn(contents, section.id)
         ? { ...section, content: contents[section.id] }
         : section

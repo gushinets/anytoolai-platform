@@ -1,0 +1,89 @@
+# Execution Plan: ANY-760 Brief Decoder result localization
+
+## Status
+
+- State: active
+- Owner: agent
+- Created: 2026-12-04
+- Last updated: 2026-12-04
+- Review date: 2026-12-04
+- Next action: branch CI and owner acceptance.
+- Blocker: local full-check has unrelated environment-dependent runner failures; use branch CI for the clean gate.
+
+## Goal
+
+Localize fixed summary titles without changing authored content or either copy contract.
+
+## Scope
+
+Brief Decoder web presenter, seven product dictionaries, renderer documentation and Brief Decoder / Acceptance Builder regression tests. No Python projector, schema, prompt, design token, or Acceptance Builder production change.
+
+## Relevant docs
+
+- [Client surfaces](../../product-specs/mvp-a2-client-surfaces.md)
+- [Platform boundaries](../../architecture/platform-boundaries.md)
+- [Coding conventions](../../agent/coding-conventions.md)
+
+## Contracts touched
+
+- Frontend/config: summary titles use supported analysis-language primary subtag, otherwise current UI locale. Reconstructed fallback body uses UI locale; metadata-free content remains intact.
+- UI controls and full copy labels use UI locale; questions-only copy preserves authored questions in order. Acceptance Builder recap and copy use analysis language or neutral fallback.
+- API, database, event accounting: unchanged.
+
+## Implementation steps
+
+- [x] Reproduce fixed English headings in Russian UI at baseline.
+- [x] Add section-ID dictionaries and resolve all display paths.
+- [x] Extend language, copy, and restored-session regression tests.
+- [x] Run repository and browser validation; record the remaining environment blockers.
+
+## Validation
+
+- [x] `python scripts/agent/runner.py doctor` (managed Python 3.12 passes)
+- [ ] `python scripts/agent/runner.py full-check` (attempted; environment-specific backend failures below)
+- [x] `python scripts/agent/runner.py brief-decoder-smoke` (13/13 on isolated real API, worker and PostgreSQL)
+- [x] `python scripts/agent/runner.py acceptance-builder-smoke` (13/13; Draft, Check and handoff)
+
+## Decision log
+
+| Date | Decision | Why |
+|---|---|---|
+| 2026-12-04 | Keep wire titles canonical English; translate at presentation boundary | Covers stored artifacts and live UI fallback without schema migration. |
+
+## Progress log
+
+| Date | Progress | Next |
+|---|---|---|
+| 2026-12-04 | Baseline f9244772: presenter preserves wire titles on all paths. System Python doctor lacks dependencies; managed Python 3.12 doctor passed. | Reproduce via rendered test. |
+| 2026-12-04 | Original Russian rendered regression failed on all four English headings; 12 existing tests passed. After the fix, the targeted Brief Decoder, Acceptance Builder and i18n suites passed (247 tests total). Rendered English, Russian and Spanish controls and both supported/fallback UI switches passed. | Browser verification. |
+| 2026-12-04 | Full-check reached backend pytest: 4573 passed, 3 failed, 12 skipped, 782 deselected. Config, architecture, documentation and generated docs passed. The two production-stack tests in `tests/test_runner.py` encounter the local production env file before their subprocess mocks; the activation-marker test requires unavailable passwordless sudo. Brief Decoder and Acceptance Builder bundle tests had no failures. | Run frontend gate separately. |
+| 2026-12-04 | Frontend gate passed frozen install, workspace lint and typecheck; stopped on the existing CE-kit ESLint integration test exceeding 5 seconds. Targeted changed-file ESLint passed. | Run product tests and smokes separately. |
+| 2026-12-04 | Default dev-up failed on credentials for an existing PostgreSQL volume. Fresh isolated Docker application build failed downloading a Python dependency. Host API/worker with fresh PostgreSQL and local LiteLLM cost map worked. Next build stalled fetching Google Fonts. Retrying with genuine Google Fonts CSS/font files cached outside the repository. | Complete browser verification or report remaining blockers. |
+| 2026-12-04 | All 42 web-mirror test files passed (1268 tests). The previously timed-out CE-kit test passed on an isolated retry (2.44s). | Finish browser suites. |
+| 2026-12-04 | Brief Decoder smoke passed all 13 cases, no skips or flaky tests. Production Next.js build succeeded using cached original fonts. | Acceptance Builder smoke. |
+| 2026-12-04 | Acceptance Builder smoke passed all 13 cases, no skips or flaky tests, including accepted and declined handoff. Both product smoke commands exited successfully. | Commit task changes and verify branch CI. |
+
+## Browser observations
+
+Playwright rendered the following fixed titles in order, scoped to the summary region:
+
+| Locale | Overview | Details | Gaps | Questions |
+|---|---|---|---|---|
+| English (current result) | Project overview | Key details | Gaps and risks | Questions to ask |
+| Russian (restored v2) | Обзор проекта | Ключевые детали | Пробелы и риски | Вопросы клиенту |
+| Spanish (restored v2) | Resumen del proyecto | Detalles clave | Información faltante y riesgos | Preguntas para el cliente |
+| German (unsupported analysis tag) | Projektübersicht | Wichtige Details | Lücken und Risiken | Fragen an den Auftraggeber |
+
+Restored-session cases read both full-copy and questions-only text from the actual Chromium
+clipboard, compare the complete strings, and assert one copy activation per action, unchanged
+result-view accounting and no new start. These checks are separate from the DOM test callbacks.
+The browser build used the original Google Fonts CSS and font binaries cached in temporary
+storage to avoid stalled external requests; no font substitutions or repo source changes.
+
+## Open questions
+
+None.
+
+## Follow-up debt
+
+No implementation debt. The clean repository-wide gate remains to be confirmed by CI; no unrelated runner, environment, or test changes were introduced.
