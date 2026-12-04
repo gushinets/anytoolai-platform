@@ -30,14 +30,19 @@ the formal parent acceptance. The owner retains the decision to close the issues
 
 ## Revision and input path
 
-- Verified branch: `feature/ANY-589`, source HEAD
+- Initial verification on branch `feature/ANY-589`, source revision
   `86887791eaa18ab7ad3cd110f4c147c22b981e5c` (merged PR [#309](https://github.com/gushinets/anytoolai-platform/pull/309)).
+- Rechecked after merging main at `ddb151948144351cccc78f55dc12b984e97b7616`.
 - Recorded local live source revision:
-  `439e643ed1b4ea763474f823e1c246658586b7cc`. Between it and HEAD,
+  `439e643ed1b4ea763474f823e1c246658586b7cc`. Between it and the rechecked revision,
   no changes affect the Client Update Writer product, web runtime source,
-  shared frontend source, provider selection, collector, or generic backend
-  runtime. The changed kernel-demo issue-detection prompt does not participate
-  in Prepaid Request.
+  shared frontend source, provider selection, collector, or Prepaid Request's
+  A06 execution path. ANY-610 changed the backend A04 issue-evidence validator;
+  the kernel-demo issue-detection prompt also changed. Neither participates
+  in this workflow: the executor selects the cross-validator by action type,
+  and Prepaid Request uses only `text.compose_persuasive_text`, not
+  `text.detect_issues_by_taxonomy`. The recorded acceptance therefore
+  remains applicable.
 - The current form normalizes surrounding whitespace, requires notes and
   amount, validates the 40-character amount/due-date limits, preserves the
   entire amount string, omits empty due date and supplies tone independently.
