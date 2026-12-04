@@ -323,6 +323,12 @@ def _normalize_litellm_response(
         _int_like(_value_from(usage, "total_tokens") or _value_from(usage, "totalTokens"))
         or input_tokens + output_tokens
     )
+    usage_metadata = {"total_tokens": total_tokens}
+    details = _value_from(usage, "prompt_tokens_details")
+    for key in ("cached_tokens", "cache_write_tokens"):
+        value = _value_from(details, key)
+        if type(value) is int and value >= 0:
+            usage_metadata[key] = value
 
     def _positive_finite(value: float) -> bool:
         return math.isfinite(value) and value > 0
@@ -395,7 +401,7 @@ def _normalize_litellm_response(
                 "http_status": http_status or None,
                 "response_cost": estimated_cost if estimated_cost > 0 else None,
             },
-            "usage": {"total_tokens": total_tokens},
+            "usage": usage_metadata,
         },
     )
 
