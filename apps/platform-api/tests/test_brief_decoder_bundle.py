@@ -385,8 +385,6 @@ def _run_to_result(
     session_factory: SessionFactory,
     brief_text: str,
     adapter: FakeProviderAdapter,
-    *,
-    historical_replay: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     started = _start(app, request_platform_api, brief_text).json()
     processed = _run_worker(session_factory, adapter)
@@ -425,8 +423,7 @@ def _run_to_result(
     schema = build_runtime(config_root=CONFIG_ROOT).config_registry.get_schema(OUTPUT_SCHEMA_REF)
     assert schema is not None
     jsonschema.validate(body["output"], normalize_schema_mapping(schema.schema))
-    if not historical_replay:
-        assert_issue_evidence(body["output"]["issues"], brief_text)
+    assert_issue_evidence(body["output"]["issues"], brief_text)
     return started, body["output"], body["presentation"]
 
 
@@ -852,7 +849,7 @@ def test_multilingual_canonical_output_and_original_language_source(
     assert adapter.input_payload(2)["context"] == source
 
 
-def test_historical_recipe_replay_preserves_original_evidence(
+def test_historical_recipe_replay_rejects_added_quote_wrappers(
     app: Any, request_platform_api, session_factory: SessionFactory, tmp_path: Path,
 ) -> None:
     case = next(
@@ -861,16 +858,30 @@ def test_historical_recipe_replay_preserves_original_evidence(
     expected = write_provider_fixtures(tmp_path, case)
     source = case["input"]["brief_text"]
     adapter = RecordingProviderAdapter(tmp_path)
-    _, output, presentation = _run_to_result(
-        app, request_platform_api, session_factory, source, adapter, historical_replay=True
-    )
-    _assert_projection(output, presentation, expected, "ru", _NOT_READY["ru"])
-    assert output["issues"][1]["evidence"] == "«Варить два часа.»"
-    with pytest.raises(AssertionError):
-        assert_issue_evidence(output["issues"], source)
+    evidence = expected["issues"][1]["evidence"]
+    assert evidence == "«Варить два часа.»"
+    assert evidence not in source
+    assert evidence[1:-1] in source
+
+    started = _start(app, request_platform_api, source)
+    assert started.status_code == HTTPStatus.OK
+    processed = _run_worker(session_factory, adapter)
+    assert processed is not None
+    assert processed.id == started.json()["job_id"]
+    assert processed.status is JobStatus.failed
+    assert processed.error_code == "structured_output_validation_failed"
+    assert processed.result_artifact_id is None
+    assert tuple(call.action_config_id for call in adapter.calls) == (EXTRACT, DETECT)
     assert adapter.input_payload(0)["source_text"] == source
     assert adapter.input_payload(1)["source_text"] == source
-    assert adapter.input_payload(2)["context"] == source
+    with transaction_boundary(session_factory) as session:
+        debug = session.execute(
+            sa.select(artifacts_table).where(
+                artifacts_table.c.job_id == processed.id,
+                artifacts_table.c.artifact_type == "structured_output_debug_raw",
+            )
+        ).mappings().one()
+    assert debug["metadata"]["reason"] == "issue_evidence_must_be_contiguous_source_excerpt"
 
 
 def test_authored_verbatim_evidence_and_silence(

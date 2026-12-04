@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
+
+from anytoolai_platform_core.common.authored_text import has_authored_text
 
 from ._shared import (
     _cross_validation_error,
@@ -9,9 +12,15 @@ from ._shared import (
     _truncated_repr,
 )
 
+_QUOTE_TRANSLATION = str.maketrans("“”„«»‘’‚‹›", '"' * 5 + "'" * 5)
+
+
+def _normalize_excerpt(text: str) -> str:
+    return " ".join(text.translate(_QUOTE_TRANSLATION).casefold().split())
+
 
 class DetectIssuesByTaxonomyCrossValidator:
-    """Validates A04 output.issues categories against the taxonomy from A04 input.taxonomy."""
+    """Validates A04 issue categories and grounds supplied evidence in the source text."""
 
     def validate(
         self,
@@ -21,8 +30,7 @@ class DetectIssuesByTaxonomyCrossValidator:
     ) -> None:
         output = _require_output(output)
         allowed_categories = _optional_membership_set(input_payload.get("taxonomy"))
-        if allowed_categories is None:
-            return
+        source_text = _normalize_excerpt(input_payload["source_text"])
         issues = output.get("issues")
         if not isinstance(issues, list):
             raise _cross_validation_error("malformed_issue_detection_output")
@@ -30,7 +38,16 @@ class DetectIssuesByTaxonomyCrossValidator:
             if not isinstance(issue, Mapping):
                 raise _cross_validation_error("malformed_issue_entry")
             category = issue.get("category")
-            if category not in allowed_categories:
+            if allowed_categories is not None and category not in allowed_categories:
                 raise _cross_validation_error(
                     f"category_not_in_taxonomy:{_truncated_repr(category)}"
                 )
+            if "evidence" not in issue:
+                continue
+            evidence = issue["evidence"]
+            if (
+                not isinstance(evidence, str)
+                or not has_authored_text(evidence)
+                or _normalize_excerpt(evidence) not in source_text
+            ):
+                raise _cross_validation_error("issue_evidence_must_be_contiguous_source_excerpt")
