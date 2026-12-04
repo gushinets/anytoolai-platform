@@ -556,15 +556,31 @@ def test_structured_llm_executor_retries_compose_reply_on_cross_validation_failu
     ]
 
 
-def test_structured_llm_executor_retries_on_cross_validation_failure() -> None:
+@pytest.mark.parametrize(
+    "invalid_issue",
+    [
+        {"category": "not_in_taxonomy", "description": "d", "severity": "high"},
+        {
+            "category": "timeline",
+            "description": "d",
+            "severity": "high",
+            "evidence": "Invented quote.",
+        },
+    ],
+    ids=["taxonomy", "evidence"],
+)
+def test_structured_llm_executor_retries_on_cross_validation_failure(
+    invalid_issue: dict[str, Any],
+) -> None:
     """ANY-251 regression: cross-validation failures must get the same semantic
     retries as static schema mismatches, not just a single unretried check."""
     registry = build_config_registry(CONFIG_ROOT)
+    valid_issue = {
+        "category": "timeline", "description": "d", "severity": "high", "evidence": "TEXT"
+    }
     spy_gateway = _TwoAttemptSpyGateway(
-        '{"issues": [{"category": "not_in_taxonomy", '
-        '"description": "d", "severity": "high"}]}',
-        '{"issues": [{"category": "timeline", '
-        '"description": "d", "severity": "high"}]}',
+        json.dumps({"issues": [invalid_issue]}),
+        json.dumps({"issues": [valid_issue]}),
     )
     executor = StructuredLlmActionExecutor(
         config_registry=registry,
@@ -604,9 +620,7 @@ def test_structured_llm_executor_retries_on_cross_validation_failure() -> None:
 
     response = asyncio.run(executor.execute(request, session=session))
 
-    assert response.structured_output == {
-        "issues": [{"category": "timeline", "description": "d", "severity": "high"}]
-    }
+    assert response.structured_output == {"issues": [valid_issue]}
     assert [gateway_request.semantic_attempt_index for gateway_request in spy_gateway.requests] == [
         1,
         2,
@@ -971,21 +985,34 @@ def test_structured_llm_executor_retries_on_invalid_date_with_actionable_feedbac
 
 
 @pytest.mark.parametrize(
-    ("category", "description"),
-    [("not_in_taxonomy", "d"), ("timeline", "\u200b")],
-    ids=["taxonomy", "publication-schema"],
+    ("category", "description", "evidence"),
+    [
+        ("not_in_taxonomy", "d", "text"),
+        ("timeline", "\u200b", "text"),
+        ("timeline", "d", "Invented quote."),
+    ],
+    ids=["taxonomy", "publication-schema", "evidence"],
 )
-def test_structured_llm_executor_finalize_rejects_exhausted_output(category, description) -> None:
+def test_structured_llm_executor_finalize_rejects_exhausted_output(
+    category: str, description: str, evidence: str,
+) -> None:
     """ANY-251 regression: the retry loop resolves the cross-validator via
     `action_config.action_type`, but `_finalize_response` used to look it up via
     `request.action_type` instead -- a different field that direct executor callers are not
     required to keep in sync with `action_config_id`. When they diverge (here `request.action_type`
     is left at its default `""`), the exhaustion path must still re-run cross-validation with the
     validator resolved from the action config, not silently skip it and let an already-exhausted,
-    taxonomy-violating response be accepted as a successful final output."""
+    invalid response be accepted as a successful final output."""
     registry = build_config_registry(CONFIG_ROOT)
     spy_gateway = _FixedResponseSpyGateway(json.dumps({
-        "issues": [{"category": category, "description": description, "severity": "high"}]
+        "issues": [
+            {
+                "category": category,
+                "description": description,
+                "severity": "high",
+                "evidence": evidence,
+            }
+        ]
     }))
     executor = StructuredLlmActionExecutor(
         config_registry=registry,
@@ -1016,14 +1043,25 @@ def test_structured_llm_executor_finalize_rejects_exhausted_output(category, des
         asyncio.run(executor.execute(request, session=session))
 
 
+@pytest.mark.parametrize(
+    "invalid_issue",
+    [
+        {"category": "not_in_taxonomy", "description": "d", "severity": "high"},
+        {
+            "category": "timeline",
+            "description": "d",
+            "severity": "high",
+            "evidence": "Invented quote.",
+        },
+    ],
+    ids=["taxonomy", "evidence"],
+)
 def test_structured_llm_executor_raises_safe_error_when_cross_validation_never_passes(
     session_factory: sa.orm.sessionmaker[sa.orm.Session],
+    invalid_issue: dict[str, Any],
 ) -> None:
     registry = build_config_registry(CONFIG_ROOT)
-    spy_gateway = _FixedResponseSpyGateway(
-        '{"issues": [{"category": "not_in_taxonomy", '
-        '"description": "d", "severity": "high"}]}'
-    )
+    spy_gateway = _FixedResponseSpyGateway(json.dumps({"issues": [invalid_issue]}))
     base_policy = registry.get_provider_policy("default_fake_provider_v1")
     assert base_policy is not None
     with transaction_boundary(session_factory) as session:
@@ -1095,9 +1133,16 @@ def test_structured_llm_executor_raises_safe_error_when_cross_validation_never_p
         artifact_rows = list(session.execute(sa.select(artifacts_table)).mappings())
 
     assert exc_info.value.code == STRUCTURED_OUTPUT_VALIDATION_ERROR_CODE
-    assert len(spy_gateway.requests) == 2
+    assert [request.semantic_attempt_index for request in spy_gateway.requests] == [1, 2]
     assert len(artifact_rows) == 1
     assert artifact_rows[0]["artifact_type"] == "structured_output_debug_raw"
+    expected_reason = (
+        "issue_evidence_must_be_contiguous_source_excerpt"
+        if "evidence" in invalid_issue
+        else "category_not_in_taxonomy:not_in_taxonomy"
+    )
+    assert exc_info.value.reason == expected_reason
+    assert artifact_rows[0]["metadata"]["reason"] == expected_reason
 
 
 def test_structured_llm_executor_finalizes_and_persists_structured_artifact(
