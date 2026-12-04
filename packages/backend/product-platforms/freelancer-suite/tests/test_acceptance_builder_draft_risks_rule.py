@@ -11,6 +11,7 @@ import pytest
 from anytoolai_freelancer_suite.bundle import FreelancerSuiteBundle
 
 from scripts.agent.draft_risk_review import decision_questions
+from tests.support.brief_language import assert_issue_evidence
 
 ROOT = Path(__file__).resolve().parents[5]
 FIXTURES = ROOT / "tests/fixtures/acceptance_builder_eval"
@@ -190,6 +191,7 @@ def check_result(case, output):
 @pytest.mark.parametrize("case", CASES.values(), ids=CASES.keys())
 def test_authored_draft(case):
     check_result(case, case["canonical"])
+    assert_issue_evidence(case["canonical"]["issues"], case["input"]["brief_text"])
 
 
 def test_reported_briefs_are_verbatim():
@@ -210,7 +212,9 @@ def test_draft_prompt_rules():
     detect = (PRODUCT / "prompts/detect_issues.v1.md").read_text(encoding="utf-8").lower()
     for rule in (
         "combined feasibility",
-        "quote both fragments verbatim",
+        "one nonblank contiguous excerpt verbatim",
+        "describe both incompatible requirements",
+        "without joining them",
         "never invent",
         "checkable condition is not an issue",
     ):

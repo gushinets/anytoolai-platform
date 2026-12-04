@@ -906,31 +906,43 @@ describe("ProductRunPage", () => {
   });
 
   it("falls back to the legacy copy command when the clipboard API is blocked", async () => {
+    const expectedText = "Project summary.\nNext step: review the draft.";
+    const writeText = vi.fn(() => Promise.reject(new Error("denied")));
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
-      value: { writeText: vi.fn(() => Promise.reject(new Error("denied"))) },
+      value: { writeText },
     });
-    const execCommand = vi.fn(() => true);
+    let selectedText: string | undefined;
+    const execCommand = vi.fn((command: string) => {
+      if (command !== "copy") return false;
+      const field = document.querySelector<HTMLTextAreaElement>("body > textarea");
+      selectedText = field?.value.slice(field.selectionStart, field.selectionEnd);
+      return true;
+    });
     Object.defineProperty(document, "execCommand", { configurable: true, value: execCommand });
-    const { client } = makeClient(happyPathRoutes());
+    const { client } = makeClient({
+      ...happyPathRoutes(),
+      [ROUTES.RESULT]: [resultResponse(TEST_PRODUCT_IDS, { output: { text: expectedText } })],
+    });
 
     try {
       renderPage({ client });
       await waitForForm();
       fillValidForm();
       submit();
-      await waitForResult();
+      const copyButton = await screen.findByRole("button", { name: "Copy" });
 
       // the page moves focus to the result heading once; wait for that, or it can land after the
       // button focus below and make the assertion race on a slow runner
       const resultHeading = document.getElementById("product-result-heading");
       await waitFor(() => expect(document.activeElement).toBe(resultHeading));
-      const copyButton = screen.getByRole("button", { name: "Copy" });
       copyButton.focus();
       fireEvent.click(copyButton);
 
       await waitFor(() => expect(screen.getByRole("button", { name: "Copied" })).toBeTruthy());
+      expect(writeText).toHaveBeenCalledWith(expectedText);
       expect(execCommand).toHaveBeenCalledWith("copy");
+      expect(selectedText).toBe(expectedText);
       // the temporary textarea must not leave the keyboard user's focus behind
       expect(document.activeElement).toBe(copyButton);
     } finally {

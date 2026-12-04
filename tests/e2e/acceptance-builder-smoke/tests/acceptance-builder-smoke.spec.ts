@@ -57,7 +57,9 @@ const QUOTA_ROUTE = /\/v1\/products\/acceptance_builder\/quota/;
 
 const BRIEF = "We run an online course platform and need a certificate generator. Goal: students receive a PDF certificate automatically after finishing a course. Deliverables: a certificate template in our brand colors, an automated PDF generation service, and an email that delivers the certificate. It must work for all existing courses. We assume the completion data already exists in our database. Delivery is expected in six weeks.";
 const DELIVERABLE = "The certificate generator is live. Students receive a PDF certificate by email right after they finish a course. The template uses our brand colors. Certificates work for the 12 courses in the new catalog.";
-const BRIEF_DECODER_BRIEF = "Need a website for my bakery by the holidays, modern but traditional.";
+const BRIEF_DECODER_BRIEF = (JSON.parse(readFileSync(join(
+  FIXTURE_ROOT, "../../brief_decoder_eval/happy_path_input.json",
+), "utf8")) as { brief_text: string }).brief_text;
 
 const DRAFT_ACTIONS = ["acceptance_builder.extract_v1", "acceptance_builder.detect_issues_v1"];
 const CHECK_ACTIONS = ["acceptance_builder.extract_v1", "acceptance_builder.compare_v1"];
@@ -366,6 +368,18 @@ test.describe("Acceptance Builder web product", () => {
 /** The handoff test runs in its own browser context (a fresh guest, so its one quota unit and the
  * two provider-call chains never depend on another test) and makes six provider calls end to end:
  * four for Brief Decoder, two for the queued Acceptance Builder draft. */
+test("handoff fixture evidence matches the Brief Decoder brief", () => {
+  const { response_json: { issues } } = JSON.parse(readFileSync(
+    join(FIXTURE_ROOT, "brief_decoder.detect_issues_v1.json"), "utf8",
+  )) as { response_json: { issues: { evidence?: string }[] } };
+  for (const { evidence } of issues) {
+    if (evidence !== undefined) {
+      expect(evidence.trim()).not.toBe("");
+      expect(BRIEF_DECODER_BRIEF).toContain(evidence);
+    }
+  }
+});
+
 test.describe("Brief Decoder -> Acceptance Builder handoff", () => {
   test.beforeEach(async ({ context }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
