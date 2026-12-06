@@ -286,7 +286,9 @@ Rules:
   invented. Naming an open payment condition (for example "the payment method") is fine.
 - Match `constraints.tone` (`neutral`, `warm`, or `firm`) when provided.
 - Write in the `constraints.language` locale when provided (for example `en` or `en-US`); default
-  to the language of `context.notes` otherwise.
+  to the identifiable language of `context.notes` otherwise. If the notes contain only numbers,
+  currency or keyboard noise, use `constraints.fallback_language` when provided, otherwise English.
+  Apply this priority to the entire message, including clarification requests.
 - If `constraints.length` is set, `text` must not exceed that many characters.
 - If `constraints.format` is `markdown` or `html`, format `text` accordingly; if it is
   `plain_text` or omitted, produce literal copy-ready text: paragraphs and ordered/unordered list

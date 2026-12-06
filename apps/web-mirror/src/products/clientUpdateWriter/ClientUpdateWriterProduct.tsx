@@ -1,12 +1,13 @@
 "use client";
 
-import type { ChangeEvent } from "react";
+import { useMemo, type ChangeEvent } from "react";
 import type { PlatformApiClient } from "@anytoolai/ce-kit";
 import type { AttachProps } from "../runtime/attachSession";
 import { Input, TextArea } from "@anytoolai/shared-ui";
 import { FieldErrorMessage } from "../../components/FieldErrorMessage";
 import { ResultView } from "../../components/ResultView";
-import { useProductT } from "../../i18n";
+import { useLocale, useProductT } from "../../i18n";
+import { useLatest } from "../runtime/useLatest";
 import {
   collectFieldErrors,
   optionalBackendTrimmedFieldError,
@@ -402,6 +403,16 @@ export type ClientUpdateWriterProductProps = AttachProps & {
 /** One `ProductDefinition` per mode; the mode selector and its run-safety rules are `MultiModeProduct`. */
 export function ClientUpdateWriterProduct({ client, onEvent, visitId, ...attach }: ClientUpdateWriterProductProps) {
   const t = useProductT();
+  const { locale } = useLocale();
+  const localeRef = useLatest(locale);
+  // Keep definition identity stable so a locale switch does not restart the form runtime.
+  const localizedPrepaidDefinition = useMemo(() => ({
+    ...prepaidRequestDefinition,
+    toInput: (values: PrepaidRequestValues) => ({
+      ...prepaidRequestDefinition.toInput(values),
+      ui_locale: localeRef.current,
+    }),
+  }), [localeRef]);
   return (
     <MultiModeProduct
       client={client}
@@ -414,7 +425,7 @@ export function ClientUpdateWriterProduct({ client, onEvent, visitId, ...attach 
       modes={[
         { id: "update", label: t("modes.update"), definition: updateDefinition },
         { id: "reply_draft", label: t("modes.reply_draft"), definition: replyDraftDefinition },
-        { id: "prepaid_request", label: t("modes.prepaid_request"), definition: prepaidRequestDefinition },
+        { id: "prepaid_request", label: t("modes.prepaid_request"), definition: localizedPrepaidDefinition },
       ]}
     />
   );

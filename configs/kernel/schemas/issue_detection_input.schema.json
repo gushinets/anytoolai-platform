@@ -14,6 +14,9 @@
         "type": "string",
         "minLength": 1
       }
+    },
+    "description_language_from_context": {
+      "type": "boolean"
     }
   },
   "required": ["source_text"],

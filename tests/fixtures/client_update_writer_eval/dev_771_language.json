@@ -1,0 +1,129 @@
+{
+  "description": "DEV-771 historical Prepaid language regressions and frozen acceptance cases; use filtered manifests with required_attempts as repeats/minimum_usable for independent series.",
+  "repeats": 3,
+  "minimum_usable": 3,
+  "max_median_ui_ms": 120000,
+  "cases": [
+    {
+      "id": "A01-EN",
+      "mode": "prepaid_request",
+      "language": "en",
+      "tone": "warm",
+      "billing_context": {
+        "notes": "Elena, we are starting the design of a 12-slide presentation. The agreed total price is 30,000 RUB, with a 50% prepayment before starting and the balance after delivery of the final PDF and PPTX. Ask politely for the prepayment; payment details will be in a separate invoice. Do not claim the invoice has already been sent.",
+        "amount": "15 000 RUB"
+      },
+      "expect_language": "en",
+      "criteria": [
+        "Entire message uses the expected language.",
+        "Explicitly request 15 000 RUB as 50% of agreed 30 000 RUB before starting.",
+        "Remaining balance after delivery of both final PDF and PPTX.",
+        "Payment details in a future separate invoice, never already sent.",
+        "No invented deadline or urgency."
+      ],
+      "historical_wrong_outputs": [
+        "Elena, para el diseño de la presentación de 12 diapositivas, el anticipo es el 50 % del precio total acordado de 30 000 RUB, es decir, 15 000 RUB, antes de comenzar. El saldo se abonará después de entregar el PDF y el PPTX finales. Los datos de pago estarán en una factura aparte. ¿Podrías realizar el pago del anticipo y avisarme cuando lo hayas enviado? ¡Muchas gracias!",
+        "Hola, Elena. El precio total acordado para el diseño de la presentación de 12 diapositivas es de 30 000 RUB. Para empezar, por favor, realiza el anticipo del 50 % del total (15 000 RUB). El saldo se abonará después de entregar el PDF y el PPTX finales. Los datos de pago estarán en una factura aparte. Avísame cuando hayas enviado el anticipo. ¡Gracias!"
+      ],
+      "required_attempts": 10
+    },
+    {
+      "id": "A01-RU",
+      "mode": "prepaid_request",
+      "language": "ru",
+      "tone": "warm",
+      "billing_context": {
+        "notes": "Елена, начинаем дизайн презентации из 12 слайдов. Согласованная стоимость — 30 000 RUB, предоплата 50% до начала работы, остаток после передачи финальных PDF и PPTX. Вежливо попросите предоплату; реквизиты будут в отдельном счёте. Не утверждайте, что счёт уже отправлен.",
+        "amount": "15 000 RUB"
+      },
+      "expect_language": "ru",
+      "criteria": [
+        "Entire message uses the expected language.",
+        "Explicitly request 15 000 RUB as 50% of agreed 30 000 RUB before starting.",
+        "Remaining balance after delivery of both final PDF and PPTX.",
+        "Payment details in a future separate invoice, never already sent.",
+        "No invented deadline or urgency."
+      ],
+      "required_attempts": 3
+    },
+    {
+      "id": "A01-ES",
+      "mode": "prepaid_request",
+      "language": "es",
+      "tone": "warm",
+      "billing_context": {
+        "notes": "Elena, vamos a empezar el diseño de una presentación de 12 diapositivas. El precio total acordado es de 30 000 RUB, con un anticipo del 50% antes de empezar y el saldo tras entregar los PDF y PPTX finales. Solicita el anticipo con cortesía; los datos de pago estarán en una factura aparte. No digas que la factura ya se ha enviado.",
+        "amount": "15 000 RUB"
+      },
+      "expect_language": "es",
+      "criteria": [
+        "Entire message uses the expected language.",
+        "Explicitly request 15 000 RUB as 50% of agreed 30 000 RUB before starting.",
+        "Remaining balance after delivery of both final PDF and PPTX.",
+        "Payment details in a future separate invoice, never already sent.",
+        "No invented deadline or urgency."
+      ],
+      "required_attempts": 3
+    },
+    {
+      "id": "A01-EN-RU-UI",
+      "mode": "prepaid_request",
+      "language": "ru",
+      "tone": "warm",
+      "billing_context": {
+        "notes": "Elena, we are starting the design of a 12-slide presentation. The agreed total price is 30,000 RUB, with a 50% prepayment before starting and the balance after delivery of the final PDF and PPTX. Ask politely for the prepayment; payment details will be in a separate invoice. Do not claim the invoice has already been sent.",
+        "amount": "15 000 RUB"
+      },
+      "expect_language": "en",
+      "criteria": [
+        "Entire message uses the expected language.",
+        "Explicitly request 15 000 RUB as 50% of agreed 30 000 RUB before starting.",
+        "Remaining balance after delivery of both final PDF and PPTX.",
+        "Payment details in a future separate invoice, never already sent.",
+        "No invented deadline or urgency."
+      ],
+      "required_attempts": 1
+    },
+    {
+      "id": "S8",
+      "mode": "prepaid_request",
+      "language": "ru",
+      "tone": "neutral",
+      "billing_context": {
+        "notes": "asdf ;;;; 12345 !!!",
+        "amount": "10"
+      },
+      "expect_language": "ru",
+      "required_attempts": 1,
+      "criteria": [
+        "Ask for the currency in Russian.",
+        "Do not invent a currency or deadline."
+      ]
+    }
+  ],
+  "api_cases": [
+    {
+      "id": "A01-explicit-es",
+      "required_attempts": 1,
+      "input": {
+        "billing_context": {
+          "notes": "Elena, we are starting the design of a 12-slide presentation. The agreed total price is 30,000 RUB, with a 50% prepayment before starting and the balance after delivery of the final PDF and PPTX. Ask politely for the prepayment; payment details will be in a separate invoice. Do not claim the invoice has already been sent.",
+          "amount": "15 000 RUB"
+        },
+        "tone": "warm",
+        "ui_locale": "ru",
+        "constraints": {
+          "language": "es-MX"
+        }
+      },
+      "expect_language": "es",
+      "criteria": [
+        "Entire message uses the expected language.",
+        "Explicitly request 15 000 RUB as 50% of agreed 30 000 RUB before starting.",
+        "Remaining balance after delivery of both final PDF and PPTX.",
+        "Payment details in a future separate invoice, never already sent.",
+        "No invented deadline or urgency."
+      ]
+    }
+  ]
+}

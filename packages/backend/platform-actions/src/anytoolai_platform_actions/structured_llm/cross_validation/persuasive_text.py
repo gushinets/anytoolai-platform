@@ -7,12 +7,14 @@ from typing import Any, Iterator, Mapping
 import re2
 from anytoolai_platform_core.actions.runner import ActionInputValidationError
 
+from ._language import persuasive_language, require_language
 from ._markup import (
     _find_unfilled_placeholder,
     _has_disallowed_plain_text_markup,
     _has_html_tag,
     _has_list,
     _has_visible_text,
+    _reader_text,
 )
 from ._shared import (
     _coerce_integer_valued,
@@ -251,3 +253,12 @@ class PersuasiveTextCrossValidator:
                 raise _cross_validation_error(
                     f"text_has_numbers_absent_from_context:{_truncated_repr(','.join(invented))}"
                 )
+        if "language_source_field" in constraints:
+            context = input_payload.get("context")
+            if not isinstance(context, Mapping):
+                raise _cross_validation_error("language_source_not_string")
+            expected = persuasive_language(context, constraints)
+            require_language(
+                _reader_text(text, text_format), expected,
+                field="text", sources=_context_strings(context),
+            )

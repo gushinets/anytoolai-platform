@@ -499,3 +499,136 @@ def test_unaccepted_legacy_request_can_negotiate_required_contract_under_same_ke
             assert session.scalar(sa.select(sa.func.count()).select_from(table)) == 1
         quota = session.execute(sa.select(guest_quota_usage_table)).mappings().one()
         assert (quota["used_count"], quota["reserved_count"]) == (0, 1)
+
+
+@pytest.mark.parametrize("kind", ["gap", "proposal", "prepaid"])
+@pytest.mark.parametrize("corrected", [True, False])
+def test_wrong_language_is_retried_before_result_publication(
+    app: Any, request_platform_api, session_factory: SessionFactory, kind: str, corrected: bool,
+) -> None:
+    if kind == "prepaid":
+        action_id = "client_update_writer.prepaid_request_compose_persuasive_text_v1"
+        response = asyncio.run(request_platform_api(
+            app, "POST", "/v1/products/client_update_writer/scenarios/client_update_writer.prepaid_request_v1/start",
+            json={"frontend_id": "web_mirror", "guest_id": GUEST_ID,
+                  "input": {"billing_context": {"notes": "asdf ;;;; 12345 !!!", "amount": "10"},
+                            "tone": "neutral", "ui_locale": "ru"}},
+            request_id="req_start_language",
+        ))
+        assert response.status_code == HTTPStatus.OK, response.text
+        started = response.json()
+        wrong = {"text": "Please confirm the payment currency."}
+        right = {"text": "Уточните валюту платежа."}
+    else:
+        started = _start(app, request_platform_api, input_payload={
+            "task_text": "The project requires experience with HubSpot CRM.",
+            "freelancer_positioning": "I build websites for small businesses.",
+        })
+        if kind == "gap":
+            action_id = "proposal_ai.detect_experience_gaps_v1"
+            issue = {"category": "experience_gap", "severity": "high",
+                     "evidence": "experience with HubSpot CRM"}
+            wrong = {"issues": [{**issue, "description": "Falta experiencia con HubSpot CRM."}]}
+            right = {"issues": [{**issue, "description": "No experience with HubSpot CRM is stated."}]}
+        else:
+            action_id = "proposal_ai.compose_persuasive_text_v1"
+            wrong = {"text": "Puedo ayudar con el proyecto y preparar una solución."}
+            right = {"text": "I can help with your project and build the required integration."}
+
+    class LanguageRetryAdapter(FakeProviderAdapter):
+        async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:
+            if request.action_config_id != action_id:
+                if kind == "gap" and request.action_type == "text.compose_persuasive_text":
+                    assert corrected
+                    assert right["issues"][0]["description"] in str(request.messages)
+                    assert wrong["issues"][0]["description"] not in str(request.messages)
+                return await super().complete(request)
+            output = right if corrected and request.semantic_attempt_index == 2 else wrong
+            return ProviderResponse(
+                provider_policy_ref=request.provider_policy_ref,
+                provider=request.provider, model=request.model, output_text=json.dumps(output),
+            )
+
+    registry = app.state.runtime.config_registry
+    policy = registry.get_provider_policy("default_fake_provider_v1")
+    assert policy is not None
+    retry = policy.retry_policy
+    registry = replace(registry, provider_policies={
+        **registry.provider_policies,
+        policy.provider_policy_ref: replace(policy, retry_policy=replace(
+            retry,
+            validation=replace(retry.validation, max_attempts=2),
+            hard_limits=replace(retry.hard_limits, max_physical_provider_calls_per_action=2),
+        )),
+    })
+    worker = build_worker(
+        session_factory=session_factory, config_registry=registry,
+        provider_adapters={"fake": LanguageRetryAdapter(FIXTURE_ROOT)},
+    )
+    try:
+        processed = asyncio.run(worker.process_next_job())
+    finally:
+        worker.dispose()
+    assert processed is not None
+    with transaction_boundary(session_factory) as session:
+        attempts = session.execute(
+            sa.select(provider_calls_table.c.semantic_attempt_index)
+            .where(provider_calls_table.c.job_id == started["job_id"],
+                   provider_calls_table.c.action_config_id == action_id)
+            .order_by(provider_calls_table.c.semantic_attempt_index)
+        ).scalars().all()
+    assert attempts == [1, 2]
+    if not corrected:
+        assert processed.status is JobStatus.failed
+        assert processed.error_code == "structured_output_validation_failed"
+        assert processed.result_artifact_id is None
+        if kind == "gap":
+            assert _provider_call_count(session_factory, job_id=started["job_id"]) == 2
+        return
+    assert processed.status is JobStatus.succeeded
+    assert processed.result_artifact_id is not None
+    result = asyncio.run(request_platform_api(
+        app, "GET", f"/v1/results/{processed.result_artifact_id}", request_id="req_result_language",
+    ))
+    assert result.status_code == HTTPStatus.OK
+    output = result.json()["output"]
+    if kind == "gap":
+        assert output["gaps"] == right["issues"]
+    else:
+        assert output["text"] == right["text"]
+
+
+def test_proposal_missing_task_recovery_keeps_categories_and_profile_language(
+    app: Any, request_platform_api, session_factory: SessionFactory,
+) -> None:
+    started = _start(app, request_platform_api, input_payload={
+        "task_text": "asdf ;;;; 12345 !!!",
+        "freelancer_positioning": "Разрабатываю сайты для малого бизнеса.",
+    })
+    gap = {"category": "missing_task_description", "severity": "high",
+           "description": "Опишите, пожалуйста, задачу подробнее."}
+    request_text = "Пожалуйста, опишите задачу клиента подробнее."
+
+    class MissingTaskAdapter(FakeProviderAdapter):
+        async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:
+            output = {"issues": [gap]} if request.action_type == "text.detect_issues_by_taxonomy" else {
+                "text": request_text,
+            }
+            return ProviderResponse(
+                provider_policy_ref=request.provider_policy_ref,
+                provider=request.provider, model=request.model, output_text=json.dumps(output),
+            )
+
+    worker = _build_worker(app, session_factory, provider_adapters={"fake": MissingTaskAdapter()})
+    try:
+        processed = asyncio.run(worker.process_next_job())
+    finally:
+        worker.dispose()
+    assert processed is not None
+    assert processed.status is JobStatus.succeeded
+    response = asyncio.run(request_platform_api(
+        app, "GET", f"/v1/results/{processed.result_artifact_id}", request_id="req_recovery",
+    ))
+    assert response.status_code == HTTPStatus.OK
+    assert response.json()["output"] == {"gaps": [gap], "text": request_text}
+    assert _provider_call_count(session_factory, job_id=started["job_id"]) == 2

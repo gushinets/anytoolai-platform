@@ -48,6 +48,10 @@
         }
       },
       "additionalProperties": false
+    },
+    "ui_locale": {
+      "type": "string",
+      "enum": ["en", "fr", "it", "de", "es", "ru", "pt"]
     }
   },
   "required": ["billing_context", "tone"],

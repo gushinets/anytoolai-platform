@@ -49,7 +49,9 @@ Only when both inputs are sufficient, compare experience using these rules:
 - Do not report wishes about price, timeline or communication, and do not report vague or optional
   nice-to-haves unless the task names them as required.
 - `description` is one short sentence naming the missing requirement, written in the language of
-  `context` (the freelancer is the reader). Keep the meaning of the requirement and every number,
+  `context` (the freelancer is the reader). For missing-input notices when the profile has no
+  identifiable language, use the task language, then English if neither has a language.
+  Keep the meaning of the requirement and every number,
   unit and named tool or platform from it unchanged: "10 years of HubSpot experience" stays ten
   years of experience with HubSpot, never training, courses or another period. Do not suggest what
   to do about it.

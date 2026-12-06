@@ -5,6 +5,7 @@ from typing import Any
 
 from anytoolai_platform_core.common.authored_text import has_authored_text
 
+from ._language import require_language, source_language
 from ._shared import (
     _cross_validation_error,
     _optional_membership_set,
@@ -34,13 +35,32 @@ class DetectIssuesByTaxonomyCrossValidator:
         issues = output.get("issues")
         if not isinstance(issues, list):
             raise _cross_validation_error("malformed_issue_detection_output")
-        for issue in issues:
+        check_language = input_payload.get("description_language_from_context") and bool(issues)
+        profile = input_payload.get("context", "")
+        profile_language = source_language(profile, field="context") if check_language else None
+        for index, issue in enumerate(issues):
             if not isinstance(issue, Mapping):
                 raise _cross_validation_error("malformed_issue_entry")
             category = issue.get("category")
             if allowed_categories is not None and category not in allowed_categories:
                 raise _cross_validation_error(
                     f"category_not_in_taxonomy:{_truncated_repr(category)}"
+                )
+            if check_language:
+                description = issue.get("description")
+                if not isinstance(description, str):
+                    raise _cross_validation_error("malformed_issue_description")
+                task = input_payload["source_text"]
+                language = profile_language
+                if language is None and category in (
+                    "missing_task_description", "missing_profile_information",
+                ):
+                    language = source_language(task, field="source_text") or "en"
+                if language is None:
+                    raise _cross_validation_error("language_source_unresolved:context")
+                require_language(
+                    description, language,
+                    field=f"issues[{index}].description", sources=(task, profile),
                 )
             if "evidence" not in issue:
                 continue

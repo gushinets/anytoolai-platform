@@ -141,8 +141,9 @@ test.describe("ProposalAI web product", () => {
     // backend/worker -- only the final canonical-result fetch is substituted below with the real
     // documented weak-input fixture content (see WEAK_INPUT_FIXTURE_PATH's own comment for why the
     // real fake provider can't be made to select it by content alone).
-    await page.locator("#proposal-ai-task-text").fill("website");
-    await page.locator("#proposal-ai-positioning").fill("freelancer");
+    // Keep the weak input semantically vague but make its language identifiable.
+    await page.locator("#proposal-ai-task-text").fill("I need a website.");
+    await page.locator("#proposal-ai-positioning").fill("I am a freelancer.");
 
     await page.route("**/v1/results/**", async (route) => {
       const response = await route.fetch();
@@ -154,6 +155,16 @@ test.describe("ProposalAI web product", () => {
     await page.getByRole("button", { name: "Generate proposal" }).click();
     await expect(page.getByRole("button", { name: "Copy" })).toBeVisible({ timeout: 30_000 });
     await expect(page.getByText(weakInputText)).toBeVisible();
+  });
+
+  test("ambiguous single-word task fails safely without a copyable result", async ({ page }) => {
+    await page.goto(PRODUCT_URL);
+    await page.locator("#proposal-ai-task-text").fill("website");
+    await page.locator("#proposal-ai-positioning").fill("freelancer");
+    await page.getByRole("button", { name: "Generate proposal" }).click();
+    await expect(page.getByText("Something went wrong generating your proposal. Please try again.")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("button", { name: "Copy" })).toHaveCount(0);
+    await expect(page.locator("#proposal-ai-task-text")).toHaveValue("website");
   });
 
   /** Lets `failedAttempts` start requests reach the real backend -- each really starts the scenario

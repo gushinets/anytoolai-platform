@@ -66,6 +66,29 @@
             "required": ["description"],
             "additionalProperties": true
           }
+        },
+        "language_source_field": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fallback_language": {
+          "type": "string",
+          "pattern": "^[a-z]{2}(-[A-Z]{2})?$"
+        },
+        "language_recovery": {
+          "type": "object",
+          "properties": {
+            "claim_category": {
+              "type": "string",
+              "minLength": 1
+            },
+            "source_field": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": ["claim_category", "source_field"],
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

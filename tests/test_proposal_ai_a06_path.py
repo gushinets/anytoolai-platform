@@ -11,8 +11,12 @@ from pathlib import Path
 
 import pytest
 import yaml
-from anytoolai_platform_actions.structured_llm.cross_validation import PersuasiveTextCrossValidator
+from anytoolai_platform_actions.structured_llm.cross_validation import (
+    DetectIssuesByTaxonomyCrossValidator,
+    PersuasiveTextCrossValidator,
+)
 from anytoolai_platform_core.structured_output.errors import StructuredOutputValidationError
+from anytoolai_platform_core.workflows.mappings import resolve_step_input
 
 WORKFLOWS = (
     Path(__file__).resolve().parents[1]
@@ -87,7 +91,7 @@ def test_numeric_comparisons_and_plain_prose_pass(text: str) -> None:
 
 def _validate_fee(profile: str, text: str) -> None:
     PersuasiveTextCrossValidator().validate(
-        input_payload={"constraints": _proposal_constraints(), "context": {"freelancer_positioning": profile}},
+        input_payload={"constraints": _proposal_constraints(), "context": {"task_text": "Please complete the requested project.", "freelancer_positioning": profile}},
         output={"text": text},
     )
 
@@ -158,3 +162,59 @@ def test_a_typographic_hyphen_separates_a_count_from_a_hyphenated_unit(hyphen: s
     _validate_fee(profile, "I wrote 3 posts of 500 words each last week.")
     with pytest.raises(StructuredOutputValidationError):
         _validate_fee(profile, "I wrote 3,500 posts last week.")
+
+
+@pytest.mark.parametrize("case_id", ["P02", "P04"])
+def test_qa_english_cases_reject_spanish_output(case_id: str) -> None:
+    fixture_root = Path(__file__).resolve().parent / "fixtures/proposal_ai_eval"
+    cases = json.loads((fixture_root / "qa_cases.json").read_text(encoding="utf-8"))["orders"]
+    frozen = json.loads(
+        (fixture_root / "dev_771_language.json").read_text(encoding="utf-8")
+    )["orders"]
+    case = next(c for c in cases if c["id"] == case_id)
+    recorded = next(c for c in frozen if c["id"] == case_id)
+    steps = yaml.safe_load(WORKFLOWS.read_text(encoding="utf-8"))["workflows"][0]["steps"]
+    inputs = {k: case[k] for k in ("task_text", "freelancer_positioning", "tone") if k in case}
+    if case_id == "P02":
+        gap_input = resolve_step_input(
+            input_mapping=steps[0]["input_mapping"],
+            scenario_input=inputs,
+            step_outputs={},
+            context={},
+        )
+        # Historical description; the surrounding issue object is reconstructed.
+        gap = {
+            "category": "experience_gap",
+            "severity": "high",
+            "description": recorded["historical_wrong_gap_description"],
+        }
+        with pytest.raises(StructuredOutputValidationError) as exc:
+            DetectIssuesByTaxonomyCrossValidator().validate(
+                input_payload=gap_input, output={"issues": [gap]},
+            )
+        assert "language_mismatch:issues[0].description:expected_en" in exc.value.reason
+    else:
+        proposal_input = resolve_step_input(
+            input_mapping=steps[1]["input_mapping"],
+            scenario_input=inputs,
+            step_outputs={"detect_gaps": {"issues": []}},
+            context={},
+        )
+        with pytest.raises(StructuredOutputValidationError) as exc:
+            PersuasiveTextCrossValidator().validate(
+                input_payload=proposal_input,
+                output={"text": recorded["historical_wrong_text"]},
+            )
+        assert "language_mismatch:text:expected_en" in exc.value.reason
+
+
+def test_ambiguous_single_word_task_does_not_use_english_fallback() -> None:
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        PersuasiveTextCrossValidator().validate(
+            input_payload={
+                "constraints": _proposal_constraints(),
+                "context": {"task_text": "website", "freelancer_positioning": "freelancer"},
+            },
+            output={"text": "I can help with your project and prepare the deliverables."},
+        )
+    assert "language_source_unresolved:task_text" in exc.value.reason

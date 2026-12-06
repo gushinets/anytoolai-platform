@@ -13,6 +13,7 @@ workflows:
         input_mapping:
           source_text: scenario.input.task_text
           context: scenario.input.freelancer_positioning
+          description_language_from_context: 'literal:true'
           taxonomy: 'literal:["experience_gap","missing_task_description","missing_profile_information"]'
         output_mapping:
           context.workflow_output.gaps: steps.detect_gaps.output.issues
@@ -23,6 +24,8 @@ workflows:
           objective: 'literal:"Write a persuasive, truthful freelance proposal tailored to the task."'
           constraints.tone: '?scenario.input.tone'
           constraints.language: '?scenario.input.language'
+          constraints.language_source_field: 'literal:"task_text"'
+          constraints.language_recovery: 'literal:{"claim_category":"missing_task_description","source_field":"freelancer_positioning"}'
           constraints.format: 'literal:"plain_text"'
           # About 250 words; the model is asked for less, this is the hard ceiling.
           constraints.length: 'literal:1800'

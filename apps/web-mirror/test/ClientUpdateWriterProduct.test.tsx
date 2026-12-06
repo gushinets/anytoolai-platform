@@ -1683,3 +1683,94 @@ describe("first-run examples", () => {
     expect(amount.getAttribute("aria-describedby")).toBe("client-update-writer-billing-amount-help client-update-writer-billing-amount-error");
   });
 });
+
+
+it.each([
+  { locale: "ru", notes: "Please request the deposit.", text: "Please confirm the payment currency." },
+  { locale: "en", notes: "Necesito un anticipo.", text: "¿En qué moneda debo solicitar el pago?" },
+  { locale: "ru", notes: "asdf ;;;; 12345 !!!", text: "Уточните валюту платежа." },
+] as const)("submits Prepaid UI locale $locale without overriding the notes language", async ({ locale, notes, text }) => {
+  window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+  saveProductDraftScenario("client_update_writer", MODE_IDS.prepaid_request.scenarioId);
+  const ids = MODE_IDS.prepaid_request;
+  const { routes, queues } = bootAndHappyPathRoutes(ids, { text });
+  const { client, calls } = makeClient({
+    ...queues,
+    [routes.RUNTIME_CONFIG]: [fullRuntimeConfigResponse(ids)],
+    [routes.QUOTA]: Array.from({ length: 4 }, () => quotaResponse(ids)),
+  });
+  const messages = CLIENT_UPDATE_WRITER_MESSAGES[locale];
+  render(<ClientUpdateWriterProduct client={client} />);
+  fireEvent.change(await screen.findByLabelText(messages.fields.billingNotes), { target: { value: notes } });
+  fireEvent.change(screen.getByLabelText(messages.fields.billingAmount), { target: { value: "10" } });
+  fireEvent.click(screen.getByRole("button", { name: messages.prepaid_request.submit }));
+  await screen.findByText(byExactText(text));
+  const start = calls.find((call) => call.key === routes.START);
+  expect((JSON.parse(start?.init.body as string) as { input: unknown }).input).toEqual({
+    billing_context: { notes, amount: "10" },
+    tone: "neutral",
+    ui_locale: locale,
+  });
+});
+
+
+it("preserves Prepaid form values across a locale switch and snapshots the new locale on submit", async () => {
+  const ids = MODE_IDS.prepaid_request;
+  saveProductDraftScenario("client_update_writer", ids.scenarioId);
+  const { routes, queues } = bootAndHappyPathRoutes(ids, { text: "Уточните валюту платежа." });
+  const { client, calls } = makeClient({
+    ...queues,
+    [routes.RUNTIME_CONFIG]: [fullRuntimeConfigResponse(ids)],
+    [routes.QUOTA]: Array.from({ length: 4 }, () => quotaResponse(ids)),
+  });
+  render(<ClientUpdateWriterProduct client={client} />);
+  fireEvent.change(await screen.findByLabelText("Billing notes"), { target: { value: "asdf ;;;; 12345 !!!" } });
+  fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "10" } });
+  fireEvent.click(screen.getByRole("radio", { name: "warm" }));
+  window.localStorage.setItem(LOCALE_STORAGE_KEY, "ru");
+  window.dispatchEvent(new StorageEvent("storage", {
+    key: LOCALE_STORAGE_KEY, newValue: "ru", storageArea: window.localStorage,
+  }));
+  const ru = CLIENT_UPDATE_WRITER_MESSAGES.ru;
+  expect((await screen.findByLabelText(ru.fields.billingNotes) as HTMLTextAreaElement).value).toBe("asdf ;;;; 12345 !!!");
+  expect((screen.getByLabelText(ru.fields.billingAmount) as HTMLInputElement).value).toBe("10");
+  expect((screen.getByRole("radio", { name: ru.tone.warm }) as HTMLInputElement).checked).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: ru.prepaid_request.submit }));
+  await screen.findByText(byExactText("Уточните валюту платежа."));
+  expect((JSON.parse(calls.find((call) => call.key === routes.START)?.init.body as string) as { input: unknown }).input).toEqual({
+    billing_context: { notes: "asdf ;;;; 12345 !!!", amount: "10" },
+    tone: "warm", ui_locale: "ru",
+  });
+});
+
+
+it("replays the original Prepaid POST and idempotency key after switching UI language", async () => {
+  const ids = MODE_IDS.prepaid_request;
+  saveProductDraftScenario("client_update_writer", ids.scenarioId);
+  const { routes, queues } = bootAndHappyPathRoutes(ids, { text: "Please confirm the payment currency." });
+  const { client, calls } = makeClient({
+    ...queues,
+    [routes.RUNTIME_CONFIG]: [fullRuntimeConfigResponse(ids)],
+    [routes.QUOTA]: Array.from({ length: 4 }, () => quotaResponse(ids)),
+    [routes.START]: [errorResponse(500, "internal_error"), errorResponse(500, "internal_error"), startResponse()],
+  });
+  render(<ClientUpdateWriterProduct client={client} />);
+  fireEvent.change(await screen.findByLabelText("Billing notes"), { target: { value: "asdf ;;;; 12345 !!!" } });
+  fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "10" } });
+  fireEvent.click(screen.getByRole("button", { name: "Write request" }));
+  await screen.findByRole("button", { name: "Try again" });
+  const original = calls.find((call) => call.key === routes.START)!;
+  window.localStorage.setItem(LOCALE_STORAGE_KEY, "ru");
+  window.dispatchEvent(new StorageEvent("storage", {
+    key: LOCALE_STORAGE_KEY, newValue: "ru", storageArea: window.localStorage,
+  }));
+  fireEvent.click(await screen.findByRole("button", { name: "Попробовать ещё раз" }));
+  await screen.findByText(byExactText("Please confirm the payment currency."));
+  const starts = calls.filter((call) => call.key === routes.START);
+  expect(starts).toHaveLength(3);
+  expect(starts.every((call) => call.init.body === original.init.body)).toBe(true);
+  expect(starts.every((call) => idempotencyKeyOf(call) === idempotencyKeyOf(original))).toBe(true);
+  expect((JSON.parse(original.init.body as string) as { input: unknown }).input).toMatchObject({
+    ui_locale: "en",
+  });
+});

@@ -31,6 +31,8 @@ import jsonschema
 import pytest
 import sqlalchemy as sa
 from anytoolai_platform_api.bootstrap import build_runtime
+from anytoolai_platform_actions.structured_llm.cross_validation import PersuasiveTextCrossValidator
+from anytoolai_platform_core.structured_output.errors import StructuredOutputValidationError
 from anytoolai_platform_core.providers.adapters.fake import FakeProviderAdapter
 from anytoolai_platform_core.providers.models import ProviderResponse, ResolvedProviderRequest
 from anytoolai_platform_core.scenarios.checkpoints import RESULT_READY_CHECKPOINT_ID
@@ -690,3 +692,60 @@ def test_prepaid_request_start_rejects_schema_invalid_input_before_any_job_or_qu
     with transaction_boundary(session_factory) as session:
         for table in (scenario_sessions_table, jobs_table, guest_quota_usage_table):
             assert session.execute(sa.select(sa.func.count()).select_from(table)).scalar_one() == 0
+
+
+
+@pytest.mark.parametrize(
+    ("notes", "locale", "explicit", "expected", "wrong"),
+    [
+        ("Please request the agreed deposit.", "ru", None,
+         "Please confirm the payment currency.", "Por favor, confirme la moneda del pago."),
+        ("Necesito un anticipo.", "en", None,
+         "¿En qué moneda debo solicitar el pago?", "Please confirm the payment currency."),
+        ("asdf ;;;; 12345 !!!", "ru", None,
+         "Уточните валюту платежа.", "Please confirm the payment currency."),
+        ("Please request the deposit.", "ru", "es-MX",
+         "¿En qué moneda debo solicitar el pago?", "Please confirm the payment currency."),
+        ("asdf", None, None, "Please confirm the payment currency.", "Уточните валюту платежа."),
+    ],
+)
+def test_prepaid_real_mapping_enforces_language(notes, locale, explicit, expected, wrong) -> None:
+    registry = build_runtime(config_root=CONFIG_ROOT).config_registry
+    workflow = registry.get_workflow("client_update_writer.prepaid_request_v1")
+    assert workflow is not None
+    scenario_input = {"billing_context": {"notes": notes, "amount": "10"}, "tone": "neutral"}
+    if locale is not None:
+        scenario_input["ui_locale"] = locale
+    if explicit is not None:
+        scenario_input["constraints"] = {"language": explicit}
+    payload = resolve_step_input(
+        input_mapping=workflow.steps[0].input_mapping, scenario_input=scenario_input,
+        step_outputs={}, context={},
+    )
+    assert payload["context"] == scenario_input["billing_context"]
+    assert payload["constraints"].get("language") == explicit
+    validator = PersuasiveTextCrossValidator()
+    validator.validate(input_payload=payload, output={"text": expected})
+    with pytest.raises(StructuredOutputValidationError):
+        validator.validate(input_payload=payload, output={"text": wrong})
+
+
+def test_prepaid_historical_spanish_outputs_are_rejected() -> None:
+    suite = json.loads(
+        (REPO_ROOT / "tests/fixtures/client_update_writer_eval/dev_771_language.json").read_text(
+            encoding="utf-8",
+        )
+    )
+    case = suite["cases"][0]
+    registry = build_runtime(config_root=CONFIG_ROOT).config_registry
+    workflow = registry.get_workflow("client_update_writer.prepaid_request_v1")
+    assert workflow is not None
+    payload = resolve_step_input(
+        input_mapping=workflow.steps[0].input_mapping,
+        scenario_input={"billing_context": case["billing_context"], "tone": case["tone"]},
+        step_outputs={}, context={},
+    )
+    for text in case["historical_wrong_outputs"]:
+        with pytest.raises(StructuredOutputValidationError) as exc:
+            PersuasiveTextCrossValidator().validate(input_payload=payload, output={"text": text})
+        assert "language_mismatch:text:expected_en" in exc.value.reason
