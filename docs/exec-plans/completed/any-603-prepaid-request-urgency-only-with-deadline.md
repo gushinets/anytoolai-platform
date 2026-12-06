@@ -2,12 +2,12 @@
 
 ## Status
 
-- State: active
+- State: completed
 - Owner: agent
 - Created: 2026-10-10
-- Last updated: 2026-10-12
+- Last updated: 2026-12-04
 - Review date: 2026-10-12
-- Next action: merge PR #168 once CI is green; live acceptance in ANY-604.
+- Next action: None; merged, with live acceptance recorded in ANY-604.
 - Blocker: none
 
 ## Goal
@@ -30,3 +30,7 @@ Message-kind choice (ANY-602), `call_to_action`/A07, schemas/DSL/UI, live accept
 
 Text tests do not prove model behavior; only live runs (ANY-604) do, including a case with explicit
 urgency ("ASAP") to check it is preserved. ANY-602 is already in `main`.
+
+## Completion — 2026-12-04
+
+Linear issue status verified as Done. Archived without changing historical results or limitations.

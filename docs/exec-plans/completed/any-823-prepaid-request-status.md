@@ -2,13 +2,13 @@
 
 ## Status
 
-- State: active
+- State: completed
 - Owner: agent
 - Created: 2026-11-27
-- Last updated: 2026-11-27
+- Last updated: 2026-12-04
 - Review date: 2026-12-04
-- Next action: Owner review of the verified round 2 fix and acceptance evidence.
-- Blocker: None for live acceptance; canonical full-check previously had three environment-dependent runner failures.
+- Next action: None; Linear issue Done and round 2 live acceptance passed.
+- Blocker: None for live acceptance; historical full-check limitations retained below.
 
 ## Goal
 
@@ -30,8 +30,8 @@ Only the product-owned `client_update_writer.prepaid_request_compose_persuasive_
 
 ## Relevant evidence
 
-- [Historical acceptance report](../completed/any-604-prepaid-request-live-acceptance.md)
-- [Historical inputs and outputs](../completed/any-604-prepaid-request-live-acceptance.evidence.json)
+- [Historical acceptance report](any-604-prepaid-request-live-acceptance.md)
+- [Historical inputs and outputs](any-604-prepaid-request-live-acceptance.evidence.json)
 - [Architecture boundaries](../../architecture/platform-boundaries.md)
 
 ## Decision log
@@ -94,3 +94,7 @@ Result: **PASS 30/30**, tested source `206c60b0e890a7905401bf578b6fa5c6b57f04b1`
 All 30 exact browser submissions created one successful logical A06 and one canonical text-only artifact each. All 30 physical provider attempts succeeded with no retries; backend output, stored artifact, visible message and actual clipboard were identical per attempt. Review of every output confirms financial and work/payment-status requirements for the previous 18 inputs and agreement status/message-kind requirements for the 12 new inputs. All 27 Rule D outputs request payment; all three Rule B outputs ask to confirm the open timing without requesting payment. No invented dates or urgency. Language 30/30. Ledger estimated cost USD 0.3974252; median UI latency 6.36s. Earlier series remain unchanged; no model or production change required.
 
 **Current acceptance: 30/30 live PASS on the round 2 prompt.** Local checks passed in round 2 as recorded above. The evidence is ready for owner review; no GitHub writes or Linear status change performed for this series.
+
+## Completion — 2026-12-04
+
+Linear issue status verified as Done. Archived without changing historical results or limitations.

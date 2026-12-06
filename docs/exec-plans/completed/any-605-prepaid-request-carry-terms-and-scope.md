@@ -2,12 +2,12 @@
 
 ## Status
 
-- State: active
+- State: completed
 - Owner: agent
 - Created: 2026-11-19
-- Last updated: 2026-11-20
+- Last updated: 2026-12-04
 - Review date: 2026-11-20
-- Next action: ANY-608 live acceptance on A01/A02/A03/A05 + S5
+- Next action: None; parent verification recorded in ANY-589.
 - Blocker: none
 
 ## Goal
@@ -116,7 +116,13 @@ field and notes. The A01 balance trigger was added to the live checklist in ANY-
 
 None for implementation.
 
-## Follow-up debt
+## Follow-up (completed in ANY-608)
 
 ANY-608 live acceptance on A01/A02/A03/A05 + S5. Each of the three A01 messages must greet
 Елена by name and state that the balance is payable after delivery of both the final PDF and PPTX.
+
+## Completion — 2026-12-04
+
+Linear implementation issue is Done. The [ANY-608 live evidence](any-608-prepaid-live-acceptance.md)
+and [parent verification](any-589-prepaid-request-acceptance.md) record the passing formal criteria.
+Historical validation results and limitations above are preserved.
