@@ -226,3 +226,31 @@ and both product API suites passed 3,522 tests. Six forced semantic retry/exhaus
 passed. Offline replay through the current mappings passed all 49 original live texts and
 50 gap descriptions. Config, architecture, docs, generated-docs and production-file Ruff
 checks passed. No additional provider calls were made.
+
+## Fourth systematic review follow-up — 2026-12-07
+
+The previous source normalization conflated a client speaker label with an explicit name
+field. Separate the two roles: only an explicit name field may be removed from source
+evidence. Preserve every bare client value, independent of surrounding metadata. The
+output greeting/standalone-name exemptions remain unchanged.
+
+For a bare-client-labelled record, select language using complete field values rather
+than field keys. Sentence, newline and semicolon boundaries separate entries; the first
+structural colon introduces the value and the remaining value is preserved, including
+commas and inner colons. Use the longest meaningful content evidence, not a vote count
+over short metadata values. Equal-strength conflicting languages are unresolved. A
+competing labelled textual value alone cannot reverse an independently identified speaker
+language, and ambiguous inline fields with contradictory evidence remain unresolved rather
+than choosing another language. This is a bounded record grammar, not a semantic parser
+for arbitrary multilingual notes or a new fallback rule. Colon-delimited keys are labels
+in this grammar; an explicit language override is available if free-form roles are unclear.
+
+The initial regression matrix exposed 129 failures before the fix. The final focused
+matrix passed 449 cases including the real ProposalAI mapping and named greeting
+regressions. Both real product mappings exercise speaker-prefixed prose followed by
+metadata; the Prepaid review input with 100 EUR and Russian UI accepts Spanish and rejects
+English. The full scoped schema/cross-validation/Freelancer Suite/A06-path and both product
+API suites passed 3,744 tests. Six forced retry/exhaustion tests passed. Offline replay
+passed all 49 original live texts and 50 gap descriptions. Config, architecture,
+documentation, generated-docs and production-file Ruff checks passed. No additional
+provider calls were made.

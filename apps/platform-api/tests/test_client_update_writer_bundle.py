@@ -768,3 +768,34 @@ def test_prepaid_historical_spanish_outputs_are_rejected() -> None:
         with pytest.raises(StructuredOutputValidationError) as exc:
             PersuasiveTextCrossValidator().validate(input_payload=payload, output={"text": text})
         assert "language_mismatch:text:expected_en" in exc.value.reason
+
+
+
+@pytest.mark.parametrize("notes", [
+    "Client: Necesito un anticipo para empezar el proyecto. Amount: 100 EUR.",
+    "Total agreed payment amount: 100 EUR; Client: Necesito un anticipo para empezar el proyecto.",
+    "Client: Por favor, necesito un anticipo: 100 EUR. Deadline: Friday.",
+])
+def test_prepaid_real_mapping_preserves_speaker_language_with_metadata(notes: str) -> None:
+    registry = build_runtime(config_root=CONFIG_ROOT).config_registry
+    workflow = registry.get_workflow("client_update_writer.prepaid_request_v1")
+    assert workflow is not None
+    payload = resolve_step_input(
+        input_mapping=workflow.steps[0].input_mapping,
+        scenario_input={
+            "billing_context": {"notes": notes, "amount": "100 EUR"},
+            "tone": "neutral", "ui_locale": "ru",
+        },
+        step_outputs={}, context={},
+    )
+    validator = PersuasiveTextCrossValidator()
+    validator.validate(
+        input_payload=payload,
+        output={"text": "Por favor, abona el anticipo para empezar el proyecto."},
+    )
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        validator.validate(
+            input_payload=payload,
+            output={"text": "Please pay the deposit before the project starts."},
+        )
+    assert "language_mismatch:text:expected_es" in exc.value.reason

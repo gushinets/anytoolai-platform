@@ -270,3 +270,38 @@ def test_mapped_proposal_accepts_exact_declared_name_in_greeting(label: str, gre
             input_payload=payload,
             output={"text": "Bonjour François,\n\nI can document the integration requirements."},
         )
+
+
+
+def test_mapped_proposal_speaker_and_metadata_do_not_change_task_or_profile_language() -> None:
+    steps = yaml.safe_load(WORKFLOWS.read_text(encoding="utf-8"))["workflows"][0]["steps"]
+    inputs = {
+        "task_text": "Client: Necesito integrar el sistema con HubSpot. Budget: 100 EUR.",
+        "freelancer_positioning": "Я разрабатываю сайты для малого бизнеса.",
+    }
+    gap_input = resolve_step_input(
+        input_mapping=steps[0]["input_mapping"], scenario_input=inputs,
+        step_outputs={}, context={},
+    )
+    gap = {
+        "category": "experience_gap", "severity": "high",
+        "description": "В профиле не указан опыт интеграции с HubSpot.",
+    }
+    DetectIssuesByTaxonomyCrossValidator().validate(
+        input_payload=gap_input, output={"issues": [gap]},
+    )
+    payload = resolve_step_input(
+        input_mapping=steps[1]["input_mapping"], scenario_input=inputs,
+        step_outputs={"detect_gaps": {"issues": [gap]}}, context={},
+    )
+    validator = PersuasiveTextCrossValidator()
+    validator.validate(
+        input_payload=payload,
+        output={"text": "Puedo revisar los requisitos y documentar las limitaciones de la integración."},
+    )
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        validator.validate(
+            input_payload=payload,
+            output={"text": "I can review the requirements and document the integration limitations."},
+        )
+    assert "language_mismatch:text:expected_es" in exc.value.reason

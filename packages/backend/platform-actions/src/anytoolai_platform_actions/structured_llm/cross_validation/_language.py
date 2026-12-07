@@ -52,13 +52,13 @@ _CURRENCIES = frozenset(
 _TECH_TOKEN = re.compile(r"\b(?:[A-Z]{2,}[a-z]?|[A-Za-z]+[A-Z][A-Za-z]+|[A-Za-z]+\d+[\w.-]*)\b")
 _QUOTED = re.compile(r'"([^"\n]+)"|“([^”\n]+)”|«([^»\n]+)»|„([^“\n]+)“')
 _PASSAGE = re.compile(r"(?<=[.!?。！？])\s+|[。！？]|\n+")
-# Explicit field labels, not capitalization or inferred entities. Values are bounded
-# by field/clause punctuation; a spaced dash is also a documented declaration form.
-_NAME_DECLARATION = re.compile(
+# Field syntax only: an explicit name label is metadata, a bare client label
+# may introduce authored speech. The captured value is not necessarily a name.
+_CLIENT_OR_NAME_FIELD = re.compile(
     r"(?:^|(?<=[\r\n.!?;,:。！？；，：]))[^\S\r\n]*"
-    r"(?i:(?P<name_label>client[^\S\r\n]+name|name)|client|клиент)"
+    r"(?i:(?P<name_label>client[^\S\r\n]+name|name)|(?P<client_label>client|клиент))"
     r"(?:[^\S\r\n]*[:：]|[^\S\r\n]+[-–—][^\S\r\n]+)[^\S\r\n]*"
-    r"(?P<name>[^\r\n.!?;,:。！？；，：]+)"
+    r"(?P<value>[^\r\n.!?;,:。！？；，：]+)"
 )
 
 _PUNCTUATION_RUN = re.compile(r"[^\w\s]+")
@@ -180,18 +180,24 @@ def source_language(text: str, *, field: str, allow_unresolved: bool = False) ->
     """Return None for low-information text; permit abstention only for missing-task recovery."""
     if _low_information(text):
         return None
-    # Explicit name fields are data, not the language of the requested work.
-    authored = _NAME_DECLARATION.sub(" ", text)
-    if _low_information(authored):
-        # A bare client label may be a speaker prefix, not a name field.
-        # Do not erase the only authored request on that assumption.
-        authored = _NAME_DECLARATION.sub(
-            lambda match: " " if match.group("name_label") else match.group(),
-            text,
-        )
+    # Only explicit name fields are metadata. A bare Client label may
+    # introduce a speaker: never erase its value, regardless of other fields.
+    record = False
+
+    def normalize_field(match: re.Match[str]) -> str:
+        nonlocal record
+        if match.group("name_label"):
+            return " "
+        record = True
+        return " " + match.group("client_label") + ": " + match.group("value")
+
+    authored = _CLIENT_OR_NAME_FIELD.sub(normalize_field, text)
     # Unmarked code-like words alone are ambiguous, not authored language evidence.
     code_only = all(_is_currency_code(word) for word in _WORD.findall(authored))
-    language = None if code_only or _low_information(authored) else _identify(authored)
+    if code_only or _low_information(authored):
+        language = None
+    else:
+        language = _record_language(authored) if record else _identify(authored)
     if language is None and not allow_unresolved:
         raise _cross_validation_error(f"language_source_unresolved:{field}")
     return language
@@ -252,19 +258,70 @@ def _clause_spans(passage: str) -> Iterable[tuple[int, int]]:
     yield start, len(passage)
 
 
+def _record_language(text: str) -> str | None:
+    """Use complete record values, not field keys, as source-language evidence."""
+    candidates: list[tuple[int, str, bool]] = []
+    speaker_languages: set[str] = set()
+    for passage in _PASSAGE.split(text):
+        for entry in re.split(r"[;；]+", passage):
+            # Only the first structural colon introduces a field. Everything
+            # after it is content, including commas and inner colons.
+            spans = list(_clause_spans(entry))
+            field_starts = [
+                start for (_, end), (start, _) in zip(spans, spans[1:], strict=False)
+                if entry[end:start] in (":", "：")
+            ]
+            field_start = field_starts[0] if field_starts else None
+            value = entry if field_start is None else entry[field_start:]
+            if _low_information(value):
+                continue
+            field_match = _CLIENT_OR_NAME_FIELD.match(entry)
+            speaker = field_match is not None and field_match.group("client_label") is not None
+            if speaker:
+                language = _identify(value)
+                # An inner colon might introduce another inline field. Do not
+                # let that ambiguous interpretation reverse a clear speaker vote.
+                if len(field_starts) > 1:
+                    initial = field_match.group("value")
+                    initial_language = _identify(
+                        initial, short_passage=len(_WORD.findall(initial)) < _MIN_PASSAGE_WORDS,
+                    )
+                    if initial_language is not None and language != initial_language:
+                        return None
+                if language is not None:
+                    speaker_languages.add(language)
+            candidates.append((
+                len(_WORD.findall(_language_evidence(value))), value,
+                speaker or field_start is None,
+            ))
+    if not candidates:
+        return None
+    # Independent short metadata values must not accumulate votes against
+    # longer authored prose. Equal strongest conflicting votes are unresolved.
+    longest = max(size for size, _, _ in candidates)
+    strongest = [(value, primary) for size, value, primary in candidates if size == longest]
+    languages = {_identify(value) for value, _ in strongest} - {None}
+    if len(languages) > 1:
+        return None
+    language = next(iter(languages), None) or _identify(" ".join(value for value, _ in strongest))
+    # Another labelled value can itself contain prose (e.g. a textual date).
+    # It is not proof that an independently identified speaker used its language.
+    if speaker_languages - {language} and not any(primary for _, primary in strongest):
+        return None
+    return language
+
+
 def _without_declared_names(text: str, sources: tuple[str, ...]) -> str:
     # shortcut: explicit declarations only, until structured name data exists.
-    declarations = [
-        match for source in sources for match in _NAME_DECLARATION.finditer(source)
-    ]
-    names = {match.group("name").strip() for match in declarations if match.group("name").strip()}
+    fields = [match for source in sources for match in _CLIENT_OR_NAME_FIELD.finditer(source)]
+    names = {match.group("value").strip() for match in fields if match.group("value").strip()}
     if not names:
         return text
     evidence = list(text)
     # A bare Client label is also a speaker prefix; only explicit name fields
     # qualify for the existing standalone-name exception outside the address.
     explicit_names = {
-        match.group("name").strip() for match in declarations if match.group("name_label")
+        match.group("value").strip() for match in fields if match.group("name_label")
     }
     for start, end in _clause_spans(text):
         if text[start:end].strip() in explicit_names:

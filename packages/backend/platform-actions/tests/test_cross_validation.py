@@ -3111,3 +3111,82 @@ def test_client_speaker_label_does_not_exempt_foreign_body_clause(separator, phr
             "en", field="text",
             sources=(f"Client: {phrase}. Please confirm the payment currency.",),
         )
+
+
+
+@pytest.mark.parametrize(("speaker", "message", "language"), [
+    ("Client:", "Necesito un anticipo para empezar el proyecto", "es"),
+    ("Client:", "Necesito un anticipo", "es"),
+    ("Client:", "Quiero empezar", "es"),
+    ("Client:", "Please request the deposit", "en"),
+    ("Client:", "Need deposit", "en"),
+    ("клиент —", "Пожалуйста, уточните валюту платежа", "ru"),
+    ("Client:", "Пожалуйста, уточните валюту платежа", "ru"),
+])
+@pytest.mark.parametrize("metadata", [
+    "Amount: 100 EUR",
+    "Total agreed payment amount: 100 EUR",
+    "Amount: 100 EUR. Deadline: Friday",
+    "Sum: 100 EUR; Preferred invoice date: 2026-12-01",
+    "Montant total à payer: 100 EUR",
+])
+@pytest.mark.parametrize("separator", [". ", "; ", "\n"])
+@pytest.mark.parametrize("metadata_first", [False, True])
+def test_speaker_language_survives_structured_metadata(
+    speaker, message, language, metadata, separator, metadata_first,
+) -> None:
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import source_language
+
+    fields = [f"{speaker} {message}", metadata]
+    if metadata_first:
+        fields.reverse()
+    assert source_language(separator.join(fields) + ".", field="notes") == language
+
+
+@pytest.mark.parametrize("message", [
+    "Necesito un anticipo: 100 EUR",
+    "Hello, necesito un anticipo: 100 EUR",
+    "Por favor, necesito un anticipo: 100 EUR",
+    "Hola, quiero empezar, necesito un anticipo",
+])
+def test_complete_speaker_value_remains_language_evidence(message: str) -> None:
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import source_language
+
+    assert source_language(f"Client: {message}. Deadline: Friday.", field="notes") == "es"
+
+
+def test_ambiguous_speaker_value_does_not_inherit_metadata_language() -> None:
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import source_language
+
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        source_language("Client: website. Amount: 100 EUR.", field="notes")
+    assert "language_source_unresolved:notes" in exc.value.reason
+
+
+def test_equally_informative_conflicting_speaker_values_fail_closed() -> None:
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import source_language
+
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        source_language("Client: Quiero empezar. Client: Need deposit.", field="notes")
+    assert "language_source_unresolved:notes" in exc.value.reason
+
+
+
+def test_conflicting_textual_metadata_cannot_reverse_speaker_language() -> None:
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import source_language
+
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        source_language("Client: Quiero empezar. Date: Monday of next week.", field="notes")
+    assert "language_source_unresolved:notes" in exc.value.reason
+
+
+
+def test_ambiguous_inline_metadata_cannot_reverse_speaker_language() -> None:
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import source_language
+
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        source_language(
+            "Client: Necesito un anticipo, Total agreed payment amount: 100 EUR.",
+            field="notes",
+        )
+    assert "language_source_unresolved:notes" in exc.value.reason
