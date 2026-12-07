@@ -10,7 +10,7 @@ from typing import Any
 
 from langdetect.detector_factory import PROFILES_DIRECTORY, DetectorFactory
 from langdetect.lang_detect_exception import LangDetectException
-from lingua import LanguageDetector, LanguageDetectorBuilder
+from lingua import ConfidenceValue, LanguageDetector, LanguageDetectorBuilder
 
 from ._shared import _cross_validation_error
 
@@ -20,27 +20,33 @@ _KEYBOARD_RUN = re.compile(
     r"(?:asdf(?:ghjkl)?|qwerty(?:uiop)?|zxcv(?:bnm)?|фыва(?:пролдж)?|йцук(?:енгшщз)?)",
     re.I,
 )
+# ISO 4217 List One (SIX maintenance agency), snapshot 2026-09-17.
+# https://www.six-group.com/dam/download/financial-information/data-center/iso-currrency/lists/list-one.xml
 _CURRENCIES = frozenset(
     {
-        "USD",
-        "EUR",
-        "RUB",
-        "GBP",
-        "CAD",
-        "AUD",
-        "CHF",
-        "JPY",
-        "CNY",
-        "INR",
-        "BRL",
-        "MXN",
-        "PLN",
-        "SEK",
-        "NOK",
-        "DKK",
-        "UAH",
-        "KZT",
-        "AED",
+        "AED", "AFN", "ALL", "AMD", "AOA", "ARS", "AUD", "AWG",
+        "AZN", "BAM", "BBD", "BDT", "BHD", "BIF", "BMD", "BND",
+        "BOB", "BOV", "BRL", "BSD", "BTN", "BWP", "BYN", "BZD",
+        "CAD", "CDF", "CHE", "CHF", "CHW", "CLF", "CLP", "CNY",
+        "COP", "COU", "CRC", "CUP", "CVE", "CZK", "DJF", "DKK",
+        "DOP", "DZD", "EGP", "ERN", "ETB", "EUR", "FJD", "FKP",
+        "GBP", "GEL", "GHS", "GIP", "GMD", "GNF", "GTQ", "GYD",
+        "HKD", "HNL", "HTG", "HUF", "IDR", "ILS", "INR", "IQD",
+        "IRR", "ISK", "JMD", "JOD", "JPY", "KES", "KGS", "KHR",
+        "KMF", "KPW", "KRW", "KWD", "KYD", "KZT", "LAK", "LBP",
+        "LKR", "LRD", "LSL", "LYD", "MAD", "MDL", "MGA", "MKD",
+        "MMK", "MNT", "MOP", "MRU", "MUR", "MVR", "MWK", "MXN",
+        "MXV", "MYR", "MZN", "NAD", "NGN", "NIO", "NOK", "NPR",
+        "NZD", "OMR", "PAB", "PEN", "PGK", "PHP", "PKR", "PLN",
+        "PYG", "QAR", "RON", "RSD", "RUB", "RWF", "SAR", "SBD",
+        "SCR", "SDG", "SEK", "SGD", "SHP", "SLE", "SOS", "SRD",
+        "SSP", "STN", "SVC", "SYP", "SZL", "THB", "TJS", "TMT",
+        "TND", "TOP", "TRY", "TTD", "TWD", "TZS", "UAH", "UGX",
+        "USD", "USN", "UYI", "UYU", "UYW", "UZS", "VED", "VES",
+        "VND", "VUV", "WST", "XAD", "XAF", "XAG", "XAU", "XBA",
+        "XBB", "XBC", "XBD", "XCD", "XCG", "XDR", "XOF", "XPD",
+        "XPF", "XPT", "XSU", "XTS", "XUA", "XXX", "YER", "ZAR",
+        "ZMW", "ZWG",
     }
 )
 _TECH_TOKEN = re.compile(r"\b(?:[A-Z]{2,}[a-z]?|[A-Za-z]+[A-Z][A-Za-z]+|[A-Za-z]+\d+[\w.-]*)\b")
@@ -56,10 +62,8 @@ _SUBSTANTIVE_PASSAGE_WORDS = 6
 _SHORT_PASSAGE_CONFIDENCE = 0.45
 _SHORT_PASSAGE_MARGIN = 0.15
 _SECONDARY_MIN_CONFIDENCE = 0.95
+_MIN_SECONDARY_FRAGMENT_WORDS = 2
 _SECONDARY_MIN_LINGUA_SCORE = 0.05
-_MAX_LABEL_WORDS = 4
-_MAX_SHORT_LABEL_PART = 3
-_MAX_ACRONYM_LENGTH = 5
 
 
 @lru_cache(maxsize=1)
@@ -79,13 +83,6 @@ def _is_currency_code(word: str) -> bool:
     return word.upper() in _CURRENCIES
 
 
-def _low_information(text: str) -> bool:
-    return all(
-        _is_currency_code(word) or _KEYBOARD_RUN.fullmatch(word)
-        for word in _WORD.findall(text)
-    )
-
-
 def _next_to_amount(text: str, index: int, direction: int) -> bool:
     while 0 <= index < len(text):
         char = text[index]
@@ -95,26 +92,35 @@ def _next_to_amount(text: str, index: int, direction: int) -> bool:
     return False
 
 
+def _amount_code(text: str, match: re.Match[str]) -> bool:
+    return _is_currency_code(match.group()) and (
+        _next_to_amount(text, match.start() - 1, -1)
+        or _next_to_amount(text, match.end(), 1)
+    )
+
+
+def _low_information(text: str) -> bool:
+    # Bare lowercase code-like words (e.g. "all", "try") are not proof of noise.
+    return all(
+        _KEYBOARD_RUN.fullmatch(match.group())
+        or (_is_currency_code(match.group()) and match.group().isupper())
+        or _amount_code(text, match)
+        for match in _WORD.finditer(text)
+    )
+
+
 def _language_evidence(text: str) -> str:
     def remove_amount_code(match: re.Match[str]) -> str:
         # A known code next to an amount is language-neutral, regardless of case;
         # ordinary words such as "rub" elsewhere are left intact.
-        word = match.group()
-        if _is_currency_code(word) and (
-            _next_to_amount(text, match.start() - 1, -1)
-            or _next_to_amount(text, match.end(), 1)
-        ):
-            return " "
-        return word
+        return " " if _amount_code(text, match) else match.group()
 
     # Acronyms and mixed-case tools are not natural-language evidence.
     cleaned = _TECH_TOKEN.sub(" ", _WORD.sub(remove_amount_code, text))
     return cleaned if _WORD.search(cleaned) else text
 
 
-def _identify(text: str, *, short_passage: bool = False) -> str | None:
-    cleaned = _language_evidence(text)
-    scores = _detector().compute_language_confidence_values(cleaned)
+def _decisive_primary(scores: list[ConfidenceValue], *, short_passage: bool) -> str | None:
     if not scores:
         return None
     best = scores[0]
@@ -123,17 +129,31 @@ def _identify(text: str, *, short_passage: bool = False) -> str | None:
     min_margin = _SHORT_PASSAGE_MARGIN if short_passage else _MIN_MARGIN
     if best.value >= min_confidence and best.value - second >= min_margin:
         return best.language.iso_code_639_1.name.lower()
+    return None
+
+
+def _secondary_scores(text: str) -> list[Any]:
+    detector = _secondary_detector().create()
+    detector.append(text)
+    try:
+        return detector.get_probabilities()
+    except LangDetectException:
+        return []
+
+
+def _identify(text: str, *, short_passage: bool = False) -> str | None:
+    cleaned = _language_evidence(text)
+    scores = _detector().compute_language_confidence_values(cleaned)
+    identified = _decisive_primary(scores, short_passage=short_passage)
+    if identified is not None:
+        return identified
 
     # A second model can resolve a close decision on short prose, but must agree
     # with a near-leading Lingua candidate. Never narrow the primary language set.
-    if short_passage or len(_WORD.findall(cleaned)) < _MIN_PASSAGE_WORDS:
+    if not scores or short_passage or len(_WORD.findall(cleaned)) < _MIN_PASSAGE_WORDS:
         return None
-    detector = _secondary_detector().create()
-    detector.append(cleaned)
-    try:
-        alternative = next(iter(detector.get_probabilities()), None)
-    except LangDetectException:
-        alternative = None
+    best = scores[0]
+    alternative = next(iter(_secondary_scores(cleaned)), None)
     if alternative is None:
         return None
     language = _primary(alternative.lang)
@@ -151,7 +171,9 @@ def source_language(text: str, *, field: str, allow_unresolved: bool = False) ->
     """Return None for low-information text; permit abstention only for missing-task recovery."""
     if _low_information(text):
         return None
-    language = _identify(text)
+    # Unmarked code-like words alone are ambiguous, not authored language evidence.
+    code_only = all(_is_currency_code(word) for word in _WORD.findall(text))
+    language = None if code_only else _identify(text)
     if language is None and not allow_unresolved:
         raise _cross_validation_error(f"language_source_unresolved:{field}")
     return language
@@ -212,63 +234,75 @@ def _clause_spans(passage: str) -> Iterable[tuple[int, int]]:
     yield start, len(passage)
 
 
-def _grounded_label(span: str, sources: tuple[str, ...]) -> bool:
-    label = span.strip()
-    words = label.split()
-    if not words or len(words) > _MAX_LABEL_WORDS:
+def _declared_name(span: str, sources: tuple[str, ...]) -> bool:
+    name = span.strip()
+    if not name:
         return False
-
-    def name_part(word: str) -> bool:
-        return word[0].isupper() and (not word.isupper() or len(word) <= _MAX_ACRONYM_LENGTH)
-
-    # Isolated, short name-like labels are not prose evidence if grounded verbatim
-    # in the inputs. Internal short connectors allow names such as "Café de Paris".
-    name_like = (
-        name_part(words[0]) and name_part(words[-1])
-        and (len(words) == 1 or any(not word.isupper() for word in words))
-        and all(
-            name_part(word) or (word.islower() and len(word) <= _MAX_SHORT_LABEL_PART)
-            for word in words[1:-1]
-        )
-    )
-    uncased_label = (
-        label.isalpha() and label.upper() == label.lower()
-        and len(label) <= _MAX_SHORT_LABEL_PART
-    )
-    return (name_like or uncased_label) and any(
-        re.search(r"(?<!\w)" + re.escape(label) + r"(?!\w)", source)
-        for source in sources
-    )
+    # shortcut: only explicitly declared names qualify, until structured name data exists.
+    # Verbatim occurrence and capitalization alone cannot distinguish prose from names.
+    pattern = r"(?:^|[\n.!?;,])\s*(?i:(?:client\s+)?name)\s*:\s*" + re.escape(name)
+    pattern += r"(?=\s*(?:$|[\n;.!?,]))"
+    return any(re.search(pattern, source) for source in sources)
 
 
-def _without_grounded_labels(text: str, sources: tuple[str, ...]) -> str:
+def _without_declared_names(text: str, sources: tuple[str, ...]) -> str:
     spans = list(_clause_spans(text))
     if not sources or len(spans) <= 1:
         return text
     evidence = list(text)
     for start, end in spans:
-        if _grounded_label(text[start:end], sources):
+        if _declared_name(text[start:end], sources):
             evidence[start:end] = " " * (end - start)
     return "".join(evidence)
 
 
+def _brief_fragment_conflicts(span: str, expected: str) -> bool:
+    cleaned = _language_evidence(span)
+    scores = _detector().compute_language_confidence_values(cleaned)
+    if not scores:
+        return False
+    target = max(
+        (score.value for score in scores
+         if _matches_language(score.language.iso_code_639_1.name.lower(), expected)),
+        default=0.0,
+    )
+    # A fragment need not independently prove its language when the containing
+    # passage already does. Reject only positive evidence against that language.
+    if target >= _MIN_CONFIDENCE or _matches_language(
+        scores[0].language.iso_code_639_1.name.lower(), expected
+    ):
+        return False
+    detected = _decisive_primary(scores, short_passage=True)
+    if detected is not None:
+        return not _matches_language(detected, expected)
+    if (
+        len(_WORD.findall(cleaned)) < _MIN_SECONDARY_FRAGMENT_WORDS
+        or scores[0].value - target < _MIN_MARGIN
+    ):
+        return False
+    # A model cannot exclude languages it does not represent, or distinguish
+    # Norwegian variants when it only represents the macrolanguage.
+    secondary_target = "no" if expected in ("nb", "nn") else expected
+    if not any(
+        _primary(code) == secondary_target for code in _secondary_detector().get_lang_list()
+    ):
+        return False
+    # The models need not agree on which other language it is, only that it is
+    # not the requested one. Weak disagreement alone is insufficient.
+    return sum(
+        score.prob for score in _secondary_scores(cleaned)
+        if _primary(score.lang) != secondary_target
+    ) >= _SECONDARY_MIN_CONFIDENCE
+
+
 def _span_conflicts(span: str, expected: str, *, fragment: bool = False) -> bool:
     word_count = len(_WORD.findall(span))
+    if fragment and len(_WORD.findall(_language_evidence(span))) < _SUBSTANTIVE_PASSAGE_WORDS:
+        return _brief_fragment_conflicts(span, expected)
     detected = _identify(span, short_passage=word_count < _MIN_PASSAGE_WORDS)
     if detected is None:
         return word_count >= _SUBSTANTIVE_PASSAGE_WORDS
-    if _matches_language(detected, expected):
-        return False
-    if fragment and word_count == 1:
-        # An isolated token may be a shared word or name. It does not prove a mismatch
-        # when the same detector gives the expected language meaningful support.
-        scores = _detector().compute_language_confidence_values(_language_evidence(span))
-        return not any(
-            _matches_language(score.language.iso_code_639_1.name.lower(), expected)
-            and score.value >= _MIN_CONFIDENCE
-            for score in scores
-        )
-    return True
+    return not _matches_language(detected, expected)
 
 
 def require_language(
@@ -285,7 +319,7 @@ def require_language(
         quote = next(group for group in match.groups() if group is not None)
         return " " if any(quote in source for source in source_texts) else match.group(0)
 
-    authored = _without_grounded_labels(_QUOTED.sub(remove_grounded_quote, text), source_texts)
+    authored = _without_declared_names(_QUOTED.sub(remove_grounded_quote, text), source_texts)
     reason = (
         f"language_mismatch:{field}:expected_{expected}; "
         "restate the full answer preserving source facts"

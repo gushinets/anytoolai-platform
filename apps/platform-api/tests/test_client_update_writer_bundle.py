@@ -710,6 +710,12 @@ def test_prepaid_request_start_rejects_schema_invalid_input_before_any_job_or_qu
         ("15 000 rub", "ru", None,
          "Пожалуйста, внесите предоплату в размере 15 000 RUB.",
          "Please pay the deposit of 15 000 RUB."),
+        *[
+            (f"15 000 {code}", "ru", None,
+             f"Пожалуйста, внесите предоплату в размере 15 000 {code}.",
+             f"Please pay the deposit of 15 000 {code}.")
+            for code in ("NZD", "HKD", "TRY", "SGD", "ZAR", "IDR", "ILS", "SAR")
+        ],
         ("Please request the deposit.", "ru", "es-MX",
          "¿En qué moneda debo solicitar el pago?", "Please confirm the payment currency."),
         ("asdf", None, None, "Please confirm the payment currency.", "Уточните валюту платежа."),

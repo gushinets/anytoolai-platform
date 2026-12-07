@@ -171,3 +171,33 @@ tests were rerun afterwards. Offline replay of the exact 49 previously accepted 
 and 50 gap descriptions against the current real workflow mappings and validators passed
 without any additional provider calls. The earlier live series is not a new live run on this
 source revision.
+
+## Second systematic review follow-up — 2026-12-07
+
+All four findings reproduced; the previous isolated-name and partial-code approaches above
+are superseded. The closed currency vocabulary is the official ISO 4217 List One snapshot
+published 2026-09-17 (178 codes). Every known amount-adjacent code is language-neutral
+irrespective of casing; bare uppercase currency notation is neutral, while unmarked lower-
+or mixed-case code-only words are ambiguous. Authored words outside monetary context are
+not removed. The snapshot requires maintenance when ISO publishes changes.
+
+Whole-text and substantive-span validation remains affirmative. Brief structural clauses use
+target contradiction rather than an independent weak winner: a plausible target vote is
+not evidence of a foreign clause; without such support, a strong primary vote or corroboration
+from the second detector is required. The secondary model must represent the target
+(and its coarse Norwegian label cannot exclude either specific variant).
+Name-shaped source substrings no longer receive an
+exemption: only verbatim quotations or explicitly declared source name values are masked in
+detector evidence. Free-text name inference is deliberately not implemented; the remaining
+statistical boundary includes short ambiguous phrases and undeclared names in other scripts.
+The tracked frontend locale contract now describes ProposalAI's independent override and the
+request-snapshotted Prepaid fallback.
+
+Regression tests exposed 82 failures before the fixes and one unsupported-secondary-language
+failure during calibration. The final combined schema, cross-validation, Freelancer Suite,
+ProposalAI A06-path and both product API suites passed 3,295 tests (60 API cases), including
+all 178 ISO codes in three cases and five monetary layouts, both cited English clauses,
+all four title-cased foreign phrases, and real mapped A04/A06 validation. Six forced
+retry/exhaustion tests passed. Config, architecture, documentation, generated-docs and
+production-file Ruff checks passed. Offline replay against actual mappings passed all 49
+original live texts and 50 gap descriptions. No additional provider calls were made.

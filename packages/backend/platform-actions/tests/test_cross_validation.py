@@ -2835,9 +2835,10 @@ def test_missing_task_recovery_does_not_allow_ambiguous_task_fallback() -> None:
 @pytest.mark.parametrize("currency", [
     "USD", "EUR", "RUB", "GBP", "CAD", "AUD", "CHF", "JPY", "CNY", "INR",
     "BRL", "MXN", "PLN", "SEK", "NOK", "DKK", "UAH", "KZT", "AED",
+    "NZD", "HKD", "TRY", "SGD", "ZAR", "IDR", "ILS", "SAR",
 ])
 @pytest.mark.parametrize("case", [str.upper, str.lower, str.title])
-@pytest.mark.parametrize("amount", ["15 000 {code}", "{code} 1,500.50", "15000{code}", "{code}"])
+@pytest.mark.parametrize("amount", ["15 000 {code}", "{code} 1,500.50", "15000{code}"])
 def test_currency_only_notes_are_language_neutral(currency, case, amount) -> None:
     payload = {
         "context": {"notes": amount.format(code=case(currency))},
@@ -2853,6 +2854,8 @@ def test_currency_only_notes_are_language_neutral(currency, case, amount) -> Non
     "Need a deposit of 15 000 eur",
     "Need a deposit of 15 000 EUR",
     "Please rub the surface gently.",
+    "Please try to confirm the payment.",
+    "All prices include tax.",
 ])
 def test_authored_prose_with_currency_like_tokens_does_not_use_ui_fallback(notes: str) -> None:
     PersuasiveTextCrossValidator().validate(
@@ -2892,6 +2895,8 @@ def test_separated_foreign_clause_never_becomes_copyable(separator: str, tail: s
         ("Payment is 1,500.50 EUR (50% of the agreed total); the balance is due after delivery.", "en"),
         ("Hola, Elena: Por favor, abona el anticipo de 15 000 RUB; los datos de pago estarán en una factura aparte.", "es"),
         ("Please pay the deposit; I'll send payment details in a separate invoice.", "en"),
+        ("I have no Shopify Plus experience; however, I can document limitations.", "en"),
+        ("I will document limitations, risks, and exclusions.", "en"),
         ("Veuillez confirmer la devise du paiement ; les coordonnées de paiement figureront sur une facture séparée.", "fr"),
         ("Bitte bestätigen Sie die Währung der Zahlung; die Zahlungsdaten stehen auf einer separaten Rechnung.", "de"),
         ("Per favore, confermi la valuta del pagamento; i dati di pagamento saranno indicati in una fattura separata.", "it"),
@@ -2963,7 +2968,10 @@ def test_grounded_names_are_not_foreign_clauses(name: str) -> None:
     )
 
 
-@pytest.mark.parametrize("foreign_text", ["Muchas gracias", "MUCHAS GRACIAS"])
+@pytest.mark.parametrize("foreign_text", [
+    "Muchas gracias", "MUCHAS GRACIAS", "Muchas Gracias",
+    "Bitte Bestätigen", "Merci Beaucoup", "Por Favor",
+])
 def test_grounded_prose_is_not_treated_as_a_name_without_quotation(foreign_text: str) -> None:
     with pytest.raises(StructuredOutputValidationError):
         PersuasiveTextCrossValidator().validate(
@@ -2973,3 +2981,42 @@ def test_grounded_prose_is_not_treated_as_a_name_without_quotation(foreign_text:
             },
             output={"text": f"Please confirm the payment currency; {foreign_text}"},
         )
+
+
+@pytest.mark.parametrize("notes", ["try", "all", "eur", "rub", "Mad"])
+def test_bare_case_ambiguous_currency_codes_do_not_enable_fallback(notes: str) -> None:
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        PersuasiveTextCrossValidator().validate(
+            input_payload={
+                "context": {"notes": notes},
+                "constraints": {"language_source_field": "notes", "fallback_language": "ru"},
+            },
+            output={"text": LANGUAGE_MESSAGES["ru"]},
+        )
+    assert "language_source_unresolved:notes" in exc.value.reason
+
+
+def test_all_iso_4217_codes_are_neutral_in_monetary_context() -> None:
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import (
+        _CURRENCIES, _language_evidence, source_language,
+    )
+
+    assert len(_CURRENCIES) == 178
+    for code in _CURRENCIES:
+        assert source_language(code, field="notes") is None
+        for token in (code, code.lower(), code.title()):
+            for amount in (f"15 000 {token}", f"{token} 1,500.50", f"15000{token}",
+                           f"{token}15000", f"+$15000 {token}"):
+                assert source_language(amount, field="notes") is None, amount
+                assert _language_evidence(f"Please pay {amount}.") == (
+                    f"Please pay {amount.replace(token, ' ')}."
+                ), amount
+
+
+def test_brief_clause_does_not_use_a_detector_without_target_language() -> None:
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import (
+        _brief_fragment_conflicts,
+    )
+
+    # "Ka kopo" is Tswana ("please"); the secondary detector has no Tswana model.
+    assert not _brief_fragment_conflicts("Ka kopo", "tn")

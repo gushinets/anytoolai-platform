@@ -218,3 +218,30 @@ def test_ambiguous_single_word_task_does_not_use_english_fallback() -> None:
             output={"text": "I can help with your project and prepare the deliverables."},
         )
     assert "language_source_unresolved:task_text" in exc.value.reason
+
+
+@pytest.mark.parametrize("text", [
+    "I have no Shopify Plus experience; however, I can document limitations.",
+    "I will document limitations, risks, and exclusions.",
+])
+def test_mapped_proposal_and_gap_allow_weak_same_language_fragments(text: str) -> None:
+    steps = yaml.safe_load(WORKFLOWS.read_text(encoding="utf-8"))["workflows"][0]["steps"]
+    inputs = {
+        "task_text": "Please document limitations of the Shopify Plus integration.",
+        "freelancer_positioning": "I have no Shopify Plus experience but can document limitations.",
+    }
+    gap_input = resolve_step_input(
+        input_mapping=steps[0]["input_mapping"], scenario_input=inputs,
+        step_outputs={}, context={},
+    )
+    gap = {"category": "experience_gap", "severity": "high", "description": text}
+    DetectIssuesByTaxonomyCrossValidator().validate(
+        input_payload=gap_input, output={"issues": [gap]},
+    )
+    proposal_input = resolve_step_input(
+        input_mapping=steps[1]["input_mapping"], scenario_input=inputs,
+        step_outputs={"detect_gaps": {"issues": [gap]}}, context={},
+    )
+    PersuasiveTextCrossValidator().validate(
+        input_payload=proposal_input, output={"text": text},
+    )
