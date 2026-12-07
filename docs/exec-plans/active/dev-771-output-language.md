@@ -3,10 +3,10 @@
 - State: active
 - Owner: agent
 - Created: 2026-12-06
-- Last updated: 2026-12-06
+- Last updated: 2026-12-07
 - Review date: 2026-12-07
-- Next action: resolve baseline environment blockers and verify clean live deployment; then run independent acceptance series.
-- Blocker: baseline environment runner failures, clean committed source revision and independent live acceptance remain.
+- Next action: coordinator review of live evidence and disposition of the separate ProposalAI semantic caveat; resolve baseline environment blockers.
+- Blocker: repository-wide gates remain uncertified; coordinator acceptance pending.
 - Base revision: b528197fa9e91c142ea7d57ebb26cd9c1ba5e07a
 - Goal: reject wrong-language ProposalAI gap descriptions and proposal text, and Prepaid messages before publication.
 - Contract: explicit A06 language wins over source language; only positively low-information sources may use a fallback. Proposal gap language follows the profile, missing-input notices may use the task. Prepaid fallback is the submitted UI locale, then English.
@@ -18,7 +18,7 @@
 - [x] Add shared validation, typed input options and regression tests.
 - [x] Wire product workflows/prompts and Prepaid locale serialization.
 - [ ] Run local regression and repository checks.
-- [ ] Verify independent live acceptance series with deployed revision and ledger evidence.
+- [x] Verify independent live language acceptance series with deployed revision and ledger evidence; separate semantic caveats recorded below.
 
 Historical evidence: English ProposalAI P02 inputs produced Spanish gap descriptions; P04 English inputs produced Spanish proposal text. English Prepaid notes produced Spanish messages. Russian UI with notes `asdf ;;;; 12345 !!!` and amount `10` produced an English clarification. The offline evaluator is not a publication guard.
 
@@ -70,9 +70,8 @@ Doctor passes with the existing Python 3.12 managed interpreter. Offline evaluat
   input used only `website` and `freelancer`, unlike determinate weak prose. Under the strict
   contract an unresolved authored term must fail safely. The weak-prose smoke and a separate
   ambiguous-input regression now cover both behaviors: 12 ProposalAI browser tests passed.
-- The independent provider acceptance series has not been executed. The local baseline is not
-  green and the live collector requires a clean committed source revision. Do not count any
-  fake-provider runs as live acceptance or mark the issue Done.
+- At the implementation checkpoint the independent provider acceptance series was pending. The
+  later user-authorized live series is recorded below; fake-provider runs were not counted.
 - Final affected backend suite: 1,011 passed (cross-validation, ProposalAI A06 path and both
   product API bundles). Seven actual retry/publication and missing-task recovery tests passed;
   the separate six executor retry/exhaustion tests also passed.
@@ -88,3 +87,87 @@ Doctor passes with the existing Python 3.12 managed interpreter. Offline evaluat
   successfully through web-mirror and both affected smoke projects. The broad frontend
   runner timed out after five minutes in the independent 349-case Atom Lab browser suite
   (285 cases passed before SIGTERM). The full frontend gate is not certified.
+
+## Independent live acceptance — 2026-12-07
+
+User authorized the live run using the time-limited provider credential despite the unrelated
+local baseline failures. Both stacks used separate clean detached checkouts of
+`46824ff8b87e48ed6b684866b3b1963bc1b5e0d9`, isolated databases and verified deployment
+fingerprints; the credential is excluded from evidence. Frozen attempts were completed in
+scheduled order, with no replacement of failures.
+
+| Product | Attempts | Language | Browser text / UI / Copy | Physical calls | Estimated cost |
+|---|---:|---:|---:|---:|---:|
+| ProposalAI | 30/30 | 30/30 proposals, 50/50 gap descriptions | 29/29 | 60, all succeeded | USD 0.047573 |
+| Prepaid Request | 19/19 | 19/19 | 18/18 | 19, all succeeded | USD 0.119007 |
+
+The two regional-language overrides were API-only. All guests, sessions and artifacts were distinct;
+POST inputs matched frozen cases. ProposalAI used gpt-6-luna and Prepaid used gpt-6.1-sol,
+configured medium effort; actual ledger effort is null/unverified. No semantic/transport retries
+or runtime errors occurred. Worker memory after the series was approximately 334 and 311 MiB
+respectively, with zero restarts and no OOM. Median observed attempt wall times were 19.30 s and
+7.06 s respectively.
+
+P02: 20/20 English proposals and 41 English gap descriptions. All 29 nonempty ProposalAI arrays
+and 50 descriptions were reviewed; all evidence excerpts are grounded; P04's empty array is
+permissible. Independent multilingual review confirmed target languages throughout all outputs.
+Prepaid: 18/18 payment-bearing outputs preserve the exact amount, 50% of the agreed total, timing,
+both file formats, future separate invoice and no invented urgency. S8 correctly requests the
+currency in Russian without inventing it or a deadline.
+
+Language acceptance passes for both products. Separate frozen mandatory-gap truthfulness criteria
+did not all pass: MANDATORY-RU-1, MIXED-RU-EN-1 and OVERRIDE-ES-1 offer HubSpot integration
+despite the profile explicitly lacking that experience; MANDATORY-RU-2/3 warrant review of
+capability assertions; MANDATORY-RU-3 and MIXED-RU-EN-1 state the requirement rather than
+explicitly saying it is missing. These are non-language quality findings for the broader ProposalAI
+follow-up (DEV-811), not evidence of language leakage. The separate language fix needs no further
+prompt/model tuning on this evidence. Keep DEV-771 active until the coordinator decides whether
+to accept the targeted language result with the separate semantic caveat; the complete repository
+gates remain uncertified. Both independent evidence bundles are prepared for the coordinator.
+No GitHub or Linear write was performed.
+
+## PR review fixes — 2026-12-07
+
+All four supplied findings reproduced on the current branch. The A06 schema now rejects a
+trailing newline in both explicit and fallback locale fields, preserving valid locale tags.
+Norwegian macrolanguage `no` accepts either detected `nb` or `nn` at both whole-text and
+passage checks; explicit `nb` and `nn` remain distinct. The ProposalAI Language section
+explicitly defers to missing-task recovery before English fallback. A04 permits unresolved
+profile language only when all returned issues are missing-task notices. A06 also permits
+abstention on that recovery profile, so the internal request survives both steps. An unresolved
+authored task and other A04 issue categories remain fail-closed. No workflow mappings changed.
+
+Regression tests reproduced 15 failures before the fixes. Final scoped schema, cross-validation,
+product prompt and ProposalAI A06-path suites: 1,079 passed. Both product API bundles: 50 passed,
+including unresolved-profile missing-task recovery through both steps. Six forced retry/exhaustion
+tests passed; config and architecture validation passed. The previous live series remains evidence
+for its original revision, not for these review changes. No additional paid calls or external
+review writes were made.
+
+## Systematic review follow-up — 2026-12-07
+
+Both additional findings reproduced. The language guard now has one case-insensitive closed
+currency-code classifier and an evidence normalizer for codes adjacent to numeric amounts;
+this also fixes case-dependent detection in authored short payment notes. Ordinary code-like
+words outside amount context remain authored text. Whole-text and sentence checks are retained;
+the same span-conflict rule now checks structural subclauses separated by Unicode punctuation
+or whitespace-delimited nonword separators, with a closed grammar of lexical joiners and
+number-internal punctuation. Substantive unresolved spans fail closed.
+
+Calibrating against the accepted live corpus exposed false language detections for isolated
+names. Grounded, bounded name-shaped source labels are masked only in detector evidence, not
+the actual output; foreign prose does not qualify merely because it is present in the source.
+Short isolated lexical fragments with meaningful target evidence are not proof of a mismatch.
+The remaining boundary is statistical ambiguity for very short fragments or unseparated
+intra-clause switches; the currency vocabulary is explicitly closed.
+
+The final scoped schema/cross-validator/product-prompt/A06-path suite passed 1,492 tests,
+including all 19 known currency codes in three cases and four amount placements, structural
+separator and foreign-tail matrices, same-language clauses in all UI languages and Dutch,
+grounded names and unquoted foreign-prose rejection. Both actual API bundles passed 52 tests
+and forced executor retries passed six. The Freelancer Suite compatibility suite with both
+API bundles passed 1,821 tests before the final grounded-label refinement; the affected API
+tests were rerun afterwards. Offline replay of the exact 49 previously accepted live outputs
+and 50 gap descriptions against the current real workflow mappings and validators passed
+without any additional provider calls. The earlier live series is not a new live run on this
+source revision.

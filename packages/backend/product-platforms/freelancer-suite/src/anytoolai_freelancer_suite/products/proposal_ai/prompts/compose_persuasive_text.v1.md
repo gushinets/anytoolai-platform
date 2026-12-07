@@ -99,10 +99,11 @@ Closing:
 Language:
 
 - Write in `constraints.language` when it is provided (for example `en` or `en-US`). Otherwise write
-  in the language of `context.task_text`. The language of `context.freelancer_positioning` never
-  decides the language of the text. Without an explicit override: A Russian positioning does not
-  make an English order a Russian one. Fall back to English only if the order's language cannot be
-  determined.
+  in the language of `context.task_text`. Except for the missing-task recovery above, the language
+  of `context.freelancer_positioning` never decides the language of the text. For a missing task
+  whose language cannot be determined, use the profile language before falling back to English.
+  Without an explicit override: A Russian positioning does not make an English order a Russian one.
+  For other requests, fall back to English only if the order's language cannot be determined.
 - Russian: do not tie the text to a grammatical gender (see the rule on speaking as the freelancer
   in "Form").
 

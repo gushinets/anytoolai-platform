@@ -282,6 +282,7 @@ def test_prompt_uses_task_language_by_default_and_preserves_explicit_override() 
     assert "language of `context.task_text`" in prompt
     assert "cannot be determined" in prompt
     assert "never decides the language" in prompt
+    assert "Except for the missing-task recovery above" in prompt
 
 
 def test_prompt_v2_pins_the_quality_rules_from_the_qa_report() -> None:

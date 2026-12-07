@@ -2746,3 +2746,230 @@ def test_language_checks_are_opt_in() -> None:
         output={"issues": [{"category": "experience_gap", "description": LANGUAGE_MESSAGES["es"],
                             "severity": "high"}]},
     )
+
+
+@pytest.mark.parametrize(
+    ("locale", "text", "valid"),
+    [
+        ("no", "Vennligst bekreft hvilken valuta du vil bruke til betalingen.", True),
+        ("no-NO", "Ver venleg og stadfest kva valuta du vil nytte til betalinga.", True),
+        ("nb", "Vennligst bekreft hvilken valuta du vil bruke til betalingen.", True),
+        ("nn", "Ver venleg og stadfest kva valuta du vil nytte til betalinga.", True),
+        ("nb", "Ver venleg og stadfest kva valuta du vil nytte til betalinga.", False),
+        ("nn", "Vennligst bekreft hvilken valuta du vil bruke til betalingen.", False),
+        ("no", "Please confirm the payment currency.", False),
+        (
+            "no",
+            "Vennligst bekreft hvilken valuta du vil bruke til betalingen. "
+            "Please confirm the payment currency.",
+            False,
+        ),
+    ],
+)
+@pytest.mark.parametrize("source_field", ["task_text", "notes"])
+@pytest.mark.parametrize("language_field", ["language", "fallback_language"])
+def test_norwegian_macrolanguage_preserves_specific_variants(
+    locale: str, text: str, valid: bool, source_field: str, language_field: str,
+) -> None:
+    payload = {
+        "context": {
+            source_field: "Please write a message." if language_field == "language" else "asdf",
+        },
+        "constraints": {"language_source_field": source_field, language_field: locale},
+    }
+    validator = PersuasiveTextCrossValidator()
+    if valid:
+        validator.validate(input_payload=payload, output={"text": text})
+    else:
+        with pytest.raises(StructuredOutputValidationError):
+            validator.validate(input_payload=payload, output={"text": text})
+
+
+@pytest.mark.parametrize(
+    ("task", "description"),
+    [
+        ("asdf", "Please describe the client task in more detail."),
+        ("Здравствуйте, надеюсь, у вас всё хорошо.", "Пожалуйста, опишите задачу клиента подробнее."),
+    ],
+)
+def test_missing_task_notice_uses_task_language_when_profile_is_unresolved(
+    task: str, description: str,
+) -> None:
+    validator = DetectIssuesByTaxonomyCrossValidator()
+    payload = {
+        "source_text": task,
+        "context": "Python, React, AWS, API",
+        "description_language_from_context": True,
+    }
+    notice = {"category": "missing_task_description", "severity": "high", "description": description}
+    validator.validate(input_payload=payload, output={"issues": [notice]})
+    for other_category in ("experience_gap", "missing_profile_information"):
+        other = {**notice, "category": other_category}
+        for issues in ([other], [notice, other]):
+            with pytest.raises(StructuredOutputValidationError) as exc:
+                validator.validate(input_payload=payload, output={"issues": issues})
+            assert "language_source_unresolved:context" in exc.value.reason
+    with pytest.raises(StructuredOutputValidationError):
+        validator.validate(
+            input_payload=payload,
+            output={"issues": [{**notice, "description": "Por favor, describe la tarea del cliente."}]},
+        )
+
+
+def test_missing_task_recovery_does_not_allow_ambiguous_task_fallback() -> None:
+    payload = {
+        "context": {"task": "website", "profile": "Python, React, AWS, API"},
+        "constraints": {
+            "language_source_field": "task",
+            "language_recovery": {"claim_category": "missing_task_description", "source_field": "profile"},
+            "claims_to_avoid": [{"category": "missing_task_description", "description": "Describe the task."}],
+        },
+    }
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        PersuasiveTextCrossValidator().validate(
+            input_payload=payload, output={"text": "Please describe the client task in more detail."},
+        )
+    assert "language_source_unresolved:task" in exc.value.reason
+
+
+@pytest.mark.parametrize("currency", [
+    "USD", "EUR", "RUB", "GBP", "CAD", "AUD", "CHF", "JPY", "CNY", "INR",
+    "BRL", "MXN", "PLN", "SEK", "NOK", "DKK", "UAH", "KZT", "AED",
+])
+@pytest.mark.parametrize("case", [str.upper, str.lower, str.title])
+@pytest.mark.parametrize("amount", ["15 000 {code}", "{code} 1,500.50", "15000{code}", "{code}"])
+def test_currency_only_notes_are_language_neutral(currency, case, amount) -> None:
+    payload = {
+        "context": {"notes": amount.format(code=case(currency))},
+        "constraints": {"language_source_field": "notes", "fallback_language": "ru"},
+    }
+    validator = PersuasiveTextCrossValidator()
+    validator.validate(input_payload=payload, output={"text": LANGUAGE_MESSAGES["ru"]})
+    with pytest.raises(StructuredOutputValidationError):
+        validator.validate(input_payload=payload, output={"text": LANGUAGE_MESSAGES["en"]})
+
+
+@pytest.mark.parametrize("notes", [
+    "Need a deposit of 15 000 eur",
+    "Need a deposit of 15 000 EUR",
+    "Please rub the surface gently.",
+])
+def test_authored_prose_with_currency_like_tokens_does_not_use_ui_fallback(notes: str) -> None:
+    PersuasiveTextCrossValidator().validate(
+        input_payload={
+            "context": {"notes": notes},
+            "constraints": {"language_source_field": "notes", "fallback_language": "ru"},
+        },
+        output={"text": LANGUAGE_MESSAGES["en"]},
+    )
+
+
+@pytest.mark.parametrize("separator", [
+    "; ", ";", " — ", "—", " – ", ", ", ": ", ":", " / ", "；", "，", " (", " | ", " → ",
+])
+@pytest.mark.parametrize("tail", [
+    "Muchas gracias", "MUCHAS GRACIAS", "Necesito un anticipo", "Merci beaucoup",
+    "请确认付款币种", "Gracias", "Уточните валюту платежа",
+    "Bitte geben Sie die Währung an", "Indica la valuta del pagamento",
+    "Indique a moeda do pagamento", "Kunt u de valuta van de betaling bevestigen",
+])
+def test_separated_foreign_clause_never_becomes_copyable(separator: str, tail: str) -> None:
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import require_language
+
+    text = "Please confirm the payment currency" + separator + tail
+    if separator == " (":
+        text += ")"
+    with pytest.raises(StructuredOutputValidationError):
+        require_language(text, "en", field="text")
+
+
+@pytest.mark.parametrize(
+    ("text", "language"),
+    [
+        ("Здравствуйте! Уточните, пожалуйста, в какой валюте указана сумма 10. Буду ждать вашего подтверждения в ответе.", "ru"),
+        ("I can develop the integration with Node.js and HubSpot CRM, then deliver PDF/PPTX files.", "en"),
+        ("I will review keyboard use, focus, labels and contrast against WCAG 2.2 AA; the report will include reproduction steps.", "en"),
+        ("Payment is 1,500.50 EUR (50% of the agreed total); the balance is due after delivery.", "en"),
+        ("Hola, Elena: Por favor, abona el anticipo de 15 000 RUB; los datos de pago estarán en una factura aparte.", "es"),
+        ("Please pay the deposit; I'll send payment details in a separate invoice.", "en"),
+        ("Veuillez confirmer la devise du paiement ; les coordonnées de paiement figureront sur une facture séparée.", "fr"),
+        ("Bitte bestätigen Sie die Währung der Zahlung; die Zahlungsdaten stehen auf einer separaten Rechnung.", "de"),
+        ("Per favore, confermi la valuta del pagamento; i dati di pagamento saranno indicati in una fattura separata.", "it"),
+        ("Por favor, confirme a moeda do pagamento; os dados bancários serão enviados numa fatura separada.", "pt"),
+        ("Kunt u de valuta van de betaling bevestigen; de betalingsgegevens staan op een aparte factuur.", "nl"),
+    ],
+)
+def test_same_language_clauses_and_token_joiners_are_preserved(text: str, language: str) -> None:
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import require_language
+
+    require_language(text, language, field="text")
+
+
+def test_gap_description_rejects_foreign_clause() -> None:
+    with pytest.raises(StructuredOutputValidationError):
+        DetectIssuesByTaxonomyCrossValidator().validate(
+            input_payload={
+                "source_text": "Please integrate our forms with HubSpot.",
+                "context": "I build websites for small businesses.",
+                "description_language_from_context": True,
+            },
+            output={"issues": [{
+                "category": "experience_gap", "severity": "high",
+                "description": "No HubSpot integration experience is stated; Muchas gracias",
+            }]},
+        )
+
+
+@pytest.mark.parametrize(
+    ("notes", "language"),
+    [
+        ("Please pay 500 nok.", "en"),
+        ("Please pay 500 NOK.", "en"),
+        ("Necesito 15000 chf de anticipo.", "es"),
+        ("Necesito 15000 CHF de anticipo.", "es"),
+        ("Necesito 15000 nok de anticipo.", "es"),
+        ("Necesito 15000 NOK de anticipo.", "es"),
+    ],
+)
+def test_amount_currency_casing_does_not_bias_authored_language(notes: str, language: str) -> None:
+    PersuasiveTextCrossValidator().validate(
+        input_payload={
+            "context": {"notes": notes},
+            "constraints": {"language_source_field": "notes", "fallback_language": "ru"},
+        },
+        output={"text": LANGUAGE_MESSAGES[language]},
+    )
+
+
+def test_currency_only_output_is_not_authored_language() -> None:
+    with pytest.raises(StructuredOutputValidationError):
+        PersuasiveTextCrossValidator().validate(
+            input_payload={
+                "context": {"notes": "Please confirm the payment currency."},
+                "constraints": {"language_source_field": "notes", "language": "fr"},
+            },
+            output={"text": "15 000 eur"},
+        )
+
+
+@pytest.mark.parametrize("name", ["François", "München", "Мария", "张伟", "Café de Paris", "José García", "Søren"])
+def test_grounded_names_are_not_foreign_clauses(name: str) -> None:
+    PersuasiveTextCrossValidator().validate(
+        input_payload={
+            "context": {"notes": f"Client name: {name}. Please confirm the payment currency."},
+            "constraints": {"language_source_field": "notes", "language": "en"},
+        },
+        output={"text": f"Hello, {name}, please confirm the payment currency."},
+    )
+
+
+@pytest.mark.parametrize("foreign_text", ["Muchas gracias", "MUCHAS GRACIAS"])
+def test_grounded_prose_is_not_treated_as_a_name_without_quotation(foreign_text: str) -> None:
+    with pytest.raises(StructuredOutputValidationError):
+        PersuasiveTextCrossValidator().validate(
+            input_payload={
+                "context": {"notes": f"Please confirm the currency. Client wrote: {foreign_text}"},
+                "constraints": {"language_source_field": "notes", "language": "en"},
+            },
+            output={"text": f"Please confirm the payment currency; {foreign_text}"},
+        )

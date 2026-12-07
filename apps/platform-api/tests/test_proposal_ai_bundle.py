@@ -598,16 +598,31 @@ def test_wrong_language_is_retried_before_result_publication(
         assert output["text"] == right["text"]
 
 
+@pytest.mark.parametrize(
+    ("profile", "description", "request_text"),
+    [
+        (
+            "Разрабатываю сайты для малого бизнеса.",
+            "Опишите, пожалуйста, задачу подробнее.",
+            "Пожалуйста, опишите задачу клиента подробнее.",
+        ),
+        (
+            "Python, React, AWS, API",
+            "Please describe the client task in more detail.",
+            "Please provide more details about the client's task.",
+        ),
+    ],
+)
 def test_proposal_missing_task_recovery_keeps_categories_and_profile_language(
     app: Any, request_platform_api, session_factory: SessionFactory,
+    profile: str, description: str, request_text: str,
 ) -> None:
     started = _start(app, request_platform_api, input_payload={
         "task_text": "asdf ;;;; 12345 !!!",
-        "freelancer_positioning": "Разрабатываю сайты для малого бизнеса.",
+        "freelancer_positioning": profile,
     })
     gap = {"category": "missing_task_description", "severity": "high",
-           "description": "Опишите, пожалуйста, задачу подробнее."}
-    request_text = "Пожалуйста, опишите задачу клиента подробнее."
+           "description": description}
 
     class MissingTaskAdapter(FakeProviderAdapter):
         async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:

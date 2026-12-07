@@ -31,7 +31,7 @@
         },
         "language": {
           "type": "string",
-          "pattern": "^[a-z]{2}(-[A-Z]{2})?$"
+          "pattern": "^[a-z]{2}(-[A-Z]{2})?(?!\\n)$"
         },
         "format": {
           "type": "string",
@@ -73,7 +73,7 @@
         },
         "fallback_language": {
           "type": "string",
-          "pattern": "^[a-z]{2}(-[A-Z]{2})?$"
+          "pattern": "^[a-z]{2}(-[A-Z]{2})?(?!\\n)$"
         },
         "language_recovery": {
           "type": "object",

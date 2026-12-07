@@ -37,7 +37,16 @@ class DetectIssuesByTaxonomyCrossValidator:
             raise _cross_validation_error("malformed_issue_detection_output")
         check_language = input_payload.get("description_language_from_context") and bool(issues)
         profile = input_payload.get("context", "")
-        profile_language = source_language(profile, field="context") if check_language else None
+        # Only a missing-task notice may fall back from unresolved authored profile text.
+        missing_task_only = check_language and all(
+            isinstance(issue, Mapping) and issue.get("category") == "missing_task_description"
+            for issue in issues
+        )
+        profile_language = (
+            source_language(profile, field="context", allow_unresolved=missing_task_only)
+            if check_language
+            else None
+        )
         for index, issue in enumerate(issues):
             if not isinstance(issue, Mapping):
                 raise _cross_validation_error("malformed_issue_entry")

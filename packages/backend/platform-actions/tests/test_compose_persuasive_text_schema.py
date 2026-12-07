@@ -160,3 +160,13 @@ class TestComposePersuasiveTextOutputSchema:
     def test_text_exceeding_max_length_rejected(self) -> None:
         with pytest.raises(ValidationError):
             validate(instance={"text": "x" * 4001}, schema=COMPOSE_PERSUASIVE_TEXT_OUTPUT)
+
+
+@pytest.mark.parametrize("field", ["language", "fallback_language"])
+@pytest.mark.parametrize("locale", ["en", "en-US", "no", "nb-NO"])
+def test_language_codes_reject_trailing_newline(field: str, locale: str) -> None:
+    payload = {"context": {}, "objective": "Write a message.", "constraints": {field: locale}}
+    validate(instance=payload, schema=COMPOSE_PERSUASIVE_TEXT_INPUT)
+    payload["constraints"][field] += "\n"
+    with pytest.raises(ValidationError):
+        validate(instance=payload, schema=COMPOSE_PERSUASIVE_TEXT_INPUT)
