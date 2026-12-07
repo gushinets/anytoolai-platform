@@ -716,6 +716,13 @@ def test_prepaid_request_start_rejects_schema_invalid_input_before_any_job_or_qu
              f"Please pay the deposit of 15 000 {code}.")
             for code in ("NZD", "HKD", "TRY", "SGD", "ZAR", "IDR", "ILS", "SAR")
         ],
+        *[
+            (f"{label} François. Please request the deposit.", "ru", None,
+             greeting + "\n\nPlease confirm the payment currency.",
+             "Bonjour François,\n\nPlease confirm the payment currency.")
+            for label in ("Client:", "Client name:")
+            for greeting in ("Hello François,", "Hello, François,")
+        ],
         ("Please request the deposit.", "ru", "es-MX",
          "¿En qué moneda debo solicitar el pago?", "Please confirm the payment currency."),
         ("asdf", None, None, "Please confirm the payment currency.", "Уточните валюту платежа."),

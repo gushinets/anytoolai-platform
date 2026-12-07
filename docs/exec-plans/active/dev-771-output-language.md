@@ -201,3 +201,28 @@ all four title-cased foreign phrases, and real mapped A04/A06 validation. Six fo
 retry/exhaustion tests passed. Config, architecture, documentation, generated-docs and
 production-file Ruff checks passed. Offline replay against actual mappings passed all 49
 original live texts and 50 gap descriptions. No additional provider calls were made.
+
+## Third systematic review follow-up — 2026-12-07
+
+The reported named greeting failures reproduce. Extract source name declarations from
+the complete bounded field value before analyzing language. Recognize both Client and
+explicit name labels, including the Prepaid prompt's Russian client label with a dash.
+Exclude declared fields from source-language evidence when authored prose remains.
+A bare client label may also be a speaker prefix, so do not erase the only authored
+request; explicit name-only fields remain unresolved.
+
+Mask exact, token-bounded values in the short opening address, whether attached to the
+greeting or separated by a comma. The remaining greeting must still be checked, as must
+the complete body. Only explicit name fields retain the earlier standalone-name exemption
+outside the greeting; a bare client speaker label cannot exempt a foreign body clause.
+The boundary is the supported declaration grammar and short address (fewer than three
+non-name words), not free-text named-entity recognition, name inflection or transliteration.
+
+Regression tests initially exposed 100 failures. The final 232-case focused matrix passes,
+including both labels, punctuation variants, multilingual names and greetings, wrong-language
+greetings and body clauses, partial-token rejection, and preservation of speaker-prefixed
+requests. The combined schema/cross-validation/Freelancer Suite, real ProposalAI A06 path
+and both product API suites passed 3,522 tests. Six forced semantic retry/exhaustion tests
+passed. Offline replay through the current mappings passed all 49 original live texts and
+50 gap descriptions. Config, architecture, docs, generated-docs and production-file Ruff
+checks passed. No additional provider calls were made.

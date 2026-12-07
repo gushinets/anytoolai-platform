@@ -52,6 +52,15 @@ _CURRENCIES = frozenset(
 _TECH_TOKEN = re.compile(r"\b(?:[A-Z]{2,}[a-z]?|[A-Za-z]+[A-Z][A-Za-z]+|[A-Za-z]+\d+[\w.-]*)\b")
 _QUOTED = re.compile(r'"([^"\n]+)"|“([^”\n]+)”|«([^»\n]+)»|„([^“\n]+)“')
 _PASSAGE = re.compile(r"(?<=[.!?。！？])\s+|[。！？]|\n+")
+# Explicit field labels, not capitalization or inferred entities. Values are bounded
+# by field/clause punctuation; a spaced dash is also a documented declaration form.
+_NAME_DECLARATION = re.compile(
+    r"(?:^|(?<=[\r\n.!?;,:。！？；，：]))[^\S\r\n]*"
+    r"(?i:(?P<name_label>client[^\S\r\n]+name|name)|client|клиент)"
+    r"(?:[^\S\r\n]*[:：]|[^\S\r\n]+[-–—][^\S\r\n]+)[^\S\r\n]*"
+    r"(?P<name>[^\r\n.!?;,:。！？；，：]+)"
+)
+
 _PUNCTUATION_RUN = re.compile(r"[^\w\s]+")
 # A closed set of joiners inside tokens (rather than a list of clause delimiters).
 _TOKEN_JOINERS = frozenset((".", "'", "’", "-", "‐", "‑", "/"))
@@ -171,9 +180,18 @@ def source_language(text: str, *, field: str, allow_unresolved: bool = False) ->
     """Return None for low-information text; permit abstention only for missing-task recovery."""
     if _low_information(text):
         return None
+    # Explicit name fields are data, not the language of the requested work.
+    authored = _NAME_DECLARATION.sub(" ", text)
+    if _low_information(authored):
+        # A bare client label may be a speaker prefix, not a name field.
+        # Do not erase the only authored request on that assumption.
+        authored = _NAME_DECLARATION.sub(
+            lambda match: " " if match.group("name_label") else match.group(),
+            text,
+        )
     # Unmarked code-like words alone are ambiguous, not authored language evidence.
-    code_only = all(_is_currency_code(word) for word in _WORD.findall(text))
-    language = None if code_only else _identify(text)
+    code_only = all(_is_currency_code(word) for word in _WORD.findall(authored))
+    language = None if code_only or _low_information(authored) else _identify(authored)
     if language is None and not allow_unresolved:
         raise _cross_validation_error(f"language_source_unresolved:{field}")
     return language
@@ -234,25 +252,42 @@ def _clause_spans(passage: str) -> Iterable[tuple[int, int]]:
     yield start, len(passage)
 
 
-def _declared_name(span: str, sources: tuple[str, ...]) -> bool:
-    name = span.strip()
-    if not name:
-        return False
-    # shortcut: only explicitly declared names qualify, until structured name data exists.
-    # Verbatim occurrence and capitalization alone cannot distinguish prose from names.
-    pattern = r"(?:^|[\n.!?;,])\s*(?i:(?:client\s+)?name)\s*:\s*" + re.escape(name)
-    pattern += r"(?=\s*(?:$|[\n;.!?,]))"
-    return any(re.search(pattern, source) for source in sources)
-
-
 def _without_declared_names(text: str, sources: tuple[str, ...]) -> str:
-    spans = list(_clause_spans(text))
-    if not sources or len(spans) <= 1:
+    # shortcut: explicit declarations only, until structured name data exists.
+    declarations = [
+        match for source in sources for match in _NAME_DECLARATION.finditer(source)
+    ]
+    names = {match.group("name").strip() for match in declarations if match.group("name").strip()}
+    if not names:
         return text
     evidence = list(text)
-    for start, end in spans:
-        if _declared_name(text[start:end], sources):
+    # A bare Client label is also a speaker prefix; only explicit name fields
+    # qualify for the existing standalone-name exception outside the address.
+    explicit_names = {
+        match.group("name").strip() for match in declarations if match.group("name_label")
+    }
+    for start, end in _clause_spans(text):
+        if text[start:end].strip() in explicit_names:
             evidence[start:end] = " " * (end - start)
+
+    # The opening address can attach the name to the greeting or separate it
+    # with a comma. Keep the value match independent of capitalization and script.
+    opening = _PASSAGE.split(text, maxsplit=1)[0]
+    clauses = iter(_clause_spans(opening))
+    _, end = next(clauses)
+    following = next(clauses, None)
+    if following is not None:
+        start, next_end = following
+        if opening[end:start] in (",", "，") and opening[start:next_end].strip() in names:
+            end = next_end
+    address = opening[:end]
+    joiners = re.escape("".join(sorted(_TOKEN_JOINERS)))
+    alternatives = "|".join(re.escape(name) for name in sorted(names, key=len, reverse=True))
+    pattern = re.compile(rf"(?<!\w)(?<!\w[{joiners}])(?:{alternatives})(?!\w|[{joiners}]\w)")
+    # Only a short address is a greeting candidate, not an arbitrary body clause.
+    if len(_WORD.findall(pattern.sub(" ", address))) < _MIN_PASSAGE_WORDS:
+        for match in pattern.finditer(address):
+            evidence[match.start():match.end()] = " " * len(match.group())
     return "".join(evidence)
 
 
