@@ -9,8 +9,8 @@
 - Last updated: 2026-12-07
 - Review date: 2026-12-07
 - Blocker: none for the agreed DEV-612 AC; broader quality findings have separate tickets.
-- Next action: commit and push the accepted prompt, regression test and evidence;
-  leave the DEV-614 overall group gate pending.
+- Next action: complete PR #318 review and merge;
+  DEV-614 overall group acceptance remains pending.
 
 ## Goal and scope
 
