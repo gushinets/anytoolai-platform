@@ -598,6 +598,17 @@ def test_source_identifier_exemption_only_covers_the_same_whole_key(
     assert _field_key_leaks(leaked_key, source_facts=(f"Preserve `{source_identifier}`.",))
 
 
+def test_questions_prompt_respects_answers_and_exclusions_in_brief() -> None:
+    (entry,) = (
+        item
+        for item in _load_yaml("prompts.yaml")["prompts"]
+        if item["prompt_ref"] == "brief_decoder.generate_questions.v1"
+    )
+    prompt = " ".join((PRODUCT_DIR / entry["template_path"]).read_text(encoding="utf-8").split())
+    assert "Skip questions the brief already answers" in prompt
+    assert "Honor explicit requirements and exclusions" in prompt
+
+
 def test_summary_prompt_names_gaps_in_words_not_field_keys() -> None:
     """ANY-615: requesting missing fields by name made the model copy raw keys to the reader."""
     prompt = (PRODUCT_DIR / "prompts" / "generate_summary.v1.md").read_text(encoding="utf-8")
