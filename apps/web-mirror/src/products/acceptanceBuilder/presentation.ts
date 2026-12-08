@@ -32,6 +32,7 @@ type Words = {
 };
 
 // These are output-language words, never UI-locale messages.
+export type WordingLanguage = keyof typeof outputWording;
 export const WORDS: Readonly<Record<string, Words>> = outputWording;
 
 // Unsupported analysis languages retain the original prose and use neutral labels.
@@ -84,7 +85,10 @@ const NEUTRAL: Words = {
 type StructuredResult = Pick<AcceptanceBuilderResult, "lists" | "missingFields" | "comparison" | "analysisLanguage" | "issues" | "questions">;
 
 export function composeDocument(result: StructuredResult): AcceptanceBuilderResult["document"] {
-  const words = WORDS[result.analysisLanguage.split("-")[0].toLowerCase()] ?? NEUTRAL;
+  const primary = result.analysisLanguage.split("-")[0].toLowerCase();
+  const hasWording = (language: string): language is WordingLanguage => Object.hasOwn(WORDS, language);
+  const wordingLanguage = hasWording(primary) ? primary : undefined;
+  const words = wordingLanguage ? WORDS[wordingLanguage] : NEUTRAL;
   const sections: { title: string; content: string }[] = [];
   let check: AcceptanceBuilderResult["document"]["check"];
   let summary = "";
@@ -141,7 +145,7 @@ export function composeDocument(result: StructuredResult): AcceptanceBuilderResu
     summary = words.partial;
     sections.unshift({ title: words.partial, content: words.unavailable });
   }
-  return { summary, sections, ...(check ? { check } : {}) };
+  return { summary, sections, wordingLanguage, ...(check ? { check } : {}) };
 }
 
 export function composeCopyText({ document }: AcceptanceBuilderResult): string {

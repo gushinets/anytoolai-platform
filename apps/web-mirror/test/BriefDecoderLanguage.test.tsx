@@ -27,9 +27,12 @@ const summaryTitles = {
   en: ["Project overview", "Key details", "Gaps and risks", "Questions to ask"],
 } as const;
 
-function expectTitles(heading: string, titles: readonly string[]) {
+function expectTitles(heading: string, titles: readonly string[], language: string) {
   const summary = screen.getByRole("region", { name: heading });
-  expect(within(summary).getAllByText((text) => titles.some((title) => title === text)).map((node) => node.textContent)).toEqual(titles);
+  const headings = within(summary).getAllByText((text) => titles.some((title) => title === text));
+  expect(headings.map((node) => node.textContent)).toEqual(titles);
+  expect(headings.map((node) => node.getAttribute("lang"))).toEqual(titles.map(() => language));
+  expect(within(summary).getByRole("heading").getAttribute("lang")).toBeNull();
   return within(summary);
 }
 
@@ -43,7 +46,7 @@ it.each([
     analysis_language: tag, ready: false,
   })!;
   render(<BriefDecoderResultView result={result} onCopy={vi.fn()} />);
-  const summary = expectTitles(BRIEF_DECODER_MESSAGES[locale].result.document, summaryTitles[locale]);
+  const summary = expectTitles(BRIEF_DECODER_MESSAGES[locale].result.document, summaryTitles[locale], locale);
   expect(summary.getByText((text) => text.startsWith(prefix))).toBeTruthy();
   if (locale !== "en") {
     for (const title of summaryTitles.en) expect(summary.queryByText(title, { exact: true })).toBeNull();
@@ -60,7 +63,7 @@ it.each(["ru", "es", "en"] as const)("localizes fallback empty states and titles
   result.questions = [];
   render(<BriefDecoderResultView result={result} onCopy={vi.fn()} />);
   const messages = BRIEF_DECODER_MESSAGES[locale];
-  const summary = expectTitles(messages.result.document, summaryTitles[locale]);
+  const summary = expectTitles(messages.result.document, summaryTitles[locale], locale);
   expect(summary.getByText(messages.result.noIssues)).toBeTruthy();
   expect(summary.getByText(messages.result.noQuestions)).toBeTruthy();
   expect(screen.queryByRole("button", { name: messages.copy.questions })).toBeNull();
@@ -84,6 +87,16 @@ it.each(["ru", null, "ja", undefined])("preserves authored sections and ignores 
   }
   if (tag === undefined) expect(displayed.summary).toBe(original.document.summary);
   expect(result).toEqual(original);
+  window.localStorage.setItem(LOCALE_STORAGE_KEY, "ru");
+  render(<BriefDecoderResultView result={result} onCopy={vi.fn()} />);
+  const summary = expectTitles(BRIEF_DECODER_MESSAGES.ru.result.document, summaryTitles.ru, "ru");
+  for (const title of ["Custom title", "No ID"]) {
+    const heading = summary.getByText(title);
+    expect(heading.getAttribute("lang")).toBe("");
+    expect(heading.nextElementSibling?.getAttribute("lang")).toBeNull();
+  }
+  const readiness = tag === undefined ? original.document.summary : BRIEF_DECODER_MESSAGES.ru.result.notReady;
+  expect(summary.getByText(readiness).getAttribute("lang")).toBe(tag === undefined ? "" : "ru");
 });
 
 for (const [locale, copyLabel] of [["ru", "Скопировать"], ["en", "Copy"], ["es", "Copiar"]] as const) {
@@ -190,7 +203,7 @@ it.each(["ru", null] as const)("keeps the completed session and switches only UI
   await screen.findByRole("button", { name: "Скопировать" });
   const ru = BRIEF_DECODER_MESSAGES.ru;
   const en = BRIEF_DECODER_MESSAGES.en;
-  expectTitles(ru.result.document, summaryTitles.ru);
+  expectTitles(ru.result.document, summaryTitles.ru, "ru");
   const before = screen.getByRole("region", { name: ru.result.document }).textContent;
   fireEvent.click(screen.getByRole("button", { name: ru.copy.questions }));
   await screen.findByRole("button", { name: ru.copy.questionsCopied });
@@ -198,7 +211,8 @@ it.each(["ru", null] as const)("keeps the completed session and switches only UI
   await screen.findByRole("button", { name: "Скопировано" });
   fireEvent.change(screen.getByRole("combobox"), { target: { value: "en" } });
   await screen.findByRole("region", { name: en.result.document });
-  const summary = expectTitles(en.result.document, tag ? summaryTitles.ru : summaryTitles.en);
+  const summary = expectTitles(en.result.document, tag ? summaryTitles.ru : summaryTitles.en, tag ?? "en");
+  expect(summary.getByText((tag ? ru : en).result.notReady).getAttribute("lang")).toBe(tag ?? "en");
   if (tag) {
     expect(screen.getByRole("region", { name: en.result.document }).textContent).toBe(before!.replace(ru.result.document, en.result.document));
   } else {

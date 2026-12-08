@@ -9,6 +9,7 @@ import { ISSUE_CATEGORIES, composeCopyText, extractCheckResult, extractDraftResu
 import { WORDS } from "../src/products/acceptanceBuilder/presentation";
 import { LOCALE_STORAGE_KEY } from "../src/i18n/localeStorage";
 import { makeRender } from "./support/renderWithI18n";
+import { LanguageSwitcher } from "../src/i18n/LanguageSwitcher";
 
 const fixtures = JSON.parse(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../../tests/fixtures/brief_language_eval/canonical.json"), "utf8")) as Record<string, Record<string, unknown>>;
 const render = makeRender(ACCEPTANCE_BUILDER_MESSAGES);
@@ -65,6 +66,15 @@ it("preserves unknown-language prose without English fallback sentences", () => 
   expect(composeCopyText(result)).toContain("報告書");
   expect(composeCopyText(result)).not.toContain("Not specified in the brief");
   expect(composeCopyText(result)).not.toContain("the client should confirm");
+  window.localStorage.setItem(LOCALE_STORAGE_KEY, "ru");
+  render(<AcceptanceBuilderResultView result={result} onCopy={vi.fn()} />);
+  const recap = screen.getByText(ACCEPTANCE_BUILDER_MESSAGES.ru.result.recap);
+  fireEvent.click(recap);
+  const details = within(recap.closest("details")!);
+  for (const { title } of result.document.sections) {
+    expect(details.getByText(title).getAttribute("lang")).toBe("");
+  }
+  expect(details.getByText("報告書", { exact: false }).getAttribute("lang")).toBeNull();
 });
 
 it("shows neutral Check labels with the original finding when analysis wording is unavailable", () => {
@@ -77,7 +87,13 @@ it("shows neutral Check labels with the original finding when analysis wording i
   output.comparison.rationale = "報告書が提出されていません。";
   const result = extractCheckResult(output)!;
   render(<AcceptanceBuilderResultView result={result} onCopy={() => Promise.resolve(true)} />);
+  expect(screen.getByText("verdict: ✗.").getAttribute("lang")).toBe("");
   expect(screen.getByText("verdict: ✗.").nextElementSibling?.textContent).toBe(output.comparison.rationale);
+  const recap = screen.getByText("Structured recap");
+  fireEvent.click(recap);
+  for (const { title } of result.document.sections) {
+    expect(within(recap.closest("details")!).getByText(title).getAttribute("lang")).toBe("");
+  }
   expect(composeCopyText(result)).toMatch(`verdict: ✗.\n- ${output.comparison.rationale}\n\nscope_coverage:`);
 });
 
@@ -100,9 +116,25 @@ for (const [language, tag] of [["RU", "RU-ru"], ["EN", "En-us"], ["ES", "eS-mX"]
         expect(result.analysisLanguage).toBe(tag);
         expect(result.document).toEqual(baseline.document);
         const onCopy = vi.fn<(text: string) => Promise<boolean>>().mockResolvedValue(true);
-        render(<AcceptanceBuilderResultView result={result} onCopy={onCopy} />);
+        render(<><LanguageSwitcher /><AcceptanceBuilderResultView result={result} onCopy={onCopy} /></>);
+        const recap = screen.getByText(ACCEPTANCE_BUILDER_MESSAGES[locale].result.recap);
+        fireEvent.click(recap);
+        const details = within(recap.closest("details")!);
+        for (const { title } of result.document.sections) {
+          expect(details.getByText(title).getAttribute("lang")).toBe(language.toLowerCase());
+        }
+        expect(recap.getAttribute("lang")).toBeNull();
+        if (mode === "D") expect(details.getByText(result.document.summary, { selector: "p" }).getAttribute("lang")).toBe(language.toLowerCase());
+        else expect(screen.getByText(result.document.summary).getAttribute("lang")).toBe(language.toLowerCase());
         fireEvent.click(screen.getByRole("button", { name: { ru: "Скопировать", en: "Copy", es: "Copiar" }[locale] }));
         await waitFor(() => expect(onCopy).toHaveBeenCalledWith(composeCopyText(baseline)));
+        const nextLocale = locale === "en" ? "ru" : "en";
+        fireEvent.change(screen.getByRole("combobox"), { target: { value: nextLocale } });
+        expect(screen.getByText(ACCEPTANCE_BUILDER_MESSAGES[nextLocale].result.recap).getAttribute("lang")).toBeNull();
+        expect(document.documentElement.lang).toBe(nextLocale);
+        for (const { title } of result.document.sections) {
+          expect(details.getByText(title).getAttribute("lang")).toBe(language.toLowerCase());
+        }
       });
     }
   }

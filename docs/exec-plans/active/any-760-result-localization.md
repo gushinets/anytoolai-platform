@@ -5,8 +5,8 @@
 - State: active
 - Owner: agent
 - Created: 2026-12-04
-- Last updated: 2026-12-04
-- Review date: 2026-12-04
+- Last updated: 2026-12-08
+- Review date: 2026-12-08
 - Next action: branch CI and owner acceptance.
 - Blocker: local full-check has unrelated environment-dependent runner failures; use branch CI for the clean gate.
 
@@ -16,7 +16,7 @@ Localize fixed summary titles without changing authored content or either copy c
 
 ## Scope
 
-Brief Decoder web presenter, seven product dictionaries, renderer documentation and Brief Decoder / Acceptance Builder regression tests. No Python projector, schema, prompt, design token, or Acceptance Builder production change.
+Brief Decoder web presenter, seven product dictionaries, renderer documentation and Brief Decoder / Acceptance Builder regression tests. No Python projector, schema, prompt or design token changes. Review follow-up also marks deterministic Acceptance Builder recap headings and summary with their wording language.
 
 ## Relevant docs
 
@@ -29,6 +29,7 @@ Brief Decoder web presenter, seven product dictionaries, renderer documentation 
 - Frontend/config: summary titles use supported analysis-language primary subtag, otherwise current UI locale. Reconstructed fallback body uses UI locale; metadata-free content remains intact.
 - UI controls and full copy labels use UI locale; questions-only copy preserves authored questions in order. Acceptance Builder recap and copy use analysis language or neutral fallback.
 - API, database, event accounting: unchanged.
+- Accessibility: deterministic summary headings and summary text declare their actual dictionary language; unknown and neutral text use an empty language attribute without inventing a language. Mixed authored section bodies and UI headings remain unchanged.
 
 ## Implementation steps
 
@@ -36,6 +37,7 @@ Brief Decoder web presenter, seven product dictionaries, renderer documentation 
 - [x] Add section-ID dictionaries and resolve all display paths.
 - [x] Extend language, copy, and restored-session regression tests.
 - [x] Run repository and browser validation; record the remaining environment blockers.
+- [x] Review follow-up: carry known heading and summary language from both product presenters into HTML and extend the mixed-language regression matrix.
 
 ## Validation
 
@@ -62,6 +64,8 @@ Brief Decoder web presenter, seven product dictionaries, renderer documentation 
 | 2026-12-04 | All 42 web-mirror test files passed (1268 tests). The previously timed-out CE-kit test passed on an isolated retry (2.44s). | Finish browser suites. |
 | 2026-12-04 | Brief Decoder smoke passed all 13 cases, no skips or flaky tests. Production Next.js build succeeded using cached original fonts. | Acceptance Builder smoke. |
 | 2026-12-04 | Acceptance Builder smoke passed all 13 cases, no skips or flaky tests, including accepted and declined handoff. Both product smoke commands exited successfully. | Commit task changes and verify branch CI. |
+| 2026-12-08 | Review finding: localized labels previously inherited the UI language in both products. Added DOM language assertions; 31 failed before the change. Both presenters now expose the selected wording language, with explicit unknown for neutral or legacy text. | Run targeted and frontend validation. |
+| 2026-12-08 | Review follow-up: 247 targeted tests passed; all 42 web-mirror test files passed (1268 tests); final focused language suites passed (80 tests) including neutral Draft and Check. Typecheck, changed-file lint and docs validation passed. | Commit and CI after owner approval. |
 
 ## Browser observations
 
