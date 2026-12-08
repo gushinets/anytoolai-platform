@@ -6,8 +6,8 @@
 - Owner: agent
 - Starting SHA: `b528197fa9e91c142ea7d57ebb26cd9c1ba5e07a`
 - Created: 2026-12-07
-- Last updated: 2026-12-07
-- Review date: 2026-12-07
+- Last updated: 2026-12-08
+- Review date: 2026-12-08
 - Blocker: none for the agreed DEV-612 AC; broader quality findings have separate tickets.
 - Next action: complete PR #318 review and merge;
   DEV-614 overall group acceptance remains pending.
@@ -304,3 +304,26 @@ Separate follow-up tickets, all Backlog in Freelancer Suite:
 
 The owner approved moving these observations out of DEV-612 rather than
 continuing prompt iterations or changing the runtime model in this ticket.
+
+## Review round 2 — acceptance scope (2026-12-08)
+
+Verified the [QA review comment on PR #318](https://github.com/gushinets/anytoolai-platform/pull/318#issuecomment-7500633763)
+against the actual DEV-612 and DEV-614 AC, the pinned evidence at
+`0a64af82d6be0186901363ac3d5d4d80e15e69e3`, and the previously agreed scope.
+
+Both requested QA checks are valid follow-up work, already specified by
+[DEV-996](https://linear.app/paveldik/issue/DEV-996): repeat the original long brief
+(or label a reconstructed control), compare A04 detection with A05 question
+coverage, and test more than five candidates to assess prioritization.
+The existing Luna long controls had only 3–4 A04 issues per run;
+`long-en--2` and `long-es--2` omitted revision questions despite two free
+slots. The five-question cap on that long input was not exercised. Neither
+observation is erased or presented as a pass.
+
+**Decision:** retain the scoped DEV-612 acceptance verdict (9/9 exact original
+B01/B02/B05 runs passed; all nine short controls retained the timeline question).
+All five required CI checks passed on the reviewed head. The long-brief coverage
+and cap checks are assigned to DEV-996, not new blocking AC for this PR; attach
+their eventual results there. DEV-614 overall acceptance remains open. No new
+live runs, prompt changes, or model-policy changes are required for this
+documentation decision.
