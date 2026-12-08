@@ -85,6 +85,10 @@
             "source_field": {
               "type": "string",
               "minLength": 1
+            },
+            "language": {
+              "type": "string",
+              "pattern": "^[a-z]{2}(-[A-Z]{2})?(?!\\n)$"
             }
           },
           "required": ["claim_category", "source_field"],

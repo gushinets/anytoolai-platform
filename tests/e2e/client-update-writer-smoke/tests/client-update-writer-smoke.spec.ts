@@ -184,6 +184,25 @@ test.describe("Prepaid Request language contract", () => {
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(expected);
   });
 
+  test("short billing notes fail in Auto and recover with an explicit request language", async ({ page }) => {
+    const notes = "Request deposit.";
+    const submit = page.getByRole("button", { name: "Написать запрос" });
+    await page.locator("#client-update-writer-billing-notes").fill(notes);
+    await page.locator("#client-update-writer-billing-amount").fill("$500");
+    await submit.click();
+    await expect(page.getByText("При написании запроса что-то пошло не так. Пожалуйста, попробуйте ещё раз.")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("button", { name: "Скопировать" })).toHaveCount(0);
+    await expect(page.locator("#client-update-writer-billing-notes")).toHaveValue(notes);
+    await page.getByLabel("Язык запроса").selectOption("en");
+    const post = page.waitForRequest(request => request.method() === "POST" && START_ROUTE_PATTERN.test(request.url()));
+    await submit.click();
+    expect(((await post).postDataJSON() as { input: unknown }).input).toEqual({
+      billing_context: { notes, amount: "$500" },
+      tone: "neutral", ui_locale: "ru", constraints: { language: "en" },
+    });
+    await expect(page.getByRole("button", { name: "Скопировать" })).toBeVisible({ timeout: 30_000 });
+  });
+
   test("required field controls and wrong-language S8 fake result never become copyable", async ({ page }) => {
     const starts = trackScenarioStarts(page, START_ROUTE_PATTERN);
     const submit = page.getByRole("button", { name: "Написать запрос" });

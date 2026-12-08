@@ -12,8 +12,11 @@
     "toneLegend": "Stile della proposta",
     "required": "obbligatorio",
     "languageLabel": "Lingua della proposta",
-    "languageHelp": "Non è la lingua dell’interfaccia. Per impostazione predefinita la proposta è scritta nella lingua dell’incarico.",
+    "languageHelp": "Scegli una lingua se l’incarico è breve o in più lingue. La modalità automatica usa la lingua identificabile dell’incarico.",
     "languageAuto": "Come l’incarico",
+    "profileLanguageLabel": "Lingua delle lacune di esperienza",
+    "profileLanguageAuto": "Come nel profilo",
+    "profileLanguageHelp": "Scegli una lingua se il profilo è breve. La modalità automatica usa la lingua identificabile del profilo.",
     "counterNear": "Si avvicina al limite di {max} caratteri.",
     "counterOver": "Limite di {max} caratteri superato."
   },

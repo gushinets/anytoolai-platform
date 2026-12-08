@@ -495,7 +495,7 @@ _MODE_WEAK_INPUT_CASES = {
     "prepaid_request": (
         {
             "billing_context": {"notes": "Work is ongoing.", "amount": "the agreed amount"},
-            "tone": "neutral",
+            "tone": "neutral", "constraints": {"language": "en"},
         },
         "client_update_writer.prepaid_request_compose_persuasive_text_v1",
     ),
@@ -698,13 +698,13 @@ def test_prepaid_request_start_rejects_schema_invalid_input_before_any_job_or_qu
 @pytest.mark.parametrize(
     ("notes", "locale", "explicit", "expected", "wrong"),
     [
-        ("Please request the agreed deposit.", "ru", None,
+        ("Please request the agreed deposit before starting the project.", "ru", None,
          "Please confirm the payment currency.", "Por favor, confirme la moneda del pago."),
-        ("Please request the deposit.", "ru", None,
+        ("Please request the deposit.", "ru", "en",
          "Please confirm the payment currency.", "Уточните валюту платежа."),
-        ("Пожалуйста, пришлите счёт.", "en", None,
+        ("Пожалуйста, пришлите счёт.", "en", "ru",
          "Уточните валюту платежа.", "Please confirm the payment currency."),
-        ("Por favor, envía la factura.", "en", None,
+        ("Por favor, envía la factura.", "en", "es",
          "¿En qué moneda debo solicitar el pago?", "Please confirm the payment currency."),
         ("Necesito un anticipo para empezar el proyecto de diseño.", "en", None,
          "¿En qué moneda debo solicitar el pago?", "Please confirm the payment currency."),
@@ -843,9 +843,14 @@ def test_product_locale_contract_matches_installed_primary_detector() -> None:
     registry = build_runtime(config_root=CONFIG_ROOT).config_registry
     proposal = normalize_schema_mapping(registry.get_schema("proposal_ai.generate_input_v1").schema)
     prepaid = normalize_schema_mapping(registry.get_schema("client_update_writer.prepaid_request_input_v1").schema)
+    issue = normalize_schema_mapping(
+        registry.get_schema("kernel.schemas.issue_detection_input_v1").schema
+    )
     validators = [
         Draft202012Validator(proposal["properties"]["language"]),
+        Draft202012Validator(proposal["properties"]["profile_language"]),
         Draft202012Validator(prepaid["properties"]["constraints"]["properties"]["language"]),
+        Draft202012Validator(issue["properties"]["description_language"]),
     ]
     supported = {lang.iso_code_639_1.name.lower() for lang in Language.all()} | {"no"}
     assert set(prepaid["properties"]["ui_locale"]["enum"]) <= supported
@@ -940,10 +945,20 @@ def test_prepaid_mapped_ambiguous_source_does_not_use_fallback(notes):
 
 
 
-def test_prepaid_metadata_only_notes_reach_russian_result(
+@pytest.mark.parametrize(("notes", "locale", "text"), [
+    ("Client name: Elena. Amount: 100 EUR.", "ru",
+     "Здравствуйте, Elena!\n\nПожалуйста, внесите предоплату в размере 100 EUR."),
+    ("Please request payment for the agreed presentation in PDF/PPTX.", "en",
+     "Please confirm the payment for the agreed presentation: PDF/PPTX."),
+    ("Please request the agreed deposit and include this payment link: https://paypal.me/Anna.",
+     "en",
+     "Please make your payment using this link: https://paypal.me/Anna."),
+])
+def test_prepaid_neutral_language_evidence_reaches_result(
     app: Any, request_platform_api, session_factory: SessionFactory, tmp_path: Path,
+    notes: str, locale: str, text: str,
 ) -> None:
-    expected = {"text": "Здравствуйте, Elena!\n\nПожалуйста, внесите предоплату в размере 100 EUR."}
+    expected = {"text": text}
     (tmp_path / "client_update_writer.prepaid_request_compose_persuasive_text_v1.json").write_text(
         json.dumps({"response_json": expected, "input_tokens": 20, "output_tokens": 20,
                     "latency_ms": 1, "estimated_cost": 0}), encoding="utf-8",
@@ -951,9 +966,9 @@ def test_prepaid_metadata_only_notes_reach_russian_result(
     response = asyncio.run(request_platform_api(
         app, "POST", "/v1/products/client_update_writer/scenarios/client_update_writer.prepaid_request_v1/start",
         json={"frontend_id": "web_mirror", "guest_id": GUEST_ID,
-              "input": {"billing_context": {"notes": "Client name: Elena. Amount: 100 EUR.",
+              "input": {"billing_context": {"notes": notes,
                                             "amount": "100 EUR"},
-                        "tone": "neutral", "ui_locale": "ru"}},
+                        "tone": "neutral", "ui_locale": locale}},
         request_id=REQUEST_ID,
     ))
     assert response.status_code == HTTPStatus.OK, response.text
@@ -985,6 +1000,15 @@ def test_prepaid_metadata_only_notes_reach_russian_result(
      "Моля, платете авансово сумата от 15 000 RUB."),
     ("Request deposit.", "500 USD", "en",
      "Please pay the 500 USD deposit.", "Per favore, versa il deposito di 500 USD."),
+    ("Перенесите сайт на Shopify", "100 EUR", "ru",
+     "Пожалуйста, внесите предоплату в размере 100 EUR.",
+     "Моля, внесете авансово плащане за прехвърлянето на сайта."),
+    ("Crea sitio en Shopify", "100 EUR", "es",
+     "Por favor, abona el anticipo para empezar el proyecto.",
+     "Please pay the deposit before we create the site."),
+    ("Design store for mobile", "100 EUR", "en",
+     "Please pay the deposit before we design the mobile store.",
+     "Betal venligst et depositum, inden vi designer butikken."),
 ])
 def test_prepaid_uncertain_short_source_never_publishes_wrong_language(
     notes, amount, language, correct, wrong,

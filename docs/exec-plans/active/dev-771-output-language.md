@@ -413,3 +413,84 @@ module in each container matched the host SHA-256
 The PostgreSQL provider ledger contained 42 fake calls and no other provider.
 The isolated stack was stopped, preserving its evidence volume. The full
 repository gate and fresh paid live acceptance were not run.
+
+## Tenth systematic review follow-up — 2026-12-08
+
+Both findings reproduce on the latest commit. A synthetic cross-product probe
+of 1,440 short task variants found five wrong positive source-language decisions
+before the last calibration and 32 after it. Neither policy is sufficient to
+establish user language intent. Agreement between statistical models is not an
+independent proof. Separately, language evidence is currently reconstructed from
+identifier-only clauses after normalization, misclassifying grounded file formats,
+technical abbreviations and URLs.
+
+Implementation plan:
+
+- Replace the permissive short-source confidence policy with a bounded contract
+  that cannot select a guessed target for an underspecified short lexical source.
+  Preserve explicit intent, existing positive-noise fallback and long-source
+  behavior. Keep A04 profile and A06 task/notes ownership independent.
+- Apply one structural neutral-identifier projection before splitting output
+  into passages and clauses. Recognize closed technical vocabulary and grounded
+  URI structure; do not exempt arbitrary capitalized or slash-separated prose.
+  Require actual authored prose in a publishable result.
+- Freeze the full previous corpus and the synthetic breadth probe as regression
+  evidence. Cover short-source ambiguity, explicit selection, all three mapped
+  paths, missing-input recovery, neutral identifiers, and wrong-language output.
+- Run all preceding scoped suites, executor retries, saved live evidence replay
+  and both complete browser smoke suites on the exact edited runtime.
+
+User approved independent explicit language selection for all three paths.
+The web forms now have separate proposal and experience-gap languages and a
+Prepaid request language. The existing three output owners remain independent;
+the selected profile language also serves the missing-task recovery notice
+unless a proposal language is explicitly selected. Auto values are omitted
+from wire payloads; drafts/replay preserve selections and older drafts default
+to Auto. Unsupported locale codes are rejected at the schema boundary.
+
+The source contract no longer calibrates confidence for short segmented input.
+Fewer than six authored lexical words cannot select a target from a detector
+vote, even when both models agree. The supported unsegmented/script evidence
+path retains its existing strong detector check; long prose remains a
+statistical estimate. Explicit supported language wins; unresolved authored
+text still cannot trigger the low-information fallback. In the unchanged
+247-case corpus, Auto identifies six unsegmented examples and abstains on 241;
+all 247 explicit selections resolve correctly and there are no wrong positive
+votes. The 1,440-case EN/RU/ES breadth matrix now provably never invokes either
+detector in Auto and accepts each explicit selection. This is an intentional
+change of coverage, not a new calibration or a claim about arbitrary prose.
+
+Neutral evidence is projected before output segmentation. The closed
+abbreviation vocabulary composes known abbreviations rather than assuming
+capitalization or arbitrary slash prose proves identity. Grounded URIs,
+email addresses and recognized file/path syntax are treated as opaque data.
+Whole-result authored language is still required. The source projection is
+performed per evidence value so an identifier-only bare client field cannot
+turn into an ordinary locale fallback. Unquoted foreign prose, including
+uppercase and slash-separated phrases, is retained. Unknown identifiers
+without positive structural evidence remain ambiguous.
+
+Final verification:
+
+- 4,384 scoped backend/API/schema/product tests, six executor retry/exhaustion
+  tests and replay of all 49 original live outputs and 50 gap descriptions passed.
+  Actual workers rejected the previously accepted wrong targets in all three
+  paths and accepted the reported neutral-identifier cases.
+- Full web-mirror suite: 1,262/1,262, 42 suites; web-mirror lint/typecheck and
+  both browser package typechecks passed. All seven locales have the same
+  selector contract. Config, architecture, docs, generated-docs and changed
+  production/corpus Ruff checks passed.
+- ProposalAI Playwright: 12/12, including the exact previous weak inputs in Auto
+  failure followed by successful explicit selection. Client Update Writer:
+  7/7, including the new explicit recovery for short Prepaid notes and the
+  existing wrong-language S8 rejection. No skipped, flaky or unexpected tests.
+  Both suites ran on a separate PostgreSQL/API/worker fake stack with unchanged
+  locked-dependency images and read-only mounts of current action code, product
+  bundle and configs; the actual imported modules and all modified
+  schemas/workflow/prompts matched the host SHA-256. The test ledger contained
+  46 fake calls only. The isolated stack was stopped without deleting its volume.
+
+No runtime dependencies were added, no fresh paid live acceptance was run,
+and the complete repository-wide gate was not run. The bounded automatic
+language contract deliberately abstains instead of promising arbitrary short
+source inference; no additional confidence tuning is recommended.

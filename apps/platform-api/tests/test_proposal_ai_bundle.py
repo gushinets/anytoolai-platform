@@ -443,6 +443,10 @@ def test_proposal_ai_returns_detected_experience_gaps_next_to_the_text(
         {"task_text": "Build a site.", "freelancer_positioning": "I build websites.\n"},
         {"task_text": "Build a site.", "freelancer_positioning": "I build websites.", "language": "km-KH"},
         {"task_text": "Build a site.", "freelancer_positioning": "I build websites.", "language": "kn-IN"},
+        {"task_text": "Build a site.", "freelancer_positioning": "I build websites.",
+         "profile_language": "km-KH"},
+        {"task_text": "Build a site.", "freelancer_positioning": "I build websites.",
+         "profile_language": "en\n"},
     ],
 )
 def test_proposal_ai_rejects_invalid_required_field_values_at_start(
@@ -520,7 +524,8 @@ def test_wrong_language_is_retried_before_result_publication(
                       "notes": "Пожалуйста, пришлите счёт." if short_sources
                                else "asdf ;;;; 12345 !!!",
                       "amount": "10",
-                  }, "tone": "neutral", "ui_locale": "en" if short_sources else "ru"}},
+                  }, "tone": "neutral", "ui_locale": "en" if short_sources else "ru",
+                     **({"constraints": {"language": "ru"}} if short_sources else {})}},
             request_id="req_start_language",
         ))
         assert response.status_code == HTTPStatus.OK, response.text
@@ -530,9 +535,11 @@ def test_wrong_language_is_retried_before_result_publication(
     else:
         started = _start(app, request_platform_api, input_payload={
             "task_text": "I need a WordPress website." if short_sources
-                         else "The project requires experience with HubSpot CRM.",
+                         else "The project requires experience with HubSpot CRM "
+                              "for a customer integration.",
             "freelancer_positioning": "I am a freelancer." if short_sources
                                        else "I build websites for small businesses.",
+            **({"language": "en", "profile_language": "en"} if short_sources else {}),
         })
         if kind == "gap":
             action_id = "proposal_ai.detect_experience_gaps_v1"
@@ -609,18 +616,109 @@ def test_wrong_language_is_retried_before_result_publication(
         assert output["text"] == right["text"]
 
 
+@pytest.mark.parametrize("kind", ["gap", "proposal", "prepaid"])
+def test_short_auto_sources_cannot_publish_previous_wrong_detector_votes(
+    app: Any, request_platform_api, session_factory: SessionFactory, tmp_path: Path, kind: str,
+) -> None:
+    if kind == "prepaid":
+        product, scenario = "client_update_writer", "client_update_writer.prepaid_request_v1"
+        inputs = {"billing_context": {"notes": "Crea sitio en Shopify", "amount": "100 EUR"},
+                  "tone": "neutral", "ui_locale": "en"}
+        outputs = {"client_update_writer.prepaid_request_compose_persuasive_text_v1":
+                   {"text": "Please pay the deposit before we create the site."}}
+    else:
+        product, scenario = "proposal_ai", "proposal_ai.generate_v1"
+        inputs = {
+            "result_contract": RESULT_CONTRACT,
+            "task_text": "Перенесите сайт на Shopify" if kind == "proposal"
+                         else "The project requires experience with HubSpot CRM.",
+            "freelancer_positioning": "Designing stores for mobile",
+        }
+        issues = [] if kind == "proposal" else [{
+            "category": "experience_gap", "severity": "high",
+            "description": "Der er ikke angivet erfaring med HubSpot CRM.",
+        }]
+        outputs = {
+            "proposal_ai.detect_experience_gaps_v1": {"issues": issues},
+            "proposal_ai.compose_persuasive_text_v1":
+                {"text": "Мога да прехвърля вашия сайт към Shopify "
+                         "и да запазя неговата структура."},
+        }
+    for action, output in outputs.items():
+        (tmp_path / f"{action}.json").write_text(
+            json.dumps({"response_json": output, "input_tokens": 20, "output_tokens": 20,
+                        "latency_ms": 1, "estimated_cost": 0}), encoding="utf-8",
+        )
+    response = asyncio.run(request_platform_api(
+        app, "POST", f"/v1/products/{product}/scenarios/{scenario}/start",
+        json={"frontend_id": "web_mirror", "guest_id": GUEST_ID, "input": inputs},
+        request_id="req_short_auto",
+    ))
+    assert response.status_code == HTTPStatus.OK, response.text
+    worker = _build_worker(
+        app, session_factory, provider_adapters={"fake": FakeProviderAdapter(tmp_path)}
+    )
+    try:
+        processed = asyncio.run(worker.process_next_job())
+    finally:
+        worker.dispose()
+    assert processed is not None and processed.status is JobStatus.failed
+    assert processed.error_code == "structured_output_validation_failed"
+    assert processed.result_artifact_id is None
+
+
+def test_proposal_neutral_identifiers_survive_both_worker_steps(
+    app: Any, request_platform_api, session_factory: SessionFactory, tmp_path: Path,
+) -> None:
+    gap = {"category": "experience_gap", "severity": "high",
+           "description": "The requested experience is not stated: UX/UI."}
+    text = "I can cover the requested design work: UX/UI."
+    for action, output in {
+        "proposal_ai.detect_experience_gaps_v1": {"issues": [gap]},
+        "proposal_ai.compose_persuasive_text_v1": {"text": text},
+    }.items():
+        (tmp_path / f"{action}.json").write_text(
+            json.dumps({"response_json": output, "input_tokens": 20, "output_tokens": 20,
+                        "latency_ms": 1, "estimated_cost": 0}), encoding="utf-8",
+        )
+    _start(app, request_platform_api, input_payload={
+        "task_text": "Please design and implement the requested interface, covering UX/UI.",
+        "freelancer_positioning": "I design and implement websites for small businesses.",
+    })
+    worker = _build_worker(
+        app, session_factory, provider_adapters={"fake": FakeProviderAdapter(tmp_path)}
+    )
+    try:
+        processed = asyncio.run(worker.process_next_job())
+    finally:
+        worker.dispose()
+    assert processed is not None and processed.status is JobStatus.succeeded
+    result = asyncio.run(request_platform_api(
+        app, "GET", f"/v1/results/{processed.result_artifact_id}", request_id="req_neutral",
+    ))
+    assert result.json()["output"] == {"text": text, "gaps": [gap]}
+
+
 @pytest.mark.parametrize(
-    ("profile", "description", "request_text"),
+    ("profile", "description", "request_text", "profile_language"),
     [
         (
-            "Разрабатываю сайты для малого бизнеса.",
+            "Разрабатываю сайты для малого бизнеса и местных магазинов.",
             "Опишите, пожалуйста, задачу подробнее.",
             "Пожалуйста, опишите задачу клиента подробнее.",
+            None,
         ),
         (
             "Python, React, AWS, API",
             "Please describe the client task in more detail.",
             "Please provide more details about the client's task.",
+            None,
+        ),
+        (
+            "Я дизайнер.",
+            "Опишите, пожалуйста, задачу подробнее.",
+            "Пожалуйста, опишите задачу клиента подробнее.",
+            "ru",
         ),
     ],
 )
@@ -632,11 +730,12 @@ def test_wrong_language_is_retried_before_result_publication(
 ])
 def test_proposal_missing_task_recovery_keeps_categories_and_profile_language(
     app: Any, request_platform_api, session_factory: SessionFactory,
-    profile: str, description: str, request_text: str, task: str,
+    profile: str, description: str, request_text: str, profile_language: str | None, task: str,
 ) -> None:
     started = _start(app, request_platform_api, input_payload={
         "task_text": task,
         "freelancer_positioning": profile,
+        **({"profile_language": profile_language} if profile_language else {}),
     })
     gap = {"category": "missing_task_description", "severity": "high",
            "description": description}
@@ -668,7 +767,7 @@ def test_proposal_missing_task_recovery_keeps_categories_and_profile_language(
 
 
 @pytest.mark.parametrize(("task", "categories"), [
-    ("Please build a website.", ["missing_profile_information"]),
+    ("Please build a website for our local business.", ["missing_profile_information"]),
     ("asdf", ["missing_task_description", "missing_profile_information"]),
     ("Client name: Elena. Budget: 100 EUR.", ["missing_task_description", "missing_profile_information"]),
 ])

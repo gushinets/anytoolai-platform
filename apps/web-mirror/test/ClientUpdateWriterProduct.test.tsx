@@ -1317,7 +1317,7 @@ describe.each(MODE_SCENARIOS)("Client Update Writer $mode draft recovery", (scen
     for (const raw of [null, [], "text", 5]) expect(parse?.(raw)).toBeNull();
     expect(parse?.({ tone: "toString", progressNotes: 42, clientMessage: [], replyGoal: false, billingNotes: null, billingAmount: {}, billingDueDate: 10 }))
       .toEqual(scenario.definition.emptyValues);
-    const valid = Object.fromEntries(Object.keys(scenario.definition.emptyValues as Record<string, unknown>).map((key) => [key, key === "tone" ? "warm" : "  Preserve whitespace  "]));
+    const valid = Object.fromEntries(Object.keys(scenario.definition.emptyValues as Record<string, unknown>).map((key) => [key, key === "tone" ? "warm" : key === "language" ? "es" : "  Preserve whitespace  "]));
     expect(parse?.(valid)).toEqual(valid);
   });
 });
@@ -1646,7 +1646,7 @@ describe("first-run examples", () => {
     const prepaid = messages.prepaid_request.example.inputs;
     expect(prepaid.billingAmount.length).toBeLessThanOrEqual(40);
     expect(prepaid.billingDueDate.length).toBeLessThanOrEqual(40);
-    expect(prepaidRequestDefinition.validate({ ...prepaid, tone: "neutral" })).toEqual({});
+    expect(prepaidRequestDefinition.validate({ ...prepaid, tone: "neutral", language: "auto" })).toEqual({});
   });
 
   it("each mode shows only its own example and opening it preserves typed fields", async () => {
@@ -1713,6 +1713,40 @@ it.each([
   });
 });
 
+
+it("keeps an explicitly selected Prepaid request language independent of the UI locale", async () => {
+  const ids = MODE_IDS.prepaid_request;
+  saveProductDraftScenario("client_update_writer", ids.scenarioId);
+  const { routes, queues } = bootAndHappyPathRoutes(ids, { text: "Please confirm the payment currency." });
+  const { client, calls } = makeClient({
+    ...queues,
+    [routes.RUNTIME_CONFIG]: [fullRuntimeConfigResponse(ids)],
+    [routes.QUOTA]: Array.from({ length: 4 }, () => quotaResponse(ids)),
+  });
+  render(<ClientUpdateWriterProduct client={client} />);
+  fireEvent.change(await screen.findByLabelText("Billing notes"), { target: { value: "Request deposit." } });
+  fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "10" } });
+  const language = screen.getByLabelText("Request language") as HTMLSelectElement;
+  expect(language.value).toBe("auto");
+  fireEvent.change(language, { target: { value: "en" } });
+  window.localStorage.setItem(LOCALE_STORAGE_KEY, "ru");
+  window.dispatchEvent(new StorageEvent("storage", {
+    key: LOCALE_STORAGE_KEY, newValue: "ru", storageArea: window.localStorage,
+  }));
+  const ru = CLIENT_UPDATE_WRITER_MESSAGES.ru;
+  expect((await screen.findByLabelText(ru.fields.languageLabel) as HTMLSelectElement).value).toBe("en");
+  fireEvent.click(screen.getByRole("button", { name: ru.prepaid_request.submit }));
+  await screen.findByText(byExactText("Please confirm the payment currency."));
+  const input = (JSON.parse(
+    calls.find(call => call.key === routes.START)!.init.body as string
+  ) as { input: Record<string, unknown> }).input;
+  expect(input).toEqual({
+    billing_context: { notes: "Request deposit.", amount: "10" },
+    tone: "neutral", ui_locale: "ru", constraints: { language: "en" },
+  });
+  expect(prepaidRequestDefinition.parseInputValues?.(input)?.language).toBe("en");
+  expect(prepaidRequestDefinition.parseInputValues?.({ ...input, constraints: { language: "auto" } })).toBeNull();
+});
 
 it("preserves Prepaid form values across a locale switch and snapshots the new locale on submit", async () => {
   const ids = MODE_IDS.prepaid_request;

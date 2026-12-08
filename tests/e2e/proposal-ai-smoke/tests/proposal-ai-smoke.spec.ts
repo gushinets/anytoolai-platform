@@ -141,9 +141,17 @@ test.describe("ProposalAI web product", () => {
     // backend/worker -- only the final canonical-result fetch is substituted below with the real
     // documented weak-input fixture content (see WEAK_INPUT_FIXTURE_PATH's own comment for why the
     // real fake provider can't be made to select it by content alone).
-    // Keep the weak input semantically vague but make its language identifiable.
+    // Preserve the exact short inputs from the prior failure. Auto must not
+    // choose a guessed language, but explicitly selecting both targets must work.
     await page.locator("#proposal-ai-task-text").fill("I need a website.");
     await page.locator("#proposal-ai-positioning").fill("I am a freelancer.");
+    await page.getByRole("button", { name: "Generate proposal" }).click();
+    await expect(page.getByText("Something went wrong generating your proposal. Please try again.")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("button", { name: "Copy" })).toHaveCount(0);
+    await expect(page.locator("#proposal-ai-task-text")).toHaveValue("I need a website.");
+    await expect(page.locator("#proposal-ai-positioning")).toHaveValue("I am a freelancer.");
+    await page.getByLabel("Proposal language").selectOption("en");
+    await page.getByLabel("Language of experience gaps").selectOption("en");
 
     await page.route("**/v1/results/**", async (route) => {
       const response = await route.fetch();
@@ -152,7 +160,12 @@ test.describe("ProposalAI web product", () => {
       await route.fulfill({ response, json: body });
     });
 
+    const post = page.waitForRequest(request => request.method() === "POST" && START_ROUTE_PATTERN.test(request.url()));
     await page.getByRole("button", { name: "Generate proposal" }).click();
+    expect(((await post).postDataJSON() as { input: unknown }).input).toMatchObject({
+      task_text: "I need a website.", freelancer_positioning: "I am a freelancer.",
+      language: "en", profile_language: "en",
+    });
     await expect(page.getByRole("button", { name: "Copy" })).toBeVisible({ timeout: 30_000 });
     await expect(page.getByText(weakInputText)).toBeVisible();
   });

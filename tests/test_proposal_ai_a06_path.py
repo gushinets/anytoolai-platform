@@ -91,7 +91,13 @@ def test_numeric_comparisons_and_plain_prose_pass(text: str) -> None:
 
 def _validate_fee(profile: str, text: str) -> None:
     PersuasiveTextCrossValidator().validate(
-        input_payload={"constraints": _proposal_constraints(), "context": {"task_text": "Please complete the requested project.", "freelancer_positioning": profile}},
+        input_payload={
+            "constraints": _proposal_constraints(),
+            "context": {
+                "task_text": "Please complete the requested project and confirm the requirements.",
+                "freelancer_positioning": profile,
+            },
+        },
         output={"text": text},
     )
 
@@ -326,54 +332,91 @@ def test_mapped_gap_does_not_publish_wrong_language_for_short_profile():
 
 
 @pytest.mark.parametrize(
-    ("task", "profile", "proposal", "gap_description", "wrong_proposal", "wrong_gap"),
+    ("task", "profile", "language", "profile_language", "proposal", "gap_description",
+     "wrong_proposal", "wrong_gap"),
     [
         (
-            "I need a website.", "I am a freelancer.",
+            "I need a website.", "I am a freelancer.", "en", "en",
             "I can discuss the requirements for your website.",
             "Website development experience is not stated.",
             "Puedo ayudarte con el desarrollo de tu sitio web.",
             "Falta experiencia en desarrollo web.",
         ),
         (
-            "Мне нужен новый логотип.", "Soy diseñador.",
+            "Мне нужен новый логотип.", "Soy diseñador.", "ru", "es",
             "Давайте обсудим требования к вашему новому логотипу.",
             "No se indica experiencia en diseño de logotipos.",
             "I can discuss the requirements for your new logo.",
             "Logo design experience is not stated.",
         ),
         (
-            "Escribe una receta de sopa.", "Я работаю дизайнером.",
+            "Escribe una receta de sopa.", "Я работаю дизайнером.", "es", "ru",
             "Podemos aclarar los requisitos de la receta antes de empezar.",
             "Не указано, есть ли опыт написания кулинарных рецептов.",
             "I can discuss your recipe requirements.",
             "Recipe writing experience is not stated.",
         ),
+        (
+            "Перенесите сайт на Shopify", "Designing stores for mobile", "ru", "en",
+            "Я могу перенести ваш сайт на Shopify и сохранить его структуру.",
+            "No Shopify integration experience is stated.",
+            "Мога да прехвърля вашия сайт към Shopify и да запазя неговата структура.",
+            "Der er ikke angivet erfaring med Shopify.",
+        ),
+        (
+            "Crea sitio en Shopify", "Designing stores for mobile", "es", "en",
+            "Puedo crear tu sitio en Shopify y adaptar el diseño a tus necesidades.",
+            "No Shopify integration experience is stated.",
+            "I can create your website on Shopify and adapt the design to your needs.",
+            "Der er ikke angivet erfaring med Shopify.",
+        ),
+        (
+            "Design store for mobile", "Designing stores for mobile", "en", "en",
+            "I can design a mobile-friendly store for your project.",
+            "Mobile store design experience is not stated.",
+            "Jeg kan designe en mobilvenlig butik til dit projekt.",
+            "Der er ikke angivet erfaring med mobildesign.",
+        ),
     ],
 )
 def test_mapped_short_task_and_profile_have_independent_languages(
-    task: str, profile: str, proposal: str, gap_description: str,
+    task: str, profile: str, language: str, profile_language: str,
+    proposal: str, gap_description: str,
     wrong_proposal: str, wrong_gap: str,
 ) -> None:
     steps = yaml.safe_load(WORKFLOWS.read_text(encoding="utf-8"))["workflows"][0]["steps"]
     inputs = {"task_text": task, "freelancer_positioning": profile}
-    gap_payload = resolve_step_input(input_mapping=steps[0]["input_mapping"],
-                                     scenario_input=inputs, step_outputs={}, context={})
     issue = {"category": "experience_gap", "severity": "high"}
     valid_gaps = {"issues": [{**issue, "description": gap_description}]}
+    wrong_gaps = {"issues": [{**issue, "description": wrong_gap}]}
     gap_validator = DetectIssuesByTaxonomyCrossValidator()
+    validator = PersuasiveTextCrossValidator()
+    gap_payload = resolve_step_input(input_mapping=steps[0]["input_mapping"],
+                                     scenario_input=inputs, step_outputs={}, context={})
+    proposal_payload = resolve_step_input(
+        input_mapping=steps[1]["input_mapping"], scenario_input=inputs,
+        step_outputs={"detect_gaps": {"issues": []}}, context={},
+    )
+    for output in (valid_gaps, wrong_gaps):
+        with pytest.raises(StructuredOutputValidationError) as exc:
+            gap_validator.validate(input_payload=gap_payload, output=output)
+        assert "language_source_unresolved:context" in exc.value.reason
+    for text in (proposal, wrong_proposal):
+        with pytest.raises(StructuredOutputValidationError) as exc:
+            validator.validate(input_payload=proposal_payload, output={"text": text})
+        assert "language_source_unresolved:task_text" in exc.value.reason
+
+    inputs = {**inputs, "language": language, "profile_language": profile_language}
+    gap_payload = resolve_step_input(input_mapping=steps[0]["input_mapping"],
+                                     scenario_input=inputs, step_outputs={}, context={})
     gap_validator.validate(input_payload=gap_payload, output=valid_gaps)
     with pytest.raises(StructuredOutputValidationError) as exc:
-        gap_validator.validate(
-            input_payload=gap_payload,
-            output={"issues": [{**issue, "description": wrong_gap}]},
-        )
+        gap_validator.validate(input_payload=gap_payload, output=wrong_gaps)
     assert "language_mismatch" in exc.value.reason
     proposal_payload = resolve_step_input(
         input_mapping=steps[1]["input_mapping"], scenario_input=inputs,
         step_outputs={"detect_gaps": valid_gaps}, context={},
     )
-    validator = PersuasiveTextCrossValidator()
     validator.validate(input_payload=proposal_payload, output={"text": proposal})
     with pytest.raises(StructuredOutputValidationError) as exc:
         validator.validate(input_payload=proposal_payload, output={"text": wrong_proposal})

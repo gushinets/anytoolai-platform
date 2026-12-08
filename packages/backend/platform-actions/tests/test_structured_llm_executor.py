@@ -1589,8 +1589,8 @@ def test_language_guard_retries_and_finalizer_rejects_exhaustion(kind: str, corr
         validator = PersuasiveTextCrossValidator()
         field = "task_text" if kind == "proposal" else "notes"
         payload = {
-            "context": {field: "Please build a website." if kind == "proposal"
-                        else "Please request the deposit before starting the work."},
+            "context": {field: "Please build a website for our local business."
+                        if kind == "proposal" else "Please request the deposit before starting the work."},
             "objective": "Write a message.",
             "constraints": {"language_source_field": field},
         }

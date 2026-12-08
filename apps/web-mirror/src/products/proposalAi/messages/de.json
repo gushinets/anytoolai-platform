@@ -12,8 +12,11 @@
     "toneLegend": "Angebotsstil",
     "required": "erforderlich",
     "languageLabel": "Sprache des Angebots",
-    "languageHelp": "Nicht die Sprache der Oberfläche. Standardmäßig wird das Angebot in der Sprache der Aufgabe verfasst.",
+    "languageHelp": "Wählen Sie bei kurzen oder mehrsprachigen Aufgaben eine Sprache. Automatisch wird die erkennbare Sprache der Aufgabe verwendet.",
     "languageAuto": "Wie in der Aufgabe",
+    "profileLanguageLabel": "Sprache der Erfahrungslücken",
+    "profileLanguageAuto": "Wie im Profil",
+    "profileLanguageHelp": "Wählen Sie bei kurzen Profilen eine Sprache. Automatisch wird die erkennbare Profilsprache verwendet.",
     "counterNear": "Sie nähern sich dem Limit von {max} Zeichen.",
     "counterOver": "Limit von {max} Zeichen überschritten."
   },

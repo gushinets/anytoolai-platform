@@ -2,11 +2,11 @@ import { expect, it } from "vitest";
 import { LOCALES } from "../src/i18n";
 import { proposalAiDefinition, type ProposalAIValues } from "../src/products/proposalAi/ProposalAIProduct";
 
-const values: ProposalAIValues = { taskText: "\u0085Write a landing page.\u001f", freelancerPositioning: " I write landing pages. ", tone: "firm", language: "auto" };
+const values: ProposalAIValues = { taskText: "\u0085Write a landing page.\u001f", freelancerPositioning: " I write landing pages. ", tone: "firm", language: "auto", profileLanguage: "auto" };
 const wire = proposalAiDefinition.toInput(values);
 
 it.each(["auto", ...LOCALES] as const)("recovers normalized submitted values with %s language", (language) => {
-  const submitted = { ...values, language };
+  const submitted = { ...values, language, profileLanguage: language === "es" ? "ru" as const : "es" as const };
   const input = proposalAiDefinition.toInput(submitted);
   const savedInput = structuredClone(input);
   const recovered = proposalAiDefinition.parseInputValues?.(input);
@@ -31,9 +31,17 @@ it.each([
   { ...wire, language: null },
   { ...wire, language: "auto" },
   { ...wire, language: "en-US" },
+  { ...wire, profile_language: null },
+  { ...wire, profile_language: "auto" },
+  { ...wire, profile_language: "en-US" },
   { ...wire, extra: "unsupported" },
 ])("rejects unsupported frozen input without inventing form values: %j", (input) => {
   expect(proposalAiDefinition.parseInputValues?.(input)).toBeNull();
+});
+
+it("keeps old inputs without a profile language in auto mode", () => {
+  expect(proposalAiDefinition.parseInputValues?.(wire)?.profileLanguage).toBe("auto");
+  expect(wire).not.toHaveProperty("profile_language");
 });
 
 it("counts Unicode code points consistently with submission validation", () => {

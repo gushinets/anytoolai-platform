@@ -1,11 +1,9 @@
-"""Labelled short-source corpus for the shared A04/A06 language decision.
+"""Freeze the prior calibration corpora; short segmented sources need explicit intent."""
 
-The two sets are independent: calibration examples establish the confidence
-policy; the holdout checks generalization to different short natural prose.
-An abstention is safe, but a wrong positive vote or a fallback is not.
-"""
+from itertools import product
 
 import pytest
+from anytoolai_platform_actions.structured_llm.cross_validation import _language
 from anytoolai_platform_actions.structured_llm.cross_validation._language import source_language
 from anytoolai_platform_core.structured_output.errors import StructuredOutputValidationError
 
@@ -273,21 +271,8 @@ def _identified(text: str) -> str | None:
 )
 def test_short_source_never_positively_selects_wrong_language(expected, text):
     assert _identified(text) in (expected, None)
-
-
-@pytest.mark.parametrize(
-    ("corpus", "minimum_identified"),
-    [(CALIBRATION, 47), (HOLDOUT, 66), (CHALLENGE, 52)],
-    ids=["calibration", "holdout", "challenge"],
-)
-def test_calibrated_coverage_does_not_regress(corpus, minimum_identified):
-    # Keep the measured improvement, not just precision through abstention.
-    identified = sum(
-        _identified(text) == expected
-        for expected, samples in corpus.items()
-        for text in samples
-    )
-    assert identified >= minimum_identified
+    # A chosen target is an independent declaration, not a detector vote.
+    assert source_language(text, field="sample", explicit=expected) == expected
 
 
 @pytest.mark.parametrize(("expected", "text"), [
@@ -299,10 +284,55 @@ def test_calibrated_coverage_does_not_regress(corpus, minimum_identified):
     ("ru", "Я работаю дизайнером."),
     ("es", "Trabajo como diseñador."),
 ])
-def test_ordinary_short_sources_are_identifiable(expected, text):
-    assert _identified(text) == expected
+def test_ordinary_short_sources_require_explicit_selection(expected, text):
+    assert _identified(text) is None
+    assert source_language(text, field="sample", explicit=expected) == expected
 
 
 @pytest.mark.parametrize("text", ["website", "freelancer", "design", "marketing", "Client: Elena."])
 def test_ambiguous_source_is_not_a_locale_fallback(text):
     assert _identified(text) is None
+
+
+# Freeze the breadth probe that disproved the last calibrated decision rule.
+# All 480 combinations per language contain four lexical words.
+BREADTH = {
+    "ru": (
+        ("Перенесите", "Создайте", "Обновите", "Настройте", "Разработайте", "Подготовьте"),
+        ("сайт", "магазин", "форму", "страницу", "интерфейс", "шаблон", "каталог", "витрину"),
+        ("на", "для"), ("Shopify", "WordPress", "Figma", "mobile", "клиента"),
+    ),
+    "es": (
+        ("Crea", "Diseña", "Actualiza", "Prepara", "Configura", "Desarrolla"),
+        ("sitio", "tienda", "formulario", "página", "interfaz", "plantilla",
+         "catálogo", "contenido"),
+        ("en", "para"), ("Shopify", "WordPress", "Figma", "mobile", "cliente"),
+    ),
+    "en": (
+        ("Design", "Build", "Update", "Prepare", "Configure", "Develop"),
+        ("site", "store", "form", "page", "interface", "template", "catalog", "content"),
+        ("for", "in"), ("Shopify", "WordPress", "Figma", "mobile", "client"),
+    ),
+}
+
+
+@pytest.mark.parametrize("expected", BREADTH)
+def test_short_source_breadth_requires_intent_without_detectors(expected, monkeypatch):
+    def forbidden():
+        pytest.fail("Short segmented sources must not invoke a statistical language detector")
+
+    monkeypatch.setattr(_language, "_detector", forbidden)
+    monkeypatch.setattr(_language, "_secondary_detector", forbidden)
+    for parts in product(*BREADTH[expected]):
+        text = " ".join(parts)
+        assert _identified(text) is None, text
+        assert source_language(text, field="sample", explicit=expected) == expected
+
+
+@pytest.mark.parametrize("source", [
+    "Designing stores for mobile",
+    "Request deposit: https://paypal.me/Anna",
+    "Please design UX/UI and PDF/PPTX",
+])
+def test_identifiers_do_not_pad_short_authored_language(source):
+    assert _identified(source) is None

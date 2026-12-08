@@ -2641,7 +2641,7 @@ def test_every_gap_checked_independently_of_grounded_evidence() -> None:
     validator = DetectIssuesByTaxonomyCrossValidator()
     payload = {
         "source_text": "Must have experience with HubSpot CRM.",
-        "context": "Разрабатываю сайты для малого бизнеса.",
+        "context": "Разрабатываю сайты для малого бизнеса и местных магазинов.",
         "description_language_from_context": True,
     }
     gap = {
@@ -2662,7 +2662,8 @@ def test_every_gap_checked_independently_of_grounded_evidence() -> None:
 
 def test_missing_task_recovers_profile_language() -> None:
     payload = {
-        "context": {"task": "asdf", "profile": "Разрабатываю сайты для малого бизнеса."},
+        "context": {"task": "asdf",
+                    "profile": "Разрабатываю сайты для малого бизнеса и местных магазинов."},
         "constraints": {
             "language_source_field": "task",
             "language_recovery": {"claim_category": "missing_task_description", "source_field": "profile"},
@@ -2699,8 +2700,10 @@ def test_language_guard_allows_grounded_foreign_quote_inside_sentence() -> None:
 @pytest.mark.parametrize(
     ("task", "profile", "override", "expected"),
     [
-        ("Please build a website.", "Разрабатываю сайты для бизнеса.", None, "en"),
-        ("Нужно сделать сайт для компании.", "I build websites for businesses.", None, "ru"),
+        ("Please build a website for our local business.",
+         "Разрабатываю сайты для бизнеса.", None, "en"),
+        ("Нужно сделать сайт для нашей новой компании.",
+         "I build websites for businesses.", None, "ru"),
         ("Please build a website.", "Разрабатываю сайты для бизнеса.", "es-MX", "es"),
         ("Please build a website.", "I build websites for businesses.", "fi-FI", "fi"),
     ],
@@ -2722,8 +2725,10 @@ def test_proposal_text_language_is_independent_of_profile(task, profile, overrid
 @pytest.mark.parametrize(
     ("task", "profile", "description"),
     [
-        ("Please build a website.", "asdf", "Add information about your skills or experience."),
-        ("Нужно сделать сайт для компании.", "asdf", "Укажите информацию о вашем опыте."),
+        ("Please build a website for our local business.", "asdf",
+         "Add information about your skills or experience."),
+        ("Нужно сделать сайт для нашей новой компании.", "asdf",
+         "Укажите информацию о вашем опыте."),
         ("asdf", "12345", "Add information about your skills or experience."),
     ],
 )
@@ -3114,7 +3119,7 @@ def test_client_speaker_label_does_not_exempt_foreign_body_clause(separator, phr
 @pytest.mark.parametrize(("speaker", "message", "language"), [
     ("Client:", "Necesito un anticipo para empezar el proyecto", "es"),
     ("Client:", "Necesito un anticipo para empezar el proyecto de diseño", "es"),
-    ("Client:", "Quiero empezar", "es"),
+    ("Client:", "Quiero empezar", None),
     ("Client:", "Please request the agreed deposit before starting the project", "en"),
     ("Client:", "I need the agreed deposit before starting the project", "en"),
     ("клиент —", "Пожалуйста, уточните валюту платежа перед началом работы над проектом", "ru"),
@@ -3137,7 +3142,12 @@ def test_speaker_language_survives_structured_metadata(
     fields = [f"{speaker} {message}", metadata]
     if metadata_first:
         fields.reverse()
-    assert source_language(separator.join(fields) + ".", field="notes") == language
+    if language is None:
+        with pytest.raises(StructuredOutputValidationError) as exc:
+            source_language(separator.join(fields) + ".", field="notes")
+        assert "language_source_unresolved:notes" in exc.value.reason
+    else:
+        assert source_language(separator.join(fields) + ".", field="notes") == language
 
 
 @pytest.mark.parametrize("message", [
@@ -3222,7 +3232,7 @@ def test_bare_client_value_is_not_name_without_positive_greeting(opening, separa
 
 
 @pytest.mark.parametrize(("task", "categories"), [
-    ("Please build a website.", ["missing_profile_information"]),
+    ("Please build a website for our local business.", ["missing_profile_information"]),
     ("asdf", ["missing_task_description", "missing_profile_information"]),
     ("asdf", ["missing_profile_information", "missing_task_description"]),
 ])
@@ -3315,13 +3325,20 @@ def test_greeting_name_boundary_uses_unicode_whitespace(gap):
 
 @pytest.mark.parametrize(("messages", "expected"), [
     (("I need the agreed deposit before starting the project", "Please request the agreed deposit before starting the project"), "en"),
-    (("Necesito un anticipo para empezar el proyecto de diseño", "Quiero empezar"), "es"),
+    (("Necesito un anticipo para empezar el proyecto de diseño", "Quiero empezar"), None),
+    (("Necesito un anticipo para empezar el proyecto de diseño",
+      "Quiero empezar el trabajo en el proyecto"), "es"),
 ])
 @pytest.mark.parametrize("separator", [". ", ", ", "; ", "\n"])
 def test_agreeing_speakers_remain_valid(messages, expected, separator):
     from anytoolai_platform_actions.structured_llm.cross_validation._language import source_language
     source = separator.join(f"Client: {message}" for message in messages)
-    assert source_language(source + ". Amount: 100 EUR.", field="notes") == expected
+    if expected is None:
+        with pytest.raises(StructuredOutputValidationError) as exc:
+            source_language(source + ". Amount: 100 EUR.", field="notes")
+        assert "language_source_unresolved:notes" in exc.value.reason
+    else:
+        assert source_language(source + ". Amount: 100 EUR.", field="notes") == expected
 
 
 def test_explicit_name_provenance_remains_available_outside_ui_languages():
@@ -3470,7 +3487,8 @@ def test_typed_duplicate_does_not_erase_linguistic_continuation():
 
 
 def test_metadata_only_profile_is_not_evidence_for_experience_gaps():
-    payload = {"source_text": "Please build a website.", "context": "Name: Elena. Amount: 100 EUR.",
+    payload = {"source_text": "Please build a website for our local business.",
+               "context": "Name: Elena. Amount: 100 EUR.",
                "description_language_from_context": True}
     validator = DetectIssuesByTaxonomyCrossValidator()
     notice = {"category": "missing_profile_information", "severity": "high",

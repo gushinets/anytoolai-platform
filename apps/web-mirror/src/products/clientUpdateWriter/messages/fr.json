@@ -21,7 +21,10 @@
     "billingDueDate": "Date d’échéance (facultatif)",
     "tone": "Ton",
     "tonePlaceholder": "Sélectionnez un ton",
-    "billingAmountHelp": "Restez bref, par exemple « acompte de 50 %, 900 $ ». Indiquez le motif, le montant de base et le solde dans les notes de facturation."
+    "billingAmountHelp": "Restez bref, par exemple « acompte de 50 %, 900 $ ». Indiquez le motif, le montant de base et le solde dans les notes de facturation.",
+    "languageLabel": "Langue de la demande",
+    "languageAuto": "Comme les notes",
+    "languageHelp": "Choisissez une langue si les notes sont courtes ou mélangent les langues. Le mode automatique utilise la langue identifiable des notes."
   },
   "fieldNames": {
     "progressNotes": "Les notes d’avancement",

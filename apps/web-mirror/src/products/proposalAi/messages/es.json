@@ -12,8 +12,11 @@
     "toneLegend": "Estilo de la propuesta",
     "required": "obligatorio",
     "languageLabel": "Idioma de la propuesta",
-    "languageHelp": "No es el idioma de la interfaz. De forma predeterminada, la propuesta se redacta en el idioma de la tarea.",
+    "languageHelp": "Elige un idioma si la tarea es breve o mezcla idiomas. La opción automática usa el idioma de la tarea cuando se puede identificar.",
     "languageAuto": "Como la tarea",
+    "profileLanguageLabel": "Idioma de las carencias de experiencia",
+    "profileLanguageAuto": "Como en tu perfil",
+    "profileLanguageHelp": "Elige un idioma si el perfil es breve. La opción automática usa el idioma del perfil cuando se puede identificar.",
     "counterNear": "Se acerca al límite de {max} caracteres.",
     "counterOver": "Límite de {max} caracteres superado."
   },

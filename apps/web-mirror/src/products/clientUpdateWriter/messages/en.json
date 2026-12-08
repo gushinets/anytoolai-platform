@@ -21,7 +21,10 @@
     "billingDueDate": "Due date (optional)",
     "tone": "Tone",
     "tonePlaceholder": "Select a tone",
-    "billingAmountHelp": "Keep it short, for example “50% prepayment, $900”. Put the reason, the base amount and the remainder in the billing notes."
+    "billingAmountHelp": "Keep it short, for example “50% prepayment, $900”. Put the reason, the base amount and the remainder in the billing notes.",
+    "languageLabel": "Request language",
+    "languageAuto": "Same as billing notes",
+    "languageHelp": "Choose a language for short or mixed-language notes. Auto uses the notes language when identifiable."
   },
   "fieldNames": {
     "progressNotes": "Progress notes",

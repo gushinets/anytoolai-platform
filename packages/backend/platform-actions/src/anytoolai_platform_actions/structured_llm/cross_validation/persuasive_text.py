@@ -172,6 +172,13 @@ class PersuasiveTextInputValidator:
                 locale = constraints.get(field)
                 if isinstance(locale, str) and not is_supported_language(locale):
                     raise ActionInputValidationError(f"constraints.{field}: unsupported language")
+            recovery = constraints.get("language_recovery")
+            if isinstance(recovery, Mapping):
+                locale = recovery.get("language")
+                if isinstance(locale, str) and not is_supported_language(locale):
+                    raise ActionInputValidationError(
+                        "constraints.language_recovery.language: unsupported language"
+                    )
         patterns = constraints.get("forbidden_patterns")
         if not isinstance(patterns, list):
             return

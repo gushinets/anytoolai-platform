@@ -17,6 +17,10 @@
     },
     "description_language_from_context": {
       "type": "boolean"
+    },
+    "description_language": {
+      "type": "string",
+      "pattern": "^(?:af|ar|az|be|bg|bn|bs|ca|cs|cy|da|de|el|en|eo|es|et|eu|fa|fi|fr|ga|gu|he|hi|hr|hu|hy|id|is|it|ja|ka|kk|ko|la|lg|lt|lv|mi|mk|mn|mr|ms|nb|nl|nn|no|pa|pl|pt|ro|ru|sk|sl|sn|so|sq|sr|st|sv|sw|ta|te|th|tl|tn|tr|ts|uk|ur|vi|xh|yo|zh|zu)(-[A-Z]{2})?(?!\\n)$"
     }
   },
   "required": ["source_text"],

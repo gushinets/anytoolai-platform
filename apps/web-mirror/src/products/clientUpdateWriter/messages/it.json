@@ -21,7 +21,10 @@
     "billingDueDate": "Scadenza (facoltativa)",
     "tone": "Tono",
     "tonePlaceholder": "Selezioni un tono",
-    "billingAmountHelp": "Sii breve, ad esempio «acconto del 50%, $900». Inserisci il motivo, l’importo di base e il saldo nelle note di fatturazione."
+    "billingAmountHelp": "Sii breve, ad esempio «acconto del 50%, $900». Inserisci il motivo, l’importo di base e il saldo nelle note di fatturazione.",
+    "languageLabel": "Lingua della richiesta",
+    "languageAuto": "Come nelle note",
+    "languageHelp": "Scegli una lingua se le note sono brevi o in più lingue. La modalità automatica usa la lingua identificabile delle note."
   },
   "fieldNames": {
     "progressNotes": "Note sull’avanzamento",

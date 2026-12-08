@@ -280,7 +280,8 @@ def test_prompt_uses_task_language_by_default_and_preserves_explicit_override() 
 
     assert "constraints.language" in prompt
     assert "language of `context.task_text`" in prompt
-    assert "cannot be determined" in prompt
+    assert "Unresolved short authored text requires an explicit language or more context" in prompt
+    assert "constraints.language_recovery.language" in prompt
     assert "never decides the language" in prompt
     assert "Except for the missing-task recovery above" in prompt
 

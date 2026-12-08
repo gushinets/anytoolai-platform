@@ -36,7 +36,10 @@ class DetectIssuesByTaxonomyCrossValidator:
         issues = output.get("issues")
         if not isinstance(issues, list):
             raise _cross_validation_error("malformed_issue_detection_output")
-        check_language = input_payload.get("description_language_from_context") and bool(issues)
+        explicit_language = input_payload.get("description_language")
+        check_language = bool(issues) and (
+            input_payload.get("description_language_from_context") or explicit_language
+        )
         profile = input_payload.get("context", "")
         # Missing-input notices are internal recovery, never ordinary experience gaps.
         missing_input_only = check_language and all(
@@ -44,7 +47,10 @@ class DetectIssuesByTaxonomyCrossValidator:
             for issue in issues
         )
         profile_language = (
-            source_language(profile, field="context", allow_unresolved=missing_input_only)
+            source_language(
+                profile, field="context", allow_unresolved=missing_input_only,
+                explicit=explicit_language,
+            )
             if check_language
             else None
         )

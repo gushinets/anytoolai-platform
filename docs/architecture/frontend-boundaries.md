@@ -382,16 +382,18 @@ product-owned. Code: `apps/web-mirror/src/i18n/` (library `use-intl`, imported o
 - **Validation:** shared validators return structured `FieldError` data (`required`,
   `outer_whitespace`, `max_length`, `product`), never prose; `FieldErrorMessage` renders it in the
   current locale. Backend schema validation stays authoritative.
-- **UI locale is normally independent of generated-content language.** ProposalAI's optional
-  output-language form value overrides the task language; changing UI locale does not change
-  that value. With automatic language selection, the task determines the proposal language
-  (subject to missing-task recovery). Client Update Writer's Prepaid Request mode is the narrow
-  exception: an explicit backend `constraints.language` wins, then identifiable authored billing
+- **UI locale is normally independent of generated-content language.** ProposalAI has separate
+  optional proposal and experience-gap language selections (`language` and `profile_language`).
+  Auto uses the respective task and profile source; an explicit profile selection also supplies
+  the missing-task notice recovery language unless a proposal language is selected. Changing
+  UI locale changes neither selection. Client Update Writer's Prepaid Request mode has its own
+  optional request-language selection: explicit `constraints.language` wins, then identifiable authored billing
   notes, then the submitted `ui_locale` for positively low-information notes (or English if
   omitted). Confirmed data-only name/amount records also have no authored language evidence;
-  unresolved text or an ambiguous bare client value does not trigger the fallback. Short authored
-  sources require strong detector evidence; when unresolved, provide more context or an explicit
-  supported output-language override. The locale
+  unresolved text or an ambiguous bare client value does not trigger the fallback. Auto does not
+  select a language for segmented sources with fewer than six authored lexical words; select a
+  language explicitly or provide more context. Unsegmented writing systems use their existing
+  strong-evidence path. Longer auto decisions remain local statistical estimates. The locale
   is captured in the request at submission; switching the UI locale does not restart a run, mutate submitted input,
   or translate saved output. Replay uses the original input snapshot. Explicit output languages
   for these two products are limited to the primary language detector's supported ISO codes

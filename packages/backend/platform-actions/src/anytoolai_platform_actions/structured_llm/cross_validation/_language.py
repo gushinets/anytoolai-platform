@@ -8,6 +8,7 @@ from collections.abc import Iterable, Mapping
 from enum import Enum, auto
 from functools import lru_cache
 from typing import Any
+from urllib.parse import urlsplit
 
 from langdetect.detector_factory import PROFILES_DIRECTORY, DetectorFactory
 from langdetect.lang_detect_exception import LangDetectException
@@ -51,6 +52,27 @@ _CURRENCIES = frozenset(
     }
 )
 _TECH_TOKEN = re.compile(r"\b(?:[A-Z]{2,}[a-z]?|[A-Za-z]+[A-Z][A-Za-z]+|[A-Za-z]+\d+[\w.-]*)\b")
+# Closed vocabulary: capitalization by itself does not prove an identifier.
+# Unknown abbreviations remain authored/ambiguous; do not mask arbitrary prose.
+_NEUTRAL_ABBREVIATIONS = frozenset(
+    "UI UX PDF PPT PPTX DOC DOCX XLS XLSX CSV JSON XML HTML CSS JS TS SQL "
+    "API SDK CRM CMS ERP HTTP HTTPS URL URI DNS SSL TLS TCP QA SEO SVG PNG JPG JPEG "
+    "GIF WebP AWS".upper().split()
+)
+_ABBREVIATION_TOKEN = re.compile(
+    r"(?<![\w/])[A-Za-z][A-Za-z0-9]*(?:/[A-Za-z][A-Za-z0-9]*)*(?![\w/])"
+)
+_FILE_SUFFIXES = (
+    "pdf|ppt|pptx|doc|docx|xls|xlsx|csv|json|xml|yaml|yml|html|css|"
+    "js|ts|svg|png|jpg|jpeg|gif|webp"
+)
+_STRUCTURED_DATA_TOKEN = re.compile(
+    r"(?<![\w@./])(?:https?://[^\s<>\"'“”]+|"
+    r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|"
+    rf"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:{_FILE_SUFFIXES}))(?![\w@/]|\.\w)",
+    re.I,
+)
+_URI_TRAILING_PUNCTUATION = ".,;:!?)]}。！？，；："
 _QUOTED = re.compile(r'"([^"\n]+)"|“([^”\n]+)”|«([^»\n]+)»|„([^“\n]+)“')
 _PASSAGE = re.compile(r"(?<=[.!?。！？])\s+|[。！？]|\n+")
 # Field syntax only: an explicit name label is metadata, a bare client label
@@ -78,11 +100,11 @@ _SHORT_PASSAGE_MARGIN = 0.15
 _SECONDARY_MIN_CONFIDENCE = 0.95
 _MIN_SECONDARY_FRAGMENT_WORDS = 2
 _SECONDARY_MIN_LINGUA_SCORE = 0.05
-# Short-source scores are spread over the primary model's full language set.
-# Corroborated leading votes need separation, not the output-fragment threshold.
-_SHORT_SOURCE_MIN_MARGIN = 0.015
-_SHORT_SOURCE_RELATIVE_MARGIN = 0.15
-_SHORT_SOURCE_SECONDARY_CONFIDENCE = 0.85
+# Word counts do not measure evidence in writing systems without obligatory spaces.
+_UNSEGMENTED_SCRIPT_PREFIXES = (
+    "CJK UNIFIED IDEOGRAPH", "CJK COMPATIBILITY IDEOGRAPH", "HIRAGANA",
+    "KATAKANA", "THAI CHARACTER", "HANGUL",
+)
 
 # Only languages the primary detector can affirm, plus its Norwegian macrolanguage alias.
 _SUPPORTED_LANGUAGE_CODES = frozenset(
@@ -145,6 +167,43 @@ def _low_information(text: str) -> bool:
     )
 
 
+def _structured_data_value(token: str) -> str | None:
+    value = token.rstrip(_URI_TRAILING_PUNCTUATION)
+    if "://" not in value:
+        return value
+    try:
+        parsed = urlsplit(value)
+        return value if parsed.scheme in ("http", "https") and parsed.hostname else None
+    except ValueError:
+        return None
+
+
+def _without_neutral_identifiers(text: str, sources: tuple[str, ...]) -> str:
+    """Project proven neutral data once, before passage or clause segmentation."""
+    grounded_data = {
+        value for source in sources for match in _STRUCTURED_DATA_TOKEN.finditer(source)
+        if (value := _structured_data_value(match.group())) is not None
+    }
+
+    def data_evidence(match: re.Match[str]) -> str:
+        value = _structured_data_value(match.group())
+        if value is not None and value in grounded_data:
+            return " " * len(value) + match.group()[len(value):]
+        return match.group()
+
+    def abbreviation_evidence(match: re.Match[str]) -> str:
+        token = match.group()
+        if (token.isupper() or "/" in token) and all(
+            part.upper() in _NEUTRAL_ABBREVIATIONS for part in token.split("/")
+        ):
+            return " " * len(token)
+        return token
+
+    return _ABBREVIATION_TOKEN.sub(
+        abbreviation_evidence, _STRUCTURED_DATA_TOKEN.sub(data_evidence, text)
+    )
+
+
 def _language_evidence(text: str) -> str:
     def remove_amount_code(match: re.Match[str]) -> str:
         # A known code next to an amount is language-neutral, regardless of case;
@@ -154,6 +213,12 @@ def _language_evidence(text: str) -> str:
     # Acronyms and mixed-case tools are not natural-language evidence.
     cleaned = _TECH_TOKEN.sub(" ", _WORD.sub(remove_amount_code, text))
     return cleaned if _WORD.search(cleaned) else text
+
+
+def _source_language_evidence(text: str) -> str:
+    # Keep record boundaries intact. Project each evidence value, not its
+    # enclosing field, so identifier-only authored content remains unresolved.
+    return _language_evidence(_without_neutral_identifiers(text, (text,)))
 
 
 def _decisive_primary(scores: list[ConfidenceValue], *, short_passage: bool) -> str | None:
@@ -212,46 +277,30 @@ _SourceEvidence = str | _SourceState
 
 
 def _identify_source(text: str) -> str | None:
-    cleaned = _language_evidence(text)
-    words = len(_WORD.findall(cleaned))
-    if words >= _SUBSTANTIVE_PASSAGE_WORDS:
-        return _identify(text)
-    # A lone cased lexical token is ambiguous; do not mistake unsegmented
-    # writing systems for that case. Brief text requires strong corroboration.
-    if words < _MIN_SECONDARY_FRAGMENT_WORDS and any(
-        char.lower() != char.upper() for char in cleaned
+    cleaned = _source_language_evidence(text)
+    if len(_WORD.findall(cleaned)) >= _SUBSTANTIVE_PASSAGE_WORDS:
+        return _identify(cleaned)
+    # A short segmented source cannot establish user language intent by
+    # statistical agreement. The caller must select a language or add prose.
+    letters = [char for char in cleaned if char.isalpha()]
+    if len(letters) < _SUBSTANTIVE_PASSAGE_WORDS or not all(
+        unicodedata.name(char, "").startswith(_UNSEGMENTED_SCRIPT_PREFIXES)
+        for char in letters
     ):
         return None
+    # Preserve the prior strong detector policy for unsegmented writing systems.
     scores = _detector().compute_language_confidence_values(cleaned)
-    if not scores:
+    language = _decisive_primary(scores, short_passage=True)
+    if language is None:
         return None
-    best = scores[0]
-    language = best.language.iso_code_639_1.name.lower()
     secondary_language = "no" if language in ("nb", "nn") else language
     supported = {_primary(code) for code in _secondary_detector().get_lang_list()}
-    corroboratable = secondary_language in supported and words >= _MIN_SECONDARY_FRAGMENT_WORDS
-    if corroboratable and words >= _MIN_PASSAGE_WORDS:
-        minimum_confidence = _MIN_CONFIDENCE
-        minimum_margin = max(
-            _SHORT_SOURCE_MIN_MARGIN, _SHORT_SOURCE_RELATIVE_MARGIN * best.value
-        )
-    else:
-        # One or two lexical tokens cannot justify relaxing the primary vote.
-        # The same holds for languages that lack a second model.
-        minimum_confidence = _SHORT_PASSAGE_CONFIDENCE
-        minimum_margin = _SHORT_PASSAGE_MARGIN
-    required_support = (
-        _SHORT_SOURCE_SECONDARY_CONFIDENCE if corroboratable else _SECONDARY_MIN_CONFIDENCE
-    )
-    runner_up = scores[1].value if len(scores) > 1 else 0.0
-    if best.value < minimum_confidence or best.value - runner_up < minimum_margin:
-        return None
     if secondary_language in supported:
         support = sum(
             score.prob for score in _secondary_scores(cleaned)
             if _primary(score.lang) == secondary_language
         )
-        if support < required_support:
+        if support < _SECONDARY_MIN_CONFIDENCE:
             return None
     return language
 
@@ -319,8 +368,13 @@ def _source_evidence(text: str, fields: Mapping[str, str]) -> _SourceEvidence:
 def source_language(
     text: str, *, field: str, allow_unresolved: bool = False,
     context_fields: Mapping[str, Any] | None = None,
+    explicit: str | None = None,
 ) -> str | None:
     """None means positive absence of evidence, except in missing-input recovery."""
+    if explicit is not None:
+        if not is_supported_language(explicit):
+            raise _cross_validation_error(f"language_source_unsupported:{field}")
+        return _primary(explicit)
     fields = {
         _field_key(key): value for key, value in (context_fields or {}).items()
         if key != field and isinstance(value, str)
@@ -369,6 +423,7 @@ def persuasive_language(context: Mapping[str, Any], constraints: Mapping[str, An
         # The recovery text is a missing-task notice, never a proposal to publish.
         language = source_language(
             recovery_source, field=recovery_field, allow_unresolved=True, context_fields=context,
+            explicit=recovery.get("language"),
         )
     return language or _primary(constraints.get("fallback_language", "en"))
 
@@ -446,7 +501,7 @@ def _record_evidence(
             # contains words. It is neither positive absence nor authored prose.
             unresolved_data = True
             continue
-        size = len(_WORD.findall(_language_evidence(value)))
+        size = len(_WORD.findall(_source_language_evidence(value)))
         field_match = _CLIENT_OR_NAME_FIELD.match(entry)
         speaker = field_match is not None and field_match.group("client_label") is not None
         if speaker:
@@ -641,6 +696,7 @@ def require_language(
     authored = _without_declared_names(
         _QUOTED.sub(remove_grounded_quote, text), source_texts, expected,
     )
+    authored = _without_neutral_identifiers(authored, source_texts)
     reason = (
         f"language_mismatch:{field}:expected_{expected}; "
         "restate the full answer preserving source facts"

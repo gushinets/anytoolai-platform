@@ -297,7 +297,8 @@ Rules:
   currency, keyboard noise and confirmed duplicates of separate billing fields are not authored
   language evidence. If the notes contain only such data, use `constraints.fallback_language` when
   provided, otherwise English. A bare client label may introduce speech, not just a name; do not
-  assume ambiguous authored notes are metadata.
+  assume ambiguous authored notes are metadata. Short authored notes may require an explicit
+  language or more context; do not guess another language from them.
   Apply this priority to the entire message, including clarification requests.
 - If `constraints.length` is set, `text` must not exceed that many characters.
 - If `constraints.format` is `markdown` or `html`, format `text` accordingly; if it is

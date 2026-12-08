@@ -73,7 +73,7 @@ function renderReady() {
 describe("ProposalAI product definition", () => {
   it.each(LOCALES)("example inputs pass the product validator in %s", (locale) => {
     const inputs = PROPOSAL_AI_MESSAGES[locale].generate.example.inputs;
-    expect(proposalAiDefinition.validate({ ...inputs, tone: "warm", language: "auto" })).toEqual({});
+    expect(proposalAiDefinition.validate({ ...inputs, tone: "warm", language: "auto", profileLanguage: "auto" })).toEqual({});
   });
 
   it("opening an example preserves typed input, draft and events, and never submits sample text", async () => {
@@ -147,7 +147,7 @@ describe("ProposalAI product definition", () => {
       if (locale === "ru") {
         expect(screen.getByRole("heading", { name: "Ваши данные" })).toBeTruthy();
         expect(screen.getByRole("option", { name: "Как в задаче" })).toBeTruthy();
-        expect(screen.getByText("Не язык интерфейса. По умолчанию предложение пишется на языке задачи.")).toBeTruthy();
+        expect(screen.getByText(PROPOSAL_AI_MESSAGES.ru.fields.languageHelp)).toBeTruthy();
       }
 
       for (const [index, label, result] of [
@@ -495,7 +495,7 @@ describe("ProposalAI product definition", () => {
     expect(result?.gaps).toEqual([]);
   });
 
-  it("sends the proposal language only when one is chosen, and trims pasted outer whitespace", async () => {
+  it("sends independent proposal and experience-gap languages, and trims pasted outer whitespace", async () => {
     const { calls } = renderReady();
     fireEvent.change(await screen.findByLabelText(/^Describe the task/), { target: { value: "Build a landing page.\n" } });
     fireEvent.change(screen.getByLabelText(/^Your experience and strengths/), { target: { value: "  Frontend freelancer.\n\n" } });
@@ -503,6 +503,9 @@ describe("ProposalAI product definition", () => {
     expect(language.value).toBe("auto");
     expect(within(language).getAllByRole("option")).toHaveLength(8);
     fireEvent.change(language, { target: { value: "de" } });
+    const profileLanguage = screen.getByLabelText("Language of experience gaps") as HTMLSelectElement;
+    expect(profileLanguage.value).toBe("auto");
+    fireEvent.change(profileLanguage, { target: { value: "es" } });
     fireEvent.click(screen.getByRole("button", { name: "Generate proposal" }));
 
     await waitFor(() => expect(calls.some((call) => call.key === ROUTES.START)).toBe(true));
@@ -513,6 +516,7 @@ describe("ProposalAI product definition", () => {
         freelancer_positioning: "Frontend freelancer.",
         tone: "warm",
         language: "de",
+        profile_language: "es",
       },
     });
   });
@@ -949,7 +953,7 @@ describe("ProposalAI missing source information (ANY-843)", () => {
       category, description: "Internal model explanation.", severity: "high",
     })),
   };
-  const input = { taskText: "№№№", freelancerPositioning: "hello", tone: "firm", language: "es" };
+  const input = { taskText: "№№№", freelancerPositioning: "hello", tone: "firm", language: "es", profileLanguage: "auto" };
   function responses(outputs = [rejectedOutput]) {
     return {
       [ROUTES.RUNTIME_CONFIG]: [runtimeConfigResponse(IDS)],
