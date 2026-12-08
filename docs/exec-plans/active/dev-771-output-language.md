@@ -293,3 +293,32 @@ Config, architecture, documentation and generated-docs checks passed. Changed
 production code introduces no Ruff violations; 16 pre-existing ones remain in the
 persuasive-text module (one fewer than baseline). No new paid provider calls or
 full repository gate were run.
+
+## Sixth systematic review follow-up — 2026-12-08
+
+The name/amount finding and analogous ProposalAI missing-task failure reproduce.
+Source analysis now explicitly distinguishes a detected language, positive absence
+of language evidence and unresolved authored content. Only positive absence
+permits ordinary fallback; the previously scoped missing-input recovery can abstain
+from unresolved profile evidence. Output-language validation is unchanged.
+
+Explicit name data and record keys no longer provide language evidence. Exact labelled
+duplicates of other structured context fields are removed before splitting passages,
+including punctuated dates and inline fields; typed keys are derived from the actual
+context, not a list of localized amount/date labels. Neutral record values are
+positive absence. Unconfirmed textual typed values and unproven role ambiguity
+cannot supply a target or trigger fallback alone. Unknown colon prose outside
+declared records is retained. Bare client values are preserved and single-token
+ambiguity remains unresolved, not confirmed name metadata. Secondary fields cannot
+overrule conflicting or unresolved primary evidence. The contract is bounded
+structured-field syntax, not arbitrary semantic name/metadata inference. The
+Prepaid prompt and architecture documentation describe this positive-data fallback.
+
+Thirteen initial regression cases failed before implementation. The final combined
+schema, cross-validation, Freelancer Suite, ProposalAI A06-path and both API suites
+passed 3,942 tests. Six forced semantic retry/exhaustion tests passed. Both real
+worker paths cover metadata-only recovery; the Prepaid worker case also passed
+with the original spelling of the name Elena. Offline replay of all 49 original live
+texts and 50 gap descriptions through the current mappings passed. Config,
+architecture, docs, generated-docs and production-file Ruff checks passed.
+No additional paid provider calls or full repository gate were run.

@@ -3053,9 +3053,7 @@ def test_explicit_name_does_not_determine_source_language(label: str, name: str)
 
     assert source_language(f"{label} {name}. Please request the deposit.", field="notes") == "en"
     if label in ("Client name:", "Name:"):
-        with pytest.raises(StructuredOutputValidationError) as exc:
-            source_language(f"{label} {name}", field="notes")
-        assert "language_source_unresolved:notes" in exc.value.reason
+        assert source_language(f"{label} {name}", field="notes") is None
 
 
 
@@ -3364,3 +3362,146 @@ def test_unlabelled_source_text_does_not_ground_arbitrary_name(source):
 def test_grounded_greeting_does_not_match_partial_source_token(source):
     from anytoolai_platform_actions.structured_llm.cross_validation._language import _grounded_greeting
     assert not _grounded_greeting("Hi Elena,", "en", (source,))
+
+
+
+@pytest.mark.parametrize("notes", [
+    "Client name: Elena. Amount: 100 EUR.",
+    "Client name: Elena. Montant: 100 EUR.",
+    "Name: 张伟; Budget: 100 eur",
+    "Client name: Elena. 100 EUR.",
+    "Client name: Elena",
+    "Amount: 100 EUR.",
+    "Due date: 2026-12-08. Amount: 100 EUR.",
+    "Client: 100 EUR. Amount: 100 EUR.",
+])
+def test_confirmed_metadata_only_notes_use_fallback(notes):
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import persuasive_language
+    context = {"notes": notes, "amount": "100 EUR", "due_date": "2026-12-08"}
+    assert persuasive_language(context, {
+        "language_source_field": "notes", "fallback_language": "ru",
+    }) == "ru"
+
+
+@pytest.mark.parametrize("notes", [
+    "Client: Elena. Amount: 100 EUR.",
+    "Client: Elena",
+    "Client: website. Amount: 100 EUR.",
+    "Client name: Elena. website",
+    "Client name: Elena. Amount: 100 EUR. website",
+    "Client name: Elena. Amount: 100 EUR. try",
+    "Client: Elena. Client: website. Amount: 100 EUR.",
+    "Client: Elena. Date: Monday of next week.",
+    "Client: website. Date: Monday of next week.",
+    "Client: Jean-François. Amount: 100 EUR.",
+    "Pay: 100 EUR. Amount: 100 EUR.",
+    "Client name: Elena. Necesito un anticipo: 100 EUR.",
+    "Client: Necesito un anticipo. Client: Please request the deposit.",
+])
+def test_ambiguous_source_never_inherits_metadata_or_fallback_language(notes):
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import persuasive_language
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        persuasive_language({"notes": notes, "amount": "100 EUR"}, {
+            "language_source_field": "notes", "fallback_language": "ru",
+        })
+    assert "language_source_unresolved:notes" in exc.value.reason
+
+
+@pytest.mark.parametrize(("notes", "expected"), [
+    ("Client name: Elena. Please request the deposit. Amount: 100 EUR.", "en"),
+    ("Client: Necesito un anticipo. Amount: 100 EUR.", "es"),
+    ("Necesito un anticipo: 100 EUR. Amount: 100 EUR.", "es"),
+    ("Amount: 100 EUR. Necesito un anticipo: 100 EUR.", "es"),
+    ("Client: Elena. Please request the deposit. Amount: 100 EUR.", "en"),
+    ("Client name: Elena. Пожалуйста, запросите предоплату. Amount: 100 EUR.", "ru"),
+])
+def test_authored_source_language_survives_metadata(notes, expected):
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import persuasive_language
+    assert persuasive_language({"notes": notes, "amount": "100 EUR"}, {
+        "language_source_field": "notes", "fallback_language": "de",
+    }) == expected
+
+
+
+def test_exact_typed_textual_metadata_duplicate_is_not_authored_language():
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import persuasive_language
+    context = {"notes": "Due date: Monday of next week. Amount: 100 EUR.",
+               "due_date": "Monday of next week", "amount": "100 EUR"}
+    assert persuasive_language(context, {
+        "language_source_field": "notes", "fallback_language": "ru",
+    }) == "ru"
+
+
+@pytest.mark.parametrize(("notes", "language"), [
+    ("Due date: Monday of next week. Necesito un anticipo.", "es"),
+    ("Amount: 100 EUR. Need deposit: 100 EUR.", "en"),
+    ("Client name: Elena. Request: Necesito un anticipo.", "es"),
+])
+def test_typed_metadata_and_record_values_keep_authored_language(notes, language):
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import persuasive_language
+    assert persuasive_language(
+        {"notes": notes, "amount": "100 EUR", "due_date": "Monday of next week"},
+        {"language_source_field": "notes", "fallback_language": "ru"},
+    ) == language
+
+
+
+@pytest.mark.parametrize(("notes", "date"), [
+    ("Due date: Dec. 8, 2026. Amount: 100 EUR.", "Dec. 8, 2026"),
+    ("Amount: 100 EUR, due date: Friday.", "Friday"),
+    ("Amount — 100 EUR; Due date — Dec. 8, 2026", "Dec. 8, 2026"),
+])
+def test_exact_typed_metadata_preserves_full_value_before_sentence_splitting(notes, date):
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import persuasive_language
+    assert persuasive_language(
+        {"notes": notes, "amount": "100 EUR", "due_date": date},
+        {"language_source_field": "notes", "fallback_language": "ru"},
+    ) == "ru"
+
+
+def test_typed_duplicate_does_not_erase_linguistic_continuation():
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import persuasive_language
+    assert persuasive_language(
+        {"notes": "Amount: 100 EUR, necesito un anticipo.", "amount": "100 EUR"},
+        {"language_source_field": "notes", "fallback_language": "ru"},
+    ) == "es"
+
+
+
+def test_metadata_only_profile_is_not_evidence_for_experience_gaps():
+    payload = {"source_text": "Please build a website.", "context": "Name: Elena. Amount: 100 EUR.",
+               "description_language_from_context": True}
+    validator = DetectIssuesByTaxonomyCrossValidator()
+    notice = {"category": "missing_profile_information", "severity": "high",
+              "description": "Add information about your skills or experience."}
+    validator.validate(input_payload=payload, output={"issues": [notice]})
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        validator.validate(input_payload=payload, output={"issues": [
+            {**notice, "category": "experience_gap"},
+        ]})
+    assert "language_source_unresolved:context" in exc.value.reason
+
+
+
+@pytest.mark.parametrize("notes", [
+    "Due date: Monday of next week.",
+    "Due date: Monday of next week. Amount: 100 EUR.",
+    "Client name: Elena. Due date: Monday of next week.",
+])
+def test_unconfirmed_typed_text_data_cannot_supply_or_fallback_language(notes):
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import persuasive_language
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        persuasive_language(
+            {"notes": notes, "due_date": "Friday", "amount": "100 EUR"},
+            {"language_source_field": "notes", "fallback_language": "ru"},
+        )
+    assert "language_source_unresolved:notes" in exc.value.reason
+
+
+def test_unconfirmed_typed_data_does_not_override_independent_authored_prose():
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import persuasive_language
+    assert persuasive_language(
+        {"notes": "Due date: Monday of next week. Necesito un anticipo.",
+         "due_date": "Friday", "amount": "100 EUR"},
+        {"language_source_field": "notes", "fallback_language": "ru"},
+    ) == "es"

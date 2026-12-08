@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping
+from enum import Enum, auto
 from functools import lru_cache
 from typing import Any
 
@@ -54,11 +55,14 @@ _QUOTED = re.compile(r'"([^"\n]+)"|“([^”\n]+)”|«([^»\n]+)»|„([^“\n]
 _PASSAGE = re.compile(r"(?<=[.!?。！？])\s+|[。！？]|\n+")
 # Field syntax only: an explicit name label is metadata, a bare client label
 # may introduce authored speech. The captured value is not necessarily a name.
+_FIELD_START = r"(?:^|(?<=[\r\n.!?;,:。！？；，：]))[^\S\r\n]*"
+_FIELD_SEPARATOR = r"(?:[^\S\r\n]*[:：]|[^\S\r\n]+[-–—][^\S\r\n]+)[^\S\r\n]*"
+_FIELD_END = r"(?=[^\S\r\n]*(?:$|[\r\n;,!?。！？；，]|\.(?=\s|$)))"
 _CLIENT_OR_NAME_FIELD = re.compile(
-    r"(?:^|(?<=[\r\n.!?;,:。！？；，：]))[^\S\r\n]*"
-    r"(?i:(?P<name_label>client[^\S\r\n]+name|name)|(?P<client_label>client|клиент))"
-    r"(?:[^\S\r\n]*[:：]|[^\S\r\n]+[-–—][^\S\r\n]+)[^\S\r\n]*"
-    r"(?P<value>[^\r\n.!?;,:。！？；，：]+)"
+    _FIELD_START
+    + r"(?i:(?P<name_label>client[^\S\r\n]+name|name)|(?P<client_label>client|клиент))"
+    + _FIELD_SEPARATOR
+    + r"(?P<value>[^\r\n.!?;,:。！？；，：]+)"
 )
 
 _PUNCTUATION_RUN = re.compile(r"[^\w\s]+")
@@ -193,32 +197,89 @@ def _identify(text: str, *, short_passage: bool = False) -> str | None:
     return None
 
 
-def source_language(text: str, *, field: str, allow_unresolved: bool = False) -> str | None:
-    """Return None for low-information text; permit abstention only for missing-input recovery."""
+class _SourceState(Enum):
+    NO_EVIDENCE = auto()
+    UNRESOLVED = auto()
+
+
+_SourceEvidence = str | _SourceState
+
+
+def _text_evidence(text: str) -> _SourceEvidence:
     if _low_information(text):
-        return None
-    # Only explicit name fields are metadata. A bare Client label may
-    # introduce a speaker: never erase its value, regardless of other fields.
+        return _SourceState.NO_EVIDENCE
+    # Unmarked code-like words alone are ambiguous, not proof of noise or language.
+    if all(_is_currency_code(word) for word in _WORD.findall(text)):
+        return _SourceState.UNRESOLVED
+    return _identify(text) or _SourceState.UNRESOLVED
+
+
+def _field_key(key: str) -> str:
+    return "_".join(key.casefold().split())
+
+
+def _without_context_duplicates(text: str, fields: Mapping[str, str]) -> str:
+    # Match complete, explicitly labelled duplicates before sentence splitting;
+    # structured values can contain their own punctuation (e.g. a textual date).
+    for key, field_value in fields.items():
+        value = field_value.strip().rstrip(".!?。！？").strip()
+        if not value:
+            continue
+        label = r"(?:_|[^\S\r\n])+".join(re.escape(part) for part in key.split("_"))
+        pattern = _FIELD_START + rf"(?i:{label})" + _FIELD_SEPARATOR + re.escape(value) + _FIELD_END
+        text = re.sub(pattern, " ", text)
+    return text
+
+
+def _source_evidence(text: str, fields: Mapping[str, str]) -> _SourceEvidence:
+    if _low_information(text):
+        return _SourceState.NO_EVIDENCE
     record = False
 
     def normalize_field(match: re.Match[str]) -> str:
         nonlocal record
+        record = True
         if match.group("name_label"):
             return " "
-        record = True
-        # Every explicit speaker boundary starts a record, even after a comma.
+        # Every explicit speaker boundary starts a record; retain its value.
         return "\n" + match.group("client_label") + ": " + match.group("value")
 
-    authored = _CLIENT_OR_NAME_FIELD.sub(normalize_field, text)
-    # Unmarked code-like words alone are ambiguous, not authored language evidence.
-    code_only = all(_is_currency_code(word) for word in _WORD.findall(authored))
-    if code_only or _low_information(authored):
-        language = None
-    else:
-        language = _record_language(authored) if record else _identify(authored)
-    if language is None and not allow_unresolved:
+    without_duplicates = _without_context_duplicates(text, fields)
+    authored = _CLIENT_OR_NAME_FIELD.sub(normalize_field, without_duplicates)
+    if _low_information(authored):
+        return _SourceState.NO_EVIDENCE
+    entries = list(_record_entries(authored))
+    has_fields = any(key is not None for _, key, _, _ in entries)
+    if (
+        (has_fields and (record or without_duplicates != text))
+        or any(key is not None and _field_key(key) in fields for _, key, _, _ in entries)
+    ):
+        return _record_evidence(entries, declared_record=record, fields=fields)
+    # Without a record anchor, a bare key-like word is not proof of authored
+    # language or metadata. Multiword prose with a colon remains authored.
+    if entries and all(
+        key is not None and key.isidentifier() and _low_information(value)
+        for _, key, value, _ in entries
+    ):
+        return _SourceState.UNRESOLVED
+    return _text_evidence(authored)
+
+
+def source_language(
+    text: str, *, field: str, allow_unresolved: bool = False,
+    context_fields: Mapping[str, Any] | None = None,
+) -> str | None:
+    """None means positive absence of evidence, except in missing-input recovery."""
+    fields = {
+        _field_key(key): value for key, value in (context_fields or {}).items()
+        if key != field and isinstance(value, str)
+    }
+    evidence = _source_evidence(text, fields)
+    if isinstance(evidence, str):
+        return evidence
+    if evidence is _SourceState.UNRESOLVED and not allow_unresolved:
         raise _cross_validation_error(f"language_source_unresolved:{field}")
-    return language
+    return None
 
 
 def _primary(locale: str) -> str:
@@ -240,7 +301,7 @@ def persuasive_language(context: Mapping[str, Any], constraints: Mapping[str, An
     source = context.get(field)
     if not isinstance(source, str):
         raise _cross_validation_error("language_source_not_string")
-    language = source_language(source, field=field)
+    language = source_language(source, field=field, context_fields=context)
     recovery = constraints.get("language_recovery")
     if (
         language is None
@@ -255,7 +316,9 @@ def persuasive_language(context: Mapping[str, Any], constraints: Mapping[str, An
         if not isinstance(recovery_source, str):
             raise _cross_validation_error("language_recovery_source_not_string")
         # The recovery text is a missing-task notice, never a proposal to publish.
-        language = source_language(recovery_source, field=recovery_field, allow_unresolved=True)
+        language = source_language(
+            recovery_source, field=recovery_field, allow_unresolved=True, context_fields=context,
+        )
     return language or _primary(constraints.get("fallback_language", "en"))
 
 
@@ -283,56 +346,97 @@ def _clause_spans(passage: str) -> Iterable[tuple[int, int]]:
     yield start, len(passage)
 
 
-def _record_language(text: str) -> str | None:
-    """Use complete record values, not field keys, as source-language evidence."""
-    candidates: list[tuple[int, str, bool]] = []
-    speaker_languages: set[str] = set()
+def _record_entries(text: str) -> Iterable[tuple[str, str | None, str, bool]]:
     for passage in _PASSAGE.split(text):
         for entry in re.split(r"[;；]+", passage):
-            # Only the first structural colon introduces a field. Everything
-            # after it is content, including commas and inner colons.
+            if _low_information(entry):
+                continue
+            # Only the first structural colon introduces a field.
             spans = list(_clause_spans(entry))
-            field_starts = [
-                start for (_, end), (start, _) in zip(spans, spans[1:], strict=False)
+            colons = [
+                (end, start) for (_, end), (start, _) in zip(spans, spans[1:], strict=False)
                 if entry[end:start] in (":", "：")
             ]
-            field_start = field_starts[0] if field_starts else None
-            value = entry if field_start is None else entry[field_start:]
-            if _low_information(value):
-                continue
-            field_match = _CLIENT_OR_NAME_FIELD.match(entry)
-            speaker = field_match is not None and field_match.group("client_label") is not None
-            if speaker:
-                language = _identify(value)
-                # An inner colon might introduce another inline field. Do not
-                # let that ambiguous interpretation reverse a clear speaker vote.
-                if len(field_starts) > 1:
-                    initial = field_match.group("value")
-                    initial_language = _identify(
-                        initial, short_passage=len(_WORD.findall(initial)) < _MIN_PASSAGE_WORDS,
-                    )
-                    if initial_language is not None and language != initial_language:
-                        return None
-                if language is not None:
-                    speaker_languages.add(language)
-            candidates.append((
-                len(_WORD.findall(_language_evidence(value))), value,
-                speaker or field_start is None,
-            ))
-    if not candidates or len(speaker_languages) > 1:
-        return None
-    # Independent short metadata values must not accumulate votes against
-    # longer authored prose. Equal strongest conflicting votes are unresolved.
+            if colons:
+                end, start = colons[0]
+                # Keep the key's original spelling for structural ambiguity checks.
+                key = entry[:end].strip()
+                yield entry, key, entry[start:], len(colons) > 1
+            else:
+                yield entry, None, entry, False
+
+
+def _record_evidence(
+    entries: Iterable[tuple[str, str | None, str, bool]],
+    *, declared_record: bool, fields: Mapping[str, str],
+) -> _SourceEvidence:
+    candidates: list[tuple[int, bool, _SourceEvidence]] = []
+    speaker_languages: set[str] = set()
+    unresolved_data = False
+    for entry, raw_key, field_value, inner_colon in entries:
+        typed = raw_key is not None and _field_key(raw_key) in fields
+        # Typed fields do not turn unknown neighbouring prose into metadata.
+        labelled = raw_key is not None and (declared_record or typed)
+        if (
+            not labelled and raw_key is not None and raw_key.isidentifier()
+            and _low_information(field_value)
+        ):
+            unresolved_data = True
+            continue
+        value = field_value if labelled else entry
+        evidence = _text_evidence(value)
+        if evidence is _SourceState.NO_EVIDENCE:
+            # A multiword unknown key could itself be prose. In a declared
+            # record it cannot vote against a speaker, nor prove absence alone.
+            unresolved_data |= labelled and not typed and not raw_key.isidentifier()
+            continue
+        if typed:
+            # The declared data field differs from the structured value and
+            # contains words. It is neither positive absence nor authored prose.
+            unresolved_data = True
+            continue
+        size = len(_WORD.findall(_language_evidence(value)))
+        field_match = _CLIENT_OR_NAME_FIELD.match(entry)
+        speaker = field_match is not None and field_match.group("client_label") is not None
+        if speaker:
+            # A single-token bare client value may be a name or speech; never guess.
+            if size <= 1 or len(value.split()) <= 1:
+                evidence = _SourceState.UNRESOLVED
+            if inner_colon:
+                initial = field_match.group("value")
+                initial_language = _identify(
+                    initial, short_passage=len(_WORD.findall(initial)) < _MIN_PASSAGE_WORDS,
+                )
+                if initial_language is not None and evidence != initial_language:
+                    return _SourceState.UNRESOLVED
+            if isinstance(evidence, str):
+                speaker_languages.add(evidence)
+        candidates.append((size, speaker or not labelled, evidence))
+    if not candidates:
+        return _SourceState.UNRESOLVED if unresolved_data else _SourceState.NO_EVIDENCE
+    return _select_record_evidence(candidates, speaker_languages)
+
+
+def _select_record_evidence(
+    candidates: list[tuple[int, bool, _SourceEvidence]], speaker_languages: set[str],
+) -> _SourceEvidence:
+    if len(speaker_languages) > 1:
+        return _SourceState.UNRESOLVED
+    # Use the strongest independently identified content; never promote an
+    # unresolved token by aggregating it with other ambiguous data.
     longest = max(size for size, _, _ in candidates)
-    strongest = [(value, primary) for size, value, primary in candidates if size == longest]
-    languages = {_identify(value) for value, _ in strongest} - {None}
-    if len(languages) > 1:
-        return None
-    language = next(iter(languages), None) or _identify(" ".join(value for value, _ in strongest))
-    # Another labelled value can itself contain prose (e.g. a textual date).
-    # It is not proof that an independently identified speaker used its language.
-    if speaker_languages - {language} and not any(primary for _, primary in strongest):
-        return None
+    strongest = [(primary, evidence) for size, primary, evidence in candidates if size == longest]
+    languages = {evidence for _, evidence in strongest if isinstance(evidence, str)}
+    if len(languages) != 1:
+        return _SourceState.UNRESOLVED
+    language = next(iter(languages))
+    # A secondary field cannot supply a language contradicted or left unresolved
+    # by primary prose. Require a positive primary vote if one is needed.
+    if (
+        not any(primary and evidence == language for primary, evidence in strongest)
+        and any(primary and evidence != language for _, primary, evidence in candidates)
+    ):
+        return _SourceState.UNRESOLVED
     return language
 
 

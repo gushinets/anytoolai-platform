@@ -388,8 +388,9 @@ product-owned. Code: `apps/web-mirror/src/i18n/` (library `use-intl`, imported o
   (subject to missing-task recovery). Client Update Writer's Prepaid Request mode is the narrow
   exception: an explicit backend `constraints.language` wins, then identifiable authored billing
   notes, then the submitted `ui_locale` for positively low-information notes (or English if
-  omitted). Ambiguous authored notes do not trigger the fallback. The locale is captured in the
-  request at submission; switching the UI locale does not restart a run, mutate submitted input,
+  omitted). Confirmed data-only name/amount records also have no authored language evidence;
+  unresolved text or an ambiguous bare client value does not trigger the fallback. The locale
+  is captured in the request at submission; switching the UI locale does not restart a run, mutate submitted input,
   or translate saved output. Replay uses the original input snapshot. Explicit output languages
   for these two products are limited to the primary language detector's supported ISO codes
   (including Norwegian `no` as an alias), optionally with a region. Unsupported codes fail

@@ -615,12 +615,18 @@ def test_wrong_language_is_retried_before_result_publication(
         ),
     ],
 )
+@pytest.mark.parametrize("task", [
+    "asdf ;;;; 12345 !!!",
+    "Client name: Elena. Amount: 100 EUR.",
+    "Client name: Elena. Budget: 100 EUR.",
+    "Client name: Elena. 100 EUR.",
+])
 def test_proposal_missing_task_recovery_keeps_categories_and_profile_language(
     app: Any, request_platform_api, session_factory: SessionFactory,
-    profile: str, description: str, request_text: str,
+    profile: str, description: str, request_text: str, task: str,
 ) -> None:
     started = _start(app, request_platform_api, input_payload={
-        "task_text": "asdf ;;;; 12345 !!!",
+        "task_text": task,
         "freelancer_positioning": profile,
     })
     gap = {"category": "missing_task_description", "severity": "high",
@@ -655,12 +661,14 @@ def test_proposal_missing_task_recovery_keeps_categories_and_profile_language(
 @pytest.mark.parametrize(("task", "categories"), [
     ("Please build a website.", ["missing_profile_information"]),
     ("asdf", ["missing_task_description", "missing_profile_information"]),
+    ("Client name: Elena. Budget: 100 EUR.", ["missing_task_description", "missing_profile_information"]),
 ])
+@pytest.mark.parametrize("profile", ["website", "Name: Elena. Amount: 100 EUR."])
 def test_proposal_missing_profile_recovery_reaches_localized_field_result(
-    app: Any, request_platform_api, session_factory: SessionFactory, task, categories,
+    app: Any, request_platform_api, session_factory: SessionFactory, task, categories, profile,
 ) -> None:
     started = _start(app, request_platform_api, input_payload={
-        "task_text": task, "freelancer_positioning": "website",
+        "task_text": task, "freelancer_positioning": profile,
     })
     descriptions = {
         "missing_task_description": "Please describe the client task in more detail.",

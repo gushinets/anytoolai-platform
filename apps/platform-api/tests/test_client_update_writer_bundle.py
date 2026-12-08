@@ -876,3 +876,90 @@ def test_prepaid_mapped_speaker_conflict_never_selects_longest_language(separato
     payload["constraints"]["language"] = "es"
     validator.validate(input_payload=payload,
                        output={"text": "Por favor, confirma la moneda del pago."})
+
+
+
+@pytest.mark.parametrize(("notes", "locale", "override", "expected", "wrong"), [
+    ("Client name: Elena. Amount: 100 EUR.", "ru", None,
+     "Пожалуйста, внесите предоплату в размере 100 EUR.", "Please pay the deposit of 100 EUR."),
+    ("Amount: 100 EUR.", "ru", None,
+     "Пожалуйста, внесите предоплату в размере 100 EUR.", "Please pay the deposit of 100 EUR."),
+    ("Client name: Elena. 100 EUR.", None, None,
+     "Please pay the deposit of 100 EUR.", "Пожалуйста, внесите предоплату в размере 100 EUR."),
+    ("Client name: Elena. Amount: 100 EUR.", "ru", "es-MX",
+     "Por favor, abona el anticipo de 100 EUR.", "Please pay the deposit of 100 EUR."),
+    ("Client: Necesito un anticipo. Amount: 100 EUR.", "ru", None,
+     "Por favor, abona el anticipo de 100 EUR.", "Please pay the deposit of 100 EUR."),
+    ("Client: Elena. Amount: 100 EUR.", "ru", "es",
+     "Por favor, abona el anticipo de 100 EUR.", "Please pay the deposit of 100 EUR."),
+])
+def test_prepaid_mapped_metadata_source_and_override(notes, locale, override, expected, wrong):
+    registry = build_runtime(config_root=CONFIG_ROOT).config_registry
+    workflow = registry.get_workflow("client_update_writer.prepaid_request_v1")
+    assert workflow is not None
+    inputs = {"billing_context": {"notes": notes, "amount": "100 EUR"}, "tone": "neutral"}
+    if locale is not None:
+        inputs["ui_locale"] = locale
+    if override:
+        inputs["constraints"] = {"language": override}
+    payload = resolve_step_input(input_mapping=workflow.steps[0].input_mapping,
+                                 scenario_input=inputs, step_outputs={}, context={})
+    validator = PersuasiveTextCrossValidator()
+    validator.validate(input_payload=payload, output={"text": expected})
+    with pytest.raises(StructuredOutputValidationError):
+        validator.validate(input_payload=payload, output={"text": wrong})
+
+
+@pytest.mark.parametrize("notes", [
+    "Client: Elena. Amount: 100 EUR.",
+    "Client: website. Amount: 100 EUR.",
+    "Client name: Elena. Amount: 100 EUR. website",
+])
+def test_prepaid_mapped_ambiguous_source_does_not_use_fallback(notes):
+    registry = build_runtime(config_root=CONFIG_ROOT).config_registry
+    workflow = registry.get_workflow("client_update_writer.prepaid_request_v1")
+    assert workflow is not None
+    payload = resolve_step_input(
+        input_mapping=workflow.steps[0].input_mapping,
+        scenario_input={"billing_context": {"notes": notes, "amount": "100 EUR"},
+                        "tone": "neutral", "ui_locale": "ru"},
+        step_outputs={}, context={},
+    )
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        PersuasiveTextCrossValidator().validate(
+            input_payload=payload, output={"text": "Пожалуйста, внесите предоплату."},
+        )
+    assert "language_source_unresolved:notes" in exc.value.reason
+
+
+
+def test_prepaid_metadata_only_notes_reach_russian_result(
+    app: Any, request_platform_api, session_factory: SessionFactory, tmp_path: Path,
+) -> None:
+    expected = {"text": "Здравствуйте, Elena!\n\nПожалуйста, внесите предоплату в размере 100 EUR."}
+    (tmp_path / "client_update_writer.prepaid_request_compose_persuasive_text_v1.json").write_text(
+        json.dumps({"response_json": expected, "input_tokens": 20, "output_tokens": 20,
+                    "latency_ms": 1, "estimated_cost": 0}), encoding="utf-8",
+    )
+    response = asyncio.run(request_platform_api(
+        app, "POST", "/v1/products/client_update_writer/scenarios/client_update_writer.prepaid_request_v1/start",
+        json={"frontend_id": "web_mirror", "guest_id": GUEST_ID,
+              "input": {"billing_context": {"notes": "Client name: Elena. Amount: 100 EUR.",
+                                            "amount": "100 EUR"},
+                        "tone": "neutral", "ui_locale": "ru"}},
+        request_id=REQUEST_ID,
+    ))
+    assert response.status_code == HTTPStatus.OK, response.text
+    worker = build_worker(session_factory=session_factory, config_root=CONFIG_ROOT,
+                          provider_adapters={"fake": FakeProviderAdapter(tmp_path)})
+    try:
+        processed = asyncio.run(worker.process_next_job())
+    finally:
+        worker.dispose()
+    assert processed is not None
+    assert processed.status is JobStatus.succeeded, processed.error_code
+    result = asyncio.run(request_platform_api(
+        app, "GET", f"/v1/results/{processed.result_artifact_id}", request_id=REQUEST_ID,
+    ))
+    assert result.status_code == HTTPStatus.OK
+    assert result.json()["output"] == expected
