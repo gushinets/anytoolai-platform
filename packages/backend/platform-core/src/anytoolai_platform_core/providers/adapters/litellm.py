@@ -23,6 +23,9 @@ from anytoolai_platform_core.providers.models import (
 )
 from anytoolai_platform_core.structured_output.schemas import normalize_schema_mapping
 from litellm import Router
+from openai._constants import OVERRIDE_CAST_TO_HEADER
+from openai.types.chat import ChatCompletion
+from openai.types.completion_usage import CompletionUsage
 
 _ENV_SENTINEL_PREFIX = "env/"
 _OPENAI_MODELS_URL = "https://api.openai.com/v1/models"
@@ -30,6 +33,27 @@ _LITELLM_METADATA_URL = (
     "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
 )
 _MAX_CATALOG_RESPONSE_BYTES = 32 * 1024 * 1024
+
+
+class _OpenAIUsageWithRawPromptDetails(CompletionUsage):
+    # Keep wire types until cache validation; the SDK otherwise coerces strings and booleans.
+    prompt_tokens_details: Any = None
+
+
+class _OpenAICompletionWithRawUsage(ChatCompletion):
+    usage: _OpenAIUsageWithRawPromptDetails | None = None
+
+    def model_dump(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        data = super().model_dump(*args, **kwargs)
+        usage = data.get("usage")
+        details = usage.get("prompt_tokens_details") if isinstance(usage, dict) else None
+        if isinstance(details, dict):
+            # LiteLLM mirrors this alias back into cache_write_tokens, including after omission.
+            details.pop("cache_creation_tokens", None)
+            for key in ("cached_tokens", "cache_write_tokens"):
+                if key in details and (type(details[key]) is not int or details[key] < 0):
+                    del details[key]
+        return data
 
 
 class LiteLLMModelCatalogSource:
@@ -176,6 +200,11 @@ class LiteLLMProviderAdapter:
             kwargs["allowed_openai_params"] = ["reasoning_effort"]
         if not self._sends_temperature(request):
             del kwargs["temperature"]
+        if (
+            request.model_addressing is ProviderModelAddressing.direct
+            and request.model.startswith("openai/")
+        ):
+            kwargs["extra_headers"] = {OVERRIDE_CAST_TO_HEADER: _OpenAICompletionWithRawUsage}
 
         completion = (
             self._direct_completion
@@ -255,6 +284,14 @@ def build_litellm_router(config_root: Path | None = None) -> Router:
 
 
 def _router_from(config: dict[str, Any]) -> Router:
+    for deployment in config["model_list"]:
+        params = deployment["litellm_params"]
+        if params["model"].startswith("openai/"):
+            # shortcut: SDK-private parse override; revalidate HTTP tests on SDK upgrades.
+            params["extra_headers"] = {
+                **params.get("extra_headers", {}),
+                OVERRIDE_CAST_TO_HEADER: _OpenAICompletionWithRawUsage,
+            }
     router_kwargs = {
         "model_list": config["model_list"],
         **config["router_settings"],

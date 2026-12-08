@@ -5,7 +5,7 @@
 - State: active
 - Owner: agent
 - Created: 2026-12-04
-- Last updated: 2026-12-04
+- Last updated: 2026-12-08
 - Review date: 2026-12-18
 - Next action: code review and CI validation.
 - Blocker: local quick-check has three deployment-runner environment failures (see validation).
@@ -42,3 +42,23 @@ explicit zero stays present. No accounting, schema, policy, or retry changes.
   settings or permissions were changed.
 
 No live provider calls were made.
+
+## Review correction (2026-12-08)
+
+The SDK coerces invalid cache counts before the normalizer sees them. Add HTTP regressions
+for both routes, preserve raw usage types through an OpenAI-specific response type, and
+filter cache counts before LiteLLM converts usage. Scope the SDK response-type override to
+OpenAI; test that it is consumed locally and never sent as an HTTP header. Verify durable
+ledger omission and unchanged aggregate counts, then run focused and repository checks.
+
+Validation for review correction:
+- Before fix: 20 HTTP cases failed and 8 passed, across both addressing modes and both counters.
+- Adapter and gateway suites: 145 passed, including 28 HTTP invalid-count cases and
+  18 durable PostgreSQL cache-usage cases; aggregate SDK parsing remains unchanged.
+- Architecture, configuration, documentation and generated-document checks passed.
+- Responses-only models are excluded by the current Atom Lab catalog; the SDK response type
+  applies to the supported OpenAI Chat Completions paths. Non-OpenAI deployments are unchanged.
+- After guarding against LiteLLM's cache-creation mirror restoring an omitted write count,
+  re-ran all 89 adapter tests and all 18 durable cache cases successfully.
+- Quick-check: 4611 passed, 12 skipped, 3 unchanged deployment-runner environment failures
+  (local production env file affects the two compose mocks; passwordless sudo is unavailable).

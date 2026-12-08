@@ -179,6 +179,7 @@ def test_litellm_adapter_sends_direct_lab_model_and_reasoning_without_alias_subs
     )
 
     assert router.calls == []
+    assert direct_calls[0].pop("extra_headers")["____stainless_override_cast_to"] is not None
     assert direct_calls == [
         {
             "model": "openai/gpt-6-luna",
@@ -768,6 +769,43 @@ def _wire_adapter(
 ) -> LiteLLMProviderAdapter:
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     return wire_adapter(CONFIG_ROOT, bodies, **options)
+
+
+@pytest.mark.parametrize("addressing", list(ProviderModelAddressing))
+@pytest.mark.parametrize("invalid_key", ["cached_tokens", "cache_write_tokens"])
+@pytest.mark.parametrize("invalid_count", [None, -1, True, False, 0.0, 2.5, "0"])
+def test_litellm_wire_omits_invalid_prompt_cache_counts(
+    monkeypatch: pytest.MonkeyPatch,
+    addressing: ProviderModelAddressing,
+    invalid_key: str,
+    invalid_count: object,
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    valid_key = "cache_write_tokens" if invalid_key == "cached_tokens" else "cached_tokens"
+    bodies: list[dict[str, object]] = []
+    adapter = wire_adapter(
+        CONFIG_ROOT,
+        bodies,
+        usage={
+            "prompt_tokens": 12,
+            "completion_tokens": 4,
+            "total_tokens": 16,
+            "prompt_tokens_details": {
+                invalid_key: invalid_count, valid_key: 0, "cache_creation_tokens": 3,
+            },
+        },
+    )
+    model = (
+        "anytoolai.default_text"
+        if addressing is ProviderModelAddressing.policy_alias
+        else "openai/gpt-5.4"
+    )
+    response = asyncio.run(adapter.complete(make_request(model=model, model_addressing=addressing)))
+
+    assert len(bodies) == 1
+    assert response.metadata["usage"] == {"total_tokens": 16, valid_key: 0}
+    assert type(response.metadata["usage"][valid_key]) is int
+    assert (response.usage.input_tokens, response.usage.output_tokens) == (12, 4)
 
 
 @pytest.mark.parametrize("model", ["openai/gpt-6-luna", "openai/gpt-6.1-sol"])

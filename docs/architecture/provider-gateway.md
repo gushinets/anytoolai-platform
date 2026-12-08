@@ -364,6 +364,12 @@ in historical rows, mean unknown rather than zero. Both counts describe portions
 `input_tokens` count; they do not add to it or change the existing cost accounting. For example,
 12 input tokens with 5 cached tokens and 2 cache-write tokens still count as 12 input tokens.
 
+OpenAI Chat Completions use a response type that preserves raw usage types and removes invalid
+cache counters before SDK/LiteLLM coercion. Strings, booleans, floats, negative counts and null
+are omitted independently. The pinned OpenAI SDK's internal response-type override is consumed
+before HTTP dispatch; HTTP regression tests cover that integration for aliases and direct models.
+Other providers retain validation at the normalized LiteLLM response boundary.
+
 LiteLLM does not own:
 
 - provider-policy resolution

@@ -26,6 +26,7 @@ def wire_adapter(
     The router config's `env/OPENAI_API_KEY` must be set by the caller."""
 
     def handle(request: httpx.Request) -> httpx.Response:
+        assert "____stainless_override_cast_to" not in request.headers
         body = json.loads(request.content)
         bodies.append(body)
         if status_code != 200:

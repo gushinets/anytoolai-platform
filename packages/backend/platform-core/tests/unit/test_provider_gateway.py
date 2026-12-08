@@ -568,16 +568,22 @@ def test_gateway_transport_retry_creates_multiple_rows_with_transport_indexes(
     ],
 )
 @pytest.mark.parametrize(
-    "details",
+    ("details", "expected_counts"),
     [
-        {"cached_tokens": 5, "cache_write_tokens": 2},
-        {"cached_tokens": 0, "cache_write_tokens": 0},
-        {"cached_tokens": 5},
-        {"cache_write_tokens": 2},
-        {},
-        None,
+        ({"cached_tokens": 5, "cache_write_tokens": 2}, {"cached_tokens": 5, "cache_write_tokens": 2}),
+        ({"cached_tokens": 0, "cache_write_tokens": 0}, {"cached_tokens": 0, "cache_write_tokens": 0}),
+        ({"cached_tokens": 5}, {"cached_tokens": 5}),
+        ({"cache_write_tokens": 2}, {"cache_write_tokens": 2}),
+        ({}, {}),
+        (None, {}),
+        ({"cached_tokens": "0", "cache_write_tokens": True, "cache_creation_tokens": 3}, {}),
+        ({"cached_tokens": "0", "cache_write_tokens": 0}, {"cache_write_tokens": 0}),
+        ({"cached_tokens": 0, "cache_write_tokens": True}, {"cached_tokens": 0}),
     ],
-    ids=["both", "zero", "read-only", "write-only", "empty", "missing"],
+    ids=[
+        "both", "zero", "read-only", "write-only", "empty", "missing",
+        "invalid-both", "invalid-read", "invalid-write",
+    ],
 )
 def test_gateway_persists_prompt_cache_usage(
     session_factory: sa.orm.sessionmaker[sa.orm.Session],
@@ -585,7 +591,8 @@ def test_gateway_persists_prompt_cache_usage(
     monkeypatch: pytest.MonkeyPatch,
     addressing: ProviderModelAddressing,
     upstream_model: str,
-    details: dict[str, int] | None,
+    details: dict[str, object] | None,
+    expected_counts: dict[str, int],
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     usage: dict[str, object] = {"prompt_tokens": 12, "completion_tokens": 4, "total_tokens": 16}
@@ -634,8 +641,8 @@ def test_gateway_persists_prompt_cache_usage(
     stored_usage = row.metadata["response_metadata"]["usage"]
     assert stored_usage["total_tokens"] == 16
     for key in ("cached_tokens", "cache_write_tokens"):
-        if details is not None and key in details:
-            assert stored_usage[key] == details[key]
+        if key in expected_counts:
+            assert stored_usage[key] == expected_counts[key]
             assert type(stored_usage[key]) is int
         else:
             assert key not in stored_usage
