@@ -723,6 +723,8 @@ def test_prepaid_request_start_rejects_schema_invalid_input_before_any_job_or_qu
             for label in ("Client:", "Client name:")
             for greeting in ("Hello François,", "Hello, François,")
         ],
+        ("Client: Muchas Gracias. Please confirm the payment currency.", "ru", "en",
+         "Please confirm the payment currency.", "Muchas Gracias. Please confirm the payment currency."),
         ("Please request the deposit.", "ru", "es-MX",
          "¿En qué moneda debo solicitar el pago?", "Please confirm the payment currency."),
         ("asdf", None, None, "Please confirm the payment currency.", "Уточните валюту платежа."),
@@ -799,3 +801,78 @@ def test_prepaid_real_mapping_preserves_speaker_language_with_metadata(notes: st
             output={"text": "Please pay the deposit before the project starts."},
         )
     assert "language_mismatch:text:expected_es" in exc.value.reason
+
+
+
+@pytest.mark.parametrize("locale", ["km-KH", "kn-IN", "zz"])
+def test_prepaid_rejects_unsupported_locale_before_job_or_quota(
+    app: Any, request_platform_api, session_factory: SessionFactory, locale: str,
+) -> None:
+    response = asyncio.run(request_platform_api(
+        app, "POST", "/v1/products/client_update_writer/scenarios/client_update_writer.prepaid_request_v1/start",
+        json={"frontend_id": "web_mirror", "guest_id": GUEST_ID,
+              "input": {"billing_context": {"notes": "Please request the deposit.", "amount": "100 EUR"},
+                        "tone": "neutral", "constraints": {"language": locale}}},
+        request_id=REQUEST_ID,
+    ))
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert response.json()["error"]["code"] == "scenario_input_invalid"
+    with transaction_boundary(session_factory) as session:
+        for table in (scenario_sessions_table, jobs_table, guest_quota_usage_table):
+            assert session.execute(sa.select(sa.func.count()).select_from(table)).scalar_one() == 0
+
+
+
+def test_product_locale_contract_matches_installed_primary_detector() -> None:
+    from itertools import product
+    from string import ascii_lowercase
+
+    from jsonschema import Draft202012Validator
+    from lingua import Language
+
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import (
+        is_supported_language,
+    )
+
+    registry = build_runtime(config_root=CONFIG_ROOT).config_registry
+    proposal = normalize_schema_mapping(registry.get_schema("proposal_ai.generate_input_v1").schema)
+    prepaid = normalize_schema_mapping(registry.get_schema("client_update_writer.prepaid_request_input_v1").schema)
+    validators = [
+        Draft202012Validator(proposal["properties"]["language"]),
+        Draft202012Validator(prepaid["properties"]["constraints"]["properties"]["language"]),
+    ]
+    supported = {lang.iso_code_639_1.name.lower() for lang in Language.all()} | {"no"}
+    assert set(prepaid["properties"]["ui_locale"]["enum"]) <= supported
+    for letters in product(ascii_lowercase, repeat=2):
+        code = "".join(letters)
+        for locale in (code, code + "-US"):
+            expected = code in supported
+            assert is_supported_language(locale) == expected
+            for validator in validators:
+                assert validator.is_valid(locale) == expected, locale
+        for validator in validators:
+            assert not validator.is_valid(code + "\n")
+
+
+
+@pytest.mark.parametrize("separator", [". ", ", ", "; "])
+def test_prepaid_mapped_speaker_conflict_never_selects_longest_language(separator):
+    registry = build_runtime(config_root=CONFIG_ROOT).config_registry
+    workflow = registry.get_workflow("client_update_writer.prepaid_request_v1")
+    assert workflow is not None
+    notes = "Client: Necesito un anticipo" + separator + "Client: Please request the deposit."
+    payload = resolve_step_input(
+        input_mapping=workflow.steps[0].input_mapping,
+        scenario_input={"billing_context": {"notes": notes, "amount": "100 EUR"},
+                        "tone": "neutral", "ui_locale": "ru"},
+        step_outputs={}, context={},
+    )
+    validator = PersuasiveTextCrossValidator()
+    for text in ("Please confirm the payment currency.", "Por favor, confirma la moneda del pago."):
+        with pytest.raises(StructuredOutputValidationError) as exc:
+            validator.validate(input_payload=payload, output={"text": text})
+        assert "language_source_unresolved:notes" in exc.value.reason
+    # An explicit user-selected output language resolves ambiguity as before.
+    payload["constraints"]["language"] = "es"
+    validator.validate(input_payload=payload,
+                       output={"text": "Por favor, confirma la moneda del pago."})

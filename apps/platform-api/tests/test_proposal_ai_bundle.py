@@ -440,6 +440,8 @@ def test_proposal_ai_returns_detected_experience_gaps_next_to_the_text(
         # string` per ANY-227 -- non-blank but padded values must not reach A06 untrimmed either.
         {"task_text": "  Build a site.  ", "freelancer_positioning": "I build websites."},
         {"task_text": "Build a site.", "freelancer_positioning": "I build websites.\n"},
+        {"task_text": "Build a site.", "freelancer_positioning": "I build websites.", "language": "km-KH"},
+        {"task_text": "Build a site.", "freelancer_positioning": "I build websites.", "language": "kn-IN"},
     ],
 )
 def test_proposal_ai_rejects_invalid_required_field_values_at_start(
@@ -646,4 +648,48 @@ def test_proposal_missing_task_recovery_keeps_categories_and_profile_language(
     ))
     assert response.status_code == HTTPStatus.OK
     assert response.json()["output"] == {"gaps": [gap], "text": request_text}
+    assert _provider_call_count(session_factory, job_id=started["job_id"]) == 2
+
+
+
+@pytest.mark.parametrize(("task", "categories"), [
+    ("Please build a website.", ["missing_profile_information"]),
+    ("asdf", ["missing_task_description", "missing_profile_information"]),
+])
+def test_proposal_missing_profile_recovery_reaches_localized_field_result(
+    app: Any, request_platform_api, session_factory: SessionFactory, task, categories,
+) -> None:
+    started = _start(app, request_platform_api, input_payload={
+        "task_text": task, "freelancer_positioning": "website",
+    })
+    descriptions = {
+        "missing_task_description": "Please describe the client task in more detail.",
+        "missing_profile_information": "Add information about your skills or experience.",
+    }
+    gaps = [{"category": category, "severity": "high", "description": descriptions[category]}
+            for category in categories]
+    request_text = "Please add the missing information about your task or experience."
+
+    class MissingInputAdapter(FakeProviderAdapter):
+        async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:
+            output = {"issues": gaps} if request.action_type == "text.detect_issues_by_taxonomy" else {
+                "text": request_text,
+            }
+            return ProviderResponse(
+                provider_policy_ref=request.provider_policy_ref,
+                provider=request.provider, model=request.model, output_text=json.dumps(output),
+            )
+
+    worker = _build_worker(app, session_factory, provider_adapters={"fake": MissingInputAdapter()})
+    try:
+        processed = asyncio.run(worker.process_next_job())
+    finally:
+        worker.dispose()
+    assert processed is not None
+    assert processed.status is JobStatus.succeeded
+    response = asyncio.run(request_platform_api(
+        app, "GET", f"/v1/results/{processed.result_artifact_id}", request_id="req_recovery",
+    ))
+    assert response.status_code == HTTPStatus.OK
+    assert response.json()["output"] == {"gaps": gaps, "text": request_text}
     assert _provider_call_count(session_factory, job_id=started["job_id"]) == 2

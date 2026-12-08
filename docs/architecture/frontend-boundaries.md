@@ -390,7 +390,10 @@ product-owned. Code: `apps/web-mirror/src/i18n/` (library `use-intl`, imported o
   notes, then the submitted `ui_locale` for positively low-information notes (or English if
   omitted). Ambiguous authored notes do not trigger the fallback. The locale is captured in the
   request at submission; switching the UI locale does not restart a run, mutate submitted input,
-  or translate saved output. Replay uses the original input snapshot.
+  or translate saved output. Replay uses the original input snapshot. Explicit output languages
+  for these two products are limited to the primary language detector's supported ISO codes
+  (including Norwegian `no` as an alias), optionally with a region. Unsupported codes fail
+  scenario input validation before a run is queued. All seven UI locales remain supported.
 - **Wire values stay untranslated.** Closed-set values (`neutral|warm|firm`, mode ids, enums,
   statuses, language codes) are sent to the backend as-is; only visible labels are translated.
   Prompts and schemas are not selected by UI locale. The Prepaid mapping passes the locale hint

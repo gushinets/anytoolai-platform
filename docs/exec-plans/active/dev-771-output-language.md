@@ -254,3 +254,42 @@ API suites passed 3,744 tests. Six forced retry/exhaustion tests passed. Offline
 passed all 49 original live texts and 50 gap descriptions. Config, architecture,
 documentation, generated-docs and production-file Ruff checks passed. No additional
 provider calls were made.
+
+## Fifth systematic review follow-up — 2026-12-08
+
+All four findings reproduced on the preceding revision. The guarded product schemas
+now accept exactly the primary detector's 75 ISO codes plus Norwegian macrolanguage
+`no`, with optional region and strict full-string syntax. The runtime preflight checks
+explicit and fallback locales for opted-in A06 only. The registered-schema invariant
+tests exhaust all 676 primary-code shapes with and without a region, and API tests
+reject unsupported codes before jobs, quota or provider calls. Other non-opted-in
+actions retain their prior language constraints.
+
+Every explicit speaker boundary starts a record, including comma boundaries; incompatible
+independently identified speaker languages remain unresolved irrespective of length/order.
+Bare client values are excluded from output evidence only when attached to a recognized
+target greeting in the closed seven-UI-language grammar; actual explicit name fields
+retain their data provenance. Both product prompts match this contract.
+
+A neighboring defect reproduced for standalone Por Favor/NO HAY sentences: primary
+abstention previously skipped corroboration. Use the same positive mismatch evidence
+available for brief clauses when independent sentence detection abstains, preserving
+the existing primary check. Calibration replay exposed false rejections of source-
+grounded opening greetings (Hi Elena). For these, the salutation is positive target
+evidence and the second detector cannot settle the name ambiguity; keep all text,
+including the primary check, without masking unlabelled names or trusting partial tokens.
+The exact bounded-value matcher is shared by both decisions.
+
+A04 permits unresolved-profile recovery only for notice-only sets containing either
+missing-input category, in either order. Experience gaps cannot gain this fallback.
+The previously agreed strict unresolved authored-task policy and A06 recovery remain
+unchanged. Real API/worker cases validate both kinds of field guidance together.
+
+Initial targeted regression tests exposed 37 failures. The final combined schema,
+cross-validation, Freelancer Suite, ProposalAI A06-path and both product API suites
+passed 3,882 tests. Six forced semantic retry/exhaustion tests passed. Offline replay
+through real mappings passed all 49 original live texts and all 50 gap descriptions.
+Config, architecture, documentation and generated-docs checks passed. Changed
+production code introduces no Ruff violations; 16 pre-existing ones remain in the
+persuasive-text module (one fewer than baseline). No new paid provider calls or
+full repository gate were run.

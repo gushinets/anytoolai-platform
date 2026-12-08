@@ -10,7 +10,7 @@ from typing import Any
 
 from langdetect.detector_factory import PROFILES_DIRECTORY, DetectorFactory
 from langdetect.lang_detect_exception import LangDetectException
-from lingua import ConfidenceValue, LanguageDetector, LanguageDetectorBuilder
+from lingua import ConfidenceValue, Language, LanguageDetector, LanguageDetectorBuilder
 
 from ._shared import _cross_validation_error
 
@@ -73,6 +73,23 @@ _SHORT_PASSAGE_MARGIN = 0.15
 _SECONDARY_MIN_CONFIDENCE = 0.95
 _MIN_SECONDARY_FRAGMENT_WORDS = 2
 _SECONDARY_MIN_LINGUA_SCORE = 0.05
+
+# Only languages the primary detector can affirm, plus its Norwegian macrolanguage alias.
+_SUPPORTED_LANGUAGE_CODES = frozenset(
+    language.iso_code_639_1.name.lower() for language in Language.all()
+) | {"no"}
+
+# Closed greeting vocabulary for ambiguous Client labels, covering the product UI languages.
+# Other languages need explicit name provenance rather than a guessed greeting.
+_ADDRESS_GREETINGS = {
+    "en": frozenset(("hello", "hi")),
+    "ru": frozenset(("здравствуйте",)),
+    "es": frozenset(("hola",)),
+    "fr": frozenset(("bonjour", "salut")),
+    "de": frozenset(("hallo",)),
+    "it": frozenset(("ciao", "salve")),
+    "pt": frozenset(("olá", "oi")),
+}
 
 
 @lru_cache(maxsize=1)
@@ -177,7 +194,7 @@ def _identify(text: str, *, short_passage: bool = False) -> str | None:
 
 
 def source_language(text: str, *, field: str, allow_unresolved: bool = False) -> str | None:
-    """Return None for low-information text; permit abstention only for missing-task recovery."""
+    """Return None for low-information text; permit abstention only for missing-input recovery."""
     if _low_information(text):
         return None
     # Only explicit name fields are metadata. A bare Client label may
@@ -189,7 +206,8 @@ def source_language(text: str, *, field: str, allow_unresolved: bool = False) ->
         if match.group("name_label"):
             return " "
         record = True
-        return " " + match.group("client_label") + ": " + match.group("value")
+        # Every explicit speaker boundary starts a record, even after a comma.
+        return "\n" + match.group("client_label") + ": " + match.group("value")
 
     authored = _CLIENT_OR_NAME_FIELD.sub(normalize_field, text)
     # Unmarked code-like words alone are ambiguous, not authored language evidence.
@@ -205,6 +223,13 @@ def source_language(text: str, *, field: str, allow_unresolved: bool = False) ->
 
 def _primary(locale: str) -> str:
     return locale.split("-", 1)[0].lower()
+
+
+def is_supported_language(locale: str) -> bool:
+    return (
+        re.fullmatch(r"[a-z]{2}(?:-[A-Z]{2})?", locale) is not None
+        and _primary(locale) in _SUPPORTED_LANGUAGE_CODES
+    )
 
 
 def persuasive_language(context: Mapping[str, Any], constraints: Mapping[str, Any]) -> str:
@@ -294,7 +319,7 @@ def _record_language(text: str) -> str | None:
                 len(_WORD.findall(_language_evidence(value))), value,
                 speaker or field_start is None,
             ))
-    if not candidates:
+    if not candidates or len(speaker_languages) > 1:
         return None
     # Independent short metadata values must not accumulate votes against
     # longer authored prose. Equal strongest conflicting votes are unresolved.
@@ -311,7 +336,13 @@ def _record_language(text: str) -> str | None:
     return language
 
 
-def _without_declared_names(text: str, sources: tuple[str, ...]) -> str:
+def _bounded_value_pattern(values: Iterable[str]) -> re.Pattern[str]:
+    joiners = re.escape("".join(sorted(_TOKEN_JOINERS)))
+    alternatives = "|".join(re.escape(value) for value in sorted(values, key=len, reverse=True))
+    return re.compile(rf"(?<!\w)(?<!\w[{joiners}])(?:{alternatives})(?!\w|[{joiners}]\w)")
+
+
+def _without_declared_names(text: str, sources: tuple[str, ...], expected: str) -> str:
     # shortcut: explicit declarations only, until structured name data exists.
     fields = [match for source in sources for match in _CLIENT_OR_NAME_FIELD.finditer(source)]
     names = {match.group("value").strip() for match in fields if match.group("value").strip()}
@@ -335,15 +366,22 @@ def _without_declared_names(text: str, sources: tuple[str, ...]) -> str:
     following = next(clauses, None)
     if following is not None:
         start, next_end = following
-        if opening[end:start] in (",", "，") and opening[start:next_end].strip() in names:
+        if opening[end:start] in (",", "，") and (
+            opening[:end].strip() in names or opening[start:next_end].strip() in names
+        ):
             end = next_end
     address = opening[:end]
-    joiners = re.escape("".join(sorted(_TOKEN_JOINERS)))
-    alternatives = "|".join(re.escape(name) for name in sorted(names, key=len, reverse=True))
-    pattern = re.compile(rf"(?<!\w)(?<!\w[{joiners}])(?:{alternatives})(?!\w|[{joiners}]\w)")
-    # Only a short address is a greeting candidate, not an arbitrary body clause.
-    if len(_WORD.findall(pattern.sub(" ", address))) < _MIN_PASSAGE_WORDS:
-        for match in pattern.finditer(address):
+    pattern = _bounded_value_pattern(names)
+    for match in pattern.finditer(address):
+        remainder = address[:match.start()] + address[match.end():]
+        if match.group() in explicit_names:
+            allowed = len(_WORD.findall(remainder)) < _MIN_PASSAGE_WORDS
+        else:
+            # A bare Client field is not proof of identity: require a positive
+            # greeting, not merely a short (or empty) residue.
+            greeting = remainder.strip().strip(",，").strip().casefold()
+            allowed = greeting in _ADDRESS_GREETINGS.get(expected, ())
+        if allowed:
             evidence[match.start():match.end()] = " " * len(match.group())
     return "".join(evidence)
 
@@ -387,13 +425,36 @@ def _brief_fragment_conflicts(span: str, expected: str) -> bool:
     ) >= _SECONDARY_MIN_CONFIDENCE
 
 
-def _span_conflicts(span: str, expected: str, *, fragment: bool = False) -> bool:
+def _grounded_greeting(passage: str, expected: str, sources: tuple[str, ...]) -> bool:
+    """A positive target salutation makes an ambiguous grounded address inconclusive."""
+    address = passage.strip().rstrip(".,!:，。！？").strip()
+    separator = r"(?:\s+|\s*[,，]\s*)"
+    for greeting in _ADDRESS_GREETINGS.get(expected, ()):
+        salutation = rf"(?i:{re.escape(greeting)})"
+        for pattern in (salutation + separator + "(.+)", "(.+)" + separator + salutation):
+            match = re.fullmatch(pattern, address)
+            if match is not None:
+                value = match.group(1).strip()
+                if value:
+                    grounded = _bounded_value_pattern((value,))
+                    if any(grounded.search(source) for source in sources):
+                        return True
+    return False
+
+
+def _span_conflicts(
+    span: str, expected: str, *, fragment: bool = False, corroborate: bool = True,
+) -> bool:
     word_count = len(_WORD.findall(span))
     if fragment and len(_WORD.findall(_language_evidence(span))) < _SUBSTANTIVE_PASSAGE_WORDS:
         return _brief_fragment_conflicts(span, expected)
     detected = _identify(span, short_passage=word_count < _MIN_PASSAGE_WORDS)
     if detected is None:
-        return word_count >= _SUBSTANTIVE_PASSAGE_WORDS
+        # Short sentences, like clauses, can have positive cross-model evidence
+        # of a mismatch even when the primary detector abstains.
+        return word_count >= _SUBSTANTIVE_PASSAGE_WORDS or (
+            corroborate and _brief_fragment_conflicts(span, expected)
+        )
     return not _matches_language(detected, expected)
 
 
@@ -411,17 +472,22 @@ def require_language(
         quote = next(group for group in match.groups() if group is not None)
         return " " if any(quote in source for source in source_texts) else match.group(0)
 
-    authored = _without_declared_names(_QUOTED.sub(remove_grounded_quote, text), source_texts)
+    authored = _without_declared_names(
+        _QUOTED.sub(remove_grounded_quote, text), source_texts, expected,
+    )
     reason = (
         f"language_mismatch:{field}:expected_{expected}; "
         "restate the full answer preserving source facts"
     )
     if _low_information(authored) or not _matches_language(_identify(authored), expected):
         raise _cross_validation_error(reason)
-    for passage in _PASSAGE.split(authored):
+    for index, passage in enumerate(_PASSAGE.split(authored)):
         if _low_information(passage):
             continue
-        if _span_conflicts(passage, expected):
+        # Free-text addressee names are not masked. Preserve the primary check;
+        # a second detector cannot disambiguate a short source-grounded greeting.
+        corroborate = index != 0 or not _grounded_greeting(passage, expected, source_texts)
+        if _span_conflicts(passage, expected, corroborate=corroborate):
             raise _cross_validation_error(reason)
         clauses = [
             passage[start:end] for start, end in _clause_spans(passage)

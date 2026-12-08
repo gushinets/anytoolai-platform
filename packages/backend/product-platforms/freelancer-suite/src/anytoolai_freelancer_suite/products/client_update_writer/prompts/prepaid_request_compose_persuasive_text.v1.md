@@ -150,6 +150,11 @@ Rules:
   When `constraints.length` is too short, drop the greeting before any payment term or open
   point, but keep the second person. When a greeting is used, "open with the point" applies to
   the first sentence after the greeting.
+- A bare client label (`Client:` or `клиент —`) can introduce speech rather than a name. When it
+  is the only identity evidence, use a named greeting only if the value clearly names the client
+  and the output language has one of these time-neutral greetings: EN Hello/Hi, RU Здравствуйте,
+  ES Hola, FR Bonjour/Salut, DE Hallo, IT Ciao/Salve, PT Olá/Oi. In other languages use a nameless
+  greeting unless the name is explicitly identified as such (for example `Client name:`).
 - Speak as the freelancer without a name or a gender. Do not introduce yourself by name and do not
   sign off with a name, a role or contact details unless the input explicitly gives them as the
   freelancer's own (a name or signature in the client's message is the client's, not yours): the

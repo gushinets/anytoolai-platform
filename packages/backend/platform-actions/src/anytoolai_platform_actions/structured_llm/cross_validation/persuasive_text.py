@@ -7,7 +7,7 @@ from typing import Any, Iterator, Mapping
 import re2
 from anytoolai_platform_core.actions.runner import ActionInputValidationError
 
-from ._language import persuasive_language, require_language
+from ._language import is_supported_language, persuasive_language, require_language
 from ._markup import (
     _find_unfilled_placeholder,
     _has_disallowed_plain_text_markup,
@@ -161,13 +161,18 @@ def _compile_forbidden_pattern(pattern: str) -> re2._Regexp:
 
 
 class PersuasiveTextInputValidator:
-    """Rejects an A06 input.constraints.forbidden_patterns entry that is not a valid regular
-    expression before any provider call is made (a bad pattern is a caller bug the model cannot
-    fix by retrying)."""
+    """Reject caller errors in opted-in language constraints and forbidden patterns before calls."""
 
     def validate(self, *, input_payload: Mapping[str, Any]) -> None:
         constraints = input_payload.get("constraints")
-        patterns = constraints.get("forbidden_patterns") if isinstance(constraints, Mapping) else None
+        if not isinstance(constraints, Mapping):
+            return
+        if "language_source_field" in constraints:
+            for field in ("language", "fallback_language"):
+                locale = constraints.get(field)
+                if isinstance(locale, str) and not is_supported_language(locale):
+                    raise ActionInputValidationError(f"constraints.{field}: unsupported language")
+        patterns = constraints.get("forbidden_patterns")
         if not isinstance(patterns, list):
             return
         if len(patterns) > _FORBIDDEN_PATTERNS_MAX_ITEMS:

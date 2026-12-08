@@ -13,6 +13,7 @@ from ._shared import (
     _truncated_repr,
 )
 
+_MISSING_INPUT_CATEGORIES = ("missing_task_description", "missing_profile_information")
 _QUOTE_TRANSLATION = str.maketrans("“”„«»‘’‚‹›", '"' * 5 + "'" * 5)
 
 
@@ -37,13 +38,13 @@ class DetectIssuesByTaxonomyCrossValidator:
             raise _cross_validation_error("malformed_issue_detection_output")
         check_language = input_payload.get("description_language_from_context") and bool(issues)
         profile = input_payload.get("context", "")
-        # Only a missing-task notice may fall back from unresolved authored profile text.
-        missing_task_only = check_language and all(
-            isinstance(issue, Mapping) and issue.get("category") == "missing_task_description"
+        # Missing-input notices are internal recovery, never ordinary experience gaps.
+        missing_input_only = check_language and all(
+            isinstance(issue, Mapping) and issue.get("category") in _MISSING_INPUT_CATEGORIES
             for issue in issues
         )
         profile_language = (
-            source_language(profile, field="context", allow_unresolved=missing_task_only)
+            source_language(profile, field="context", allow_unresolved=missing_input_only)
             if check_language
             else None
         )
@@ -61,9 +62,7 @@ class DetectIssuesByTaxonomyCrossValidator:
                     raise _cross_validation_error("malformed_issue_description")
                 task = input_payload["source_text"]
                 language = profile_language
-                if language is None and category in (
-                    "missing_task_description", "missing_profile_information",
-                ):
+                if language is None and category in _MISSING_INPUT_CATEGORIES:
                     language = source_language(task, field="source_text") or "en"
                 if language is None:
                     raise _cross_validation_error("language_source_unresolved:context")

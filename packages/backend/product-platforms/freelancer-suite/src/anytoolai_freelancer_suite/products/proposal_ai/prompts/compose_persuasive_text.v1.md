@@ -137,6 +137,11 @@ Greeting and the client's name:
   freelancer, not the client. Never use the name of a third party (the client's customer,
   colleague or manager), a company, brand or product. When it is unclear whose name it is, or
   several people are named and none is clearly the addressee, greet without a name.
+- A bare client label (`Client:` or `клиент —`) can introduce speech rather than a name. When it
+  is the only identity evidence, use a named greeting only if the value clearly names the client
+  and the output language has one of these time-neutral greetings: EN Hello/Hi, RU Здравствуйте,
+  ES Hola, FR Bonjour/Salut, DE Hallo, IT Ciao/Salve, PT Olá/Oi. In other languages use a nameless
+  greeting unless the name is explicitly identified as such (for example `Client name:`).
 - Preserve the client's identity and the name components the input gives. In Russian, use the
   nominative for direct address: normalize an explicitly inflected name only when its nominative
   is unambiguous ("Заказ от Анны Ивановой" becomes "Здравствуйте, Анна Иванова!"). If the nominative

@@ -2803,12 +2803,11 @@ def test_missing_task_notice_uses_task_language_when_profile_is_unresolved(
     }
     notice = {"category": "missing_task_description", "severity": "high", "description": description}
     validator.validate(input_payload=payload, output={"issues": [notice]})
-    for other_category in ("experience_gap", "missing_profile_information"):
-        other = {**notice, "category": other_category}
-        for issues in ([other], [notice, other]):
-            with pytest.raises(StructuredOutputValidationError) as exc:
-                validator.validate(input_payload=payload, output={"issues": issues})
-            assert "language_source_unresolved:context" in exc.value.reason
+    other = {**notice, "category": "experience_gap"}
+    for issues in ([other], [notice, other]):
+        with pytest.raises(StructuredOutputValidationError) as exc:
+            validator.validate(input_payload=payload, output={"issues": issues})
+        assert "language_source_unresolved:context" in exc.value.reason
     with pytest.raises(StructuredOutputValidationError):
         validator.validate(
             input_payload=payload,
@@ -3084,7 +3083,7 @@ def test_name_evidence_never_masks_part_of_a_larger_token(text: str) -> None:
         _without_declared_names,
     )
 
-    assert _without_declared_names(text, ("Client: François. Please request the deposit.",)) == text
+    assert _without_declared_names(text, ("Client: François. Please request the deposit.",), "en") == text
 
 
 
@@ -3190,3 +3189,178 @@ def test_ambiguous_inline_metadata_cannot_reverse_speaker_language() -> None:
             field="notes",
         )
     assert "language_source_unresolved:notes" in exc.value.reason
+
+
+
+@pytest.mark.parametrize("field", ["language", "fallback_language"])
+@pytest.mark.parametrize("locale", ["km-KH", "kn-IN", "ml", "ne", "zz", "en\n", "EN", "en-us"])
+def test_opted_in_language_validator_rejects_unsupported_locale_before_generation(field, locale):
+    payload = {"constraints": {"language_source_field": "notes", field: locale}}
+    with pytest.raises(ActionInputValidationError, match="unsupported"):
+        PersuasiveTextInputValidator().validate(input_payload=payload)
+
+
+@pytest.mark.parametrize("messages", [
+    ("Necesito un anticipo", "Please request the deposit"),
+    ("Please request the deposit", "Necesito un anticipo"),
+    ("Necesito un anticipo", "Please request the deposit", "Please confirm the currency"),
+])
+@pytest.mark.parametrize("separator", [". ", "; ", "\n", ", ", "；", "，"])
+def test_independently_identified_speakers_must_agree(messages, separator):
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import source_language
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        source_language(separator.join(f"Client: {message}" for message in messages), field="notes")
+    assert "language_source_unresolved:notes" in exc.value.reason
+
+
+@pytest.mark.parametrize("separator", [". ", "! ", "; ", "\n\n", ", "])
+@pytest.mark.parametrize("opening", ["Muchas Gracias", "Please Muchas Gracias", "Muchas Gracias please"])
+def test_bare_client_value_is_not_name_without_positive_greeting(opening, separator):
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import _without_declared_names
+    text = opening + separator + "Please confirm the payment currency."
+    assert _without_declared_names(
+        text, ("Client: Muchas Gracias. Please confirm the payment currency.",), "en",
+    ) == text
+
+
+@pytest.mark.parametrize(("task", "categories"), [
+    ("Please build a website.", ["missing_profile_information"]),
+    ("asdf", ["missing_task_description", "missing_profile_information"]),
+    ("asdf", ["missing_profile_information", "missing_task_description"]),
+])
+def test_unresolved_profile_recovers_for_all_missing_input_notices(task, categories):
+    messages = {
+        "missing_task_description": "Please describe the client task in more detail.",
+        "missing_profile_information": "Add information about your skills or experience.",
+    }
+    payload = {"source_text": task, "context": "website", "description_language_from_context": True}
+    issues = [{"category": category, "severity": "high", "description": messages[category]}
+              for category in categories]
+    validator = DetectIssuesByTaxonomyCrossValidator()
+    validator.validate(input_payload=payload, output={"issues": issues})
+    with pytest.raises(StructuredOutputValidationError):
+        validator.validate(
+            input_payload=payload,
+            output={"issues": [*issues, {"category": "experience_gap", "severity": "high",
+                                        "description": "No experience is described."}]},
+        )
+    wrong = [{**issue, "description": "Por favor, describe tu experiencia profesional."}
+             for issue in issues]
+    with pytest.raises(StructuredOutputValidationError):
+        validator.validate(input_payload=payload, output={"issues": wrong})
+
+
+
+@pytest.mark.parametrize("separator", [". ", "! ", "; ", "\n\n", ", "])
+@pytest.mark.parametrize("phrase", ["Muchas Gracias", "Merci Beaucoup", "Bitte Bestätigen", "Por Favor", "NO HAY"])
+def test_foreign_standalone_opening_cannot_become_copyable(separator: str, phrase: str) -> None:
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import require_language
+
+    with pytest.raises(StructuredOutputValidationError):
+        require_language(
+            phrase + separator + "Please confirm the payment currency.",
+            "en", field="text", sources=(f"Client: {phrase}. Please confirm the currency.",),
+        )
+
+
+@pytest.mark.parametrize(("language", "greeting"), [
+    ("en", "Hello"), ("en", "Hi"), ("ru", "Здравствуйте"), ("es", "Hola"),
+    ("fr", "Bonjour"), ("de", "Hallo"), ("it", "Salve"), ("pt", "Olá"),
+])
+def test_bare_name_exemption_requires_supported_greeting(language, greeting):
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import _without_declared_names
+
+    name = "张伟"
+    text = f"{greeting}, {name}!\n\nPlease confirm the payment currency."
+    evidence = _without_declared_names(text, (f"Client: {name}.",), language)
+    assert name not in evidence and greeting in evidence
+    # A greeting in another language cannot justify masking for the target.
+    other = "en" if language != "en" else "ru"
+    assert _without_declared_names(text, (f"Client: {name}.",), other) == text
+
+
+
+@pytest.mark.parametrize("field", ["language", "fallback_language"])
+def test_locale_preflight_does_not_narrow_non_opted_in_actions(field):
+    PersuasiveTextInputValidator().validate(input_payload={"constraints": {field: "km-KH"}})
+
+
+@pytest.mark.parametrize("locale", ["en", "es-MX", "no", "nb-NO", "nn", "fi-FI"])
+@pytest.mark.parametrize("field", ["language", "fallback_language"])
+def test_locale_preflight_admits_supported_locales(locale, field):
+    PersuasiveTextInputValidator().validate(input_payload={
+        "constraints": {"language_source_field": "notes", field: locale},
+    })
+
+
+
+@pytest.mark.parametrize(("language", "greeting", "body"), [
+    ("fr", "Bonjour", "Veuillez confirmer la devise du paiement."),
+    ("de", "Hallo", "Bitte bestätigen Sie die Währung der Zahlung."),
+    ("it", "Salve", "Per favore, confermi la valuta del pagamento."),
+    ("pt", "Olá", "Por favor, confirme a moeda do pagamento."),
+])
+def test_other_ui_languages_accept_named_greeting(language, greeting, body):
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import require_language
+    require_language(
+        f"{greeting}, 张伟!\n\n{body}", language, field="text", sources=("Client: 张伟.",),
+    )
+
+
+@pytest.mark.parametrize("gap", [" ", "\t", "\u00a0", ", "])
+def test_greeting_name_boundary_uses_unicode_whitespace(gap):
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import _without_declared_names
+    text = f"Hello{gap}François,\n\nPlease confirm the currency."
+    assert "François" not in _without_declared_names(text, ("Client: François.",), "en")
+
+
+
+@pytest.mark.parametrize(("messages", "expected"), [
+    (("Need deposit", "Please request the deposit"), "en"),
+    (("Necesito un anticipo", "Quiero empezar"), "es"),
+])
+@pytest.mark.parametrize("separator", [". ", ", ", "; ", "\n"])
+def test_agreeing_speakers_remain_valid(messages, expected, separator):
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import source_language
+    source = separator.join(f"Client: {message}" for message in messages)
+    assert source_language(source + ". Amount: 100 EUR.", field="notes") == expected
+
+
+def test_explicit_name_provenance_remains_available_outside_ui_languages():
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import _without_declared_names
+    text = "Hei François,\n\nVahvista maksun valuutta."
+    assert "François" not in _without_declared_names(text, ("Client name: François.",), "fi")
+    assert _without_declared_names(text, ("Client: François.",), "fi") == text
+
+
+
+@pytest.mark.parametrize("greeting", ["Hi", "Hello"])
+@pytest.mark.parametrize("source", [
+    "Elena, we are starting the design of your presentation.",
+    "For Elena at Cedar Studio. Please request the agreed deposit.",
+])
+def test_source_direct_address_preserves_live_named_greeting(greeting, source):
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import require_language
+    require_language(
+        f"{greeting} Elena,\n\nPlease confirm the payment currency.",
+        "en", field="text", sources=(source,),
+    )
+
+
+@pytest.mark.parametrize("source", [
+    "Client wrote: Muchas Gracias.",
+    "Muchas Gracias, please confirm the currency.",
+    "The client mentioned Elena.",
+])
+def test_unlabelled_source_text_does_not_ground_arbitrary_name(source):
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import _without_declared_names
+    for value in ("Muchas Gracias", "Elena"):
+        text = f"Hello {value},\n\nPlease confirm the currency."
+        assert _without_declared_names(text, (source,), "en") == text
+
+
+
+@pytest.mark.parametrize("source", ["Elena-Marie", "XElena", "Elena's"])
+def test_grounded_greeting_does_not_match_partial_source_token(source):
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import _grounded_greeting
+    assert not _grounded_greeting("Hi Elena,", "en", (source,))

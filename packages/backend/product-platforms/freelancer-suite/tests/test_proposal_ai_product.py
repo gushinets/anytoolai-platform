@@ -540,7 +540,10 @@ def test_generate_input_schema_matches_the_ticket_field_contract() -> None:
     }
     assert _load_yaml("schemas.yaml")["schemas"][0]["version"] == 2
     assert schema["properties"]["tone"]["enum"] == ["neutral", "warm", "firm"]
-    assert schema["properties"]["language"]["pattern"] == "^[a-z]{2}(-[A-Z]{2})?(?!\\n)$"
+    language_schema = schema["properties"]["language"]
+    jsonschema.validate("en-US", language_schema)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate("km-KH", language_schema)
     trimmed_pattern = "^\\S([\\s\\S]*\\S)?(?!\\n)$"
     assert schema["properties"]["task_text"]["pattern"] == trimmed_pattern
     assert schema["properties"]["freelancer_positioning"]["pattern"] == trimmed_pattern
