@@ -145,7 +145,8 @@ def test_legacy_replay_and_results_survive_while_unmarked_queued_work_fails_safe
         registry, schemas={**registry.schemas, schema.schema_ref: legacy_schema},
     ))
     payload = {"frontend_id": "web_mirror", "guest_id": GUEST_ID, "input": {
-        "task_text": "Build a bakery website.", "freelancer_positioning": "I build websites.",
+        "task_text": "Please build a website for the local bakery business.",
+        "freelancer_positioning": "I build websites for small businesses and local shops.",
     }}
     path = "/v1/products/proposal_ai/scenarios/proposal_ai.generate_v1/start"
 

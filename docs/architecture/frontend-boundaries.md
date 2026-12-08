@@ -389,7 +389,9 @@ product-owned. Code: `apps/web-mirror/src/i18n/` (library `use-intl`, imported o
   exception: an explicit backend `constraints.language` wins, then identifiable authored billing
   notes, then the submitted `ui_locale` for positively low-information notes (or English if
   omitted). Confirmed data-only name/amount records also have no authored language evidence;
-  unresolved text or an ambiguous bare client value does not trigger the fallback. The locale
+  unresolved text or an ambiguous bare client value does not trigger the fallback. Short authored
+  sources require strong detector evidence; when unresolved, provide more context or an explicit
+  supported output-language override. The locale
   is captured in the request at submission; switching the UI locale does not restart a run, mutate submitted input,
   or translate saved output. Replay uses the original input snapshot. Explicit output languages
   for these two products are limited to the primary language detector's supported ISO codes

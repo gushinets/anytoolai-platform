@@ -700,7 +700,7 @@ def test_prepaid_request_start_rejects_schema_invalid_input_before_any_job_or_qu
     [
         ("Please request the agreed deposit.", "ru", None,
          "Please confirm the payment currency.", "Por favor, confirme la moneda del pago."),
-        ("Necesito un anticipo.", "en", None,
+        ("Necesito un anticipo para empezar el proyecto de diseño.", "en", None,
          "¿En qué moneda debo solicitar el pago?", "Please confirm the payment currency."),
         ("asdf ;;;; 12345 !!!", "ru", None,
          "Уточните валюту платежа.", "Please confirm the payment currency."),
@@ -717,10 +717,10 @@ def test_prepaid_request_start_rejects_schema_invalid_input_before_any_job_or_qu
             for code in ("NZD", "HKD", "TRY", "SGD", "ZAR", "IDR", "ILS", "SAR")
         ],
         *[
-            (f"{label} François. Please request the deposit.", "ru", None,
+            (f"{label} François. Please request the agreed deposit before starting the project.", "ru", None,
              greeting + "\n\nPlease confirm the payment currency.",
              "Bonjour François,\n\nPlease confirm the payment currency.")
-            for label in ("Client:", "Client name:")
+            for label in ("Name:", "Client name:")
             for greeting in ("Hello François,", "Hello, François,")
         ],
         ("Client: Muchas Gracias. Please confirm the payment currency.", "ru", "en",
@@ -776,7 +776,7 @@ def test_prepaid_historical_spanish_outputs_are_rejected() -> None:
 @pytest.mark.parametrize("notes", [
     "Client: Necesito un anticipo para empezar el proyecto. Amount: 100 EUR.",
     "Total agreed payment amount: 100 EUR; Client: Necesito un anticipo para empezar el proyecto.",
-    "Client: Por favor, necesito un anticipo: 100 EUR. Deadline: Friday.",
+    "Client: Necesito un anticipo para empezar el proyecto de diseño, por favor: 100 EUR. Deadline: Friday.",
 ])
 def test_prepaid_real_mapping_preserves_speaker_language_with_metadata(notes: str) -> None:
     registry = build_runtime(config_root=CONFIG_ROOT).config_registry
@@ -860,7 +860,8 @@ def test_prepaid_mapped_speaker_conflict_never_selects_longest_language(separato
     registry = build_runtime(config_root=CONFIG_ROOT).config_registry
     workflow = registry.get_workflow("client_update_writer.prepaid_request_v1")
     assert workflow is not None
-    notes = "Client: Necesito un anticipo" + separator + "Client: Please request the deposit."
+    notes = ("Client: Necesito un anticipo para empezar el proyecto de diseño" + separator
+             + "Client: Please request the agreed deposit before starting the project.")
     payload = resolve_step_input(
         input_mapping=workflow.steps[0].input_mapping,
         scenario_input={"billing_context": {"notes": notes, "amount": "100 EUR"},
@@ -888,7 +889,7 @@ def test_prepaid_mapped_speaker_conflict_never_selects_longest_language(separato
      "Please pay the deposit of 100 EUR.", "Пожалуйста, внесите предоплату в размере 100 EUR."),
     ("Client name: Elena. Amount: 100 EUR.", "ru", "es-MX",
      "Por favor, abona el anticipo de 100 EUR.", "Please pay the deposit of 100 EUR."),
-    ("Client: Necesito un anticipo. Amount: 100 EUR.", "ru", None,
+    ("Client: Necesito un anticipo para empezar el proyecto de diseño. Amount: 100 EUR.", "ru", None,
      "Por favor, abona el anticipo de 100 EUR.", "Please pay the deposit of 100 EUR."),
     ("Client: Elena. Amount: 100 EUR.", "ru", "es",
      "Por favor, abona el anticipo de 100 EUR.", "Please pay the deposit of 100 EUR."),
@@ -963,3 +964,62 @@ def test_prepaid_metadata_only_notes_reach_russian_result(
     ))
     assert result.status_code == HTTPStatus.OK
     assert result.json()["output"] == expected
+
+
+
+@pytest.mark.parametrize(("notes", "amount", "language", "correct", "wrong"), [
+    ("Предоплата за презентацию, клиент Елена.", "15 000 RUB", "ru",
+     "Елена, пожалуйста, внесите предоплату за презентацию в размере 15 000 RUB.",
+     "Елена, ве молам платете аванс за презентацијата во износ од 15 000 RUB."),
+    ("Предоплата за презентацию.", "15 000 RUB", "ru",
+     "Пожалуйста, внесите предоплату за презентацию в размере 15 000 RUB.",
+     "Ве молам платете аванс за презентацијата во износ од 15 000 RUB."),
+    ("Предоплата за дизайн сайта.", "15 000 RUB", "ru",
+     "Пожалуйста, внесите предоплату в размере 15 000 RUB.",
+     "Моля, платете авансово сумата от 15 000 RUB."),
+    ("Request deposit.", "500 USD", "en",
+     "Please pay the 500 USD deposit.", "Per favore, versa il deposito di 500 USD."),
+])
+def test_prepaid_uncertain_short_source_never_publishes_wrong_language(
+    notes, amount, language, correct, wrong,
+):
+    registry = build_runtime(config_root=CONFIG_ROOT).config_registry
+    workflow = registry.get_workflow("client_update_writer.prepaid_request_v1")
+    assert workflow is not None
+    payload = resolve_step_input(
+        input_mapping=workflow.steps[0].input_mapping,
+        scenario_input={"billing_context": {"notes": notes, "amount": amount},
+                        "tone": "warm", "ui_locale": language},
+        step_outputs={}, context={},
+    )
+    validator = PersuasiveTextCrossValidator()
+    for text in (correct, wrong):
+        with pytest.raises(StructuredOutputValidationError) as exc:
+            validator.validate(input_payload=payload, output={"text": text})
+        assert "language_source_unresolved:notes" in exc.value.reason
+    payload["constraints"]["language"] = language
+    validator.validate(input_payload=payload, output={"text": correct})
+    with pytest.raises(StructuredOutputValidationError):
+        validator.validate(input_payload=payload, output={"text": wrong})
+
+
+@pytest.mark.parametrize(("notes", "valid", "invalid"), [
+    ("Client: Muchas Gracias. Please confirm the payment currency before issuing the invoice.",
+     "Please confirm the payment currency.", "Hello Muchas Gracias,\n\nPlease confirm the payment currency."),
+    ("François, we are starting the design of your presentation.",
+     "Hello François,\n\nPlease confirm the payment currency.",
+     "Bonjour François,\n\nPlease confirm the payment currency."),
+])
+def test_prepaid_mapped_source_identity_not_generated_greeting(notes, valid, invalid):
+    registry = build_runtime(config_root=CONFIG_ROOT).config_registry
+    workflow = registry.get_workflow("client_update_writer.prepaid_request_v1")
+    assert workflow is not None
+    payload = resolve_step_input(
+        input_mapping=workflow.steps[0].input_mapping,
+        scenario_input={"billing_context": {"notes": notes, "amount": "100 EUR"}, "tone": "warm"},
+        step_outputs={}, context={},
+    )
+    validator = PersuasiveTextCrossValidator()
+    validator.validate(input_payload=payload, output={"text": valid})
+    with pytest.raises(StructuredOutputValidationError):
+        validator.validate(input_payload=payload, output={"text": invalid})

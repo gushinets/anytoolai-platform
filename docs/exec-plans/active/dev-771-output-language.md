@@ -322,3 +322,28 @@ with the original spelling of the name Elena. Offline replay of all 49 original 
 texts and 50 gap descriptions through the current mappings passed. Config,
 architecture, docs, generated-docs and production-file Ruff checks passed.
 No additional paid provider calls or full repository gate were run.
+
+## Seventh systematic review follow-up — 2026-12-08
+
+Source confidence and identity provenance are independent contracts. User chose safe
+abstention on unresolved short sources rather than adding another language model.
+Short authored sources now require stronger primary evidence and independent
+corroboration where supported. All speaker fields must agree, including unresolved
+ones. The reported Russian billing notes, English deposit request and English profile
+are unresolved rather than positively misclassified. Explicit supported overrides
+remain available; genuinely metadata-only input still uses its documented fallback.
+Some previously accepted short authored sources now require more context.
+
+Two additional inline findings exposed an independent identity problem. A model's
+greeting cannot establish that a bare client field contains a name. Only explicit
+source identity fields and bounded direct-address or signature structures qualify;
+the exact independently grounded name can be excluded from greeting detection.
+Standalone speech remains subject to language validation. Both product prompts
+now describe the same contract.
+
+The final combined schema, cross-validation, Freelancer Suite, ProposalAI A06-path
+and both API suites passed 3,970 tests. Six forced semantic retry/exhaustion tests
+passed. Offline replay of all 49 original live texts
+and 50 gap descriptions passed. Doctor, config, architecture, documentation,
+generated-docs and changed production-file Ruff checks passed. No runtime dependency
+changes, new paid calls or full repository gate were needed for this follow-up.

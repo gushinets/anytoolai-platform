@@ -2576,7 +2576,7 @@ def test_language_guard_accepts_short_native_clarifications(locale: str) -> None
     validator = PersuasiveTextCrossValidator()
     payload = {
         "context": {"notes": text},
-        "constraints": {"language_source_field": "notes", "fallback_language": "en"},
+        "constraints": {"language_source_field": "notes", "language": locale},
     }
     validator.validate(input_payload=payload, output={"text": text})
     with pytest.raises(StructuredOutputValidationError) as exc:
@@ -2590,12 +2590,12 @@ def test_language_guard_accepts_short_native_clarifications(locale: str) -> None
 @pytest.mark.parametrize(
     ("notes", "constraints", "expected"),
     [
-        ("Need deposit", {"fallback_language": "ru"}, "en"),
-        ("Necesito un anticipo.", {"fallback_language": "en"}, "es"),
+        ("I need the agreed deposit before starting the project", {"fallback_language": "ru"}, "en"),
+        ("Necesito un anticipo para empezar el proyecto de diseño.", {"fallback_language": "en"}, "es"),
         ("asdf ;;;; 12345 !!!", {"fallback_language": "ru"}, "ru"),
         ("15 000 RUB", {}, "en"),
         ("Need deposit", {"fallback_language": "ru", "language": "es-MX"}, "es"),
-        ("I develop Python APIs with FastAPI.", {}, "en"),
+        ("I develop Python APIs with FastAPI for businesses that need reliable integrations.", {}, "en"),
     ],
 )
 def test_language_source_precedence(notes: str, constraints: dict, expected: str) -> None:
@@ -2630,7 +2630,7 @@ def test_language_guard_rejects_foreign_passage(format: str) -> None:
     with pytest.raises(StructuredOutputValidationError):
         PersuasiveTextCrossValidator().validate(
             input_payload={
-                "context": {"notes": "Need deposit"},
+                "context": {"notes": "I need the agreed deposit before starting the project"},
                 "constraints": {"language_source_field": "notes", "format": format},
             },
             output={"text": text},
@@ -2679,7 +2679,7 @@ def test_language_guard_rejects_short_foreign_sentence(tail: str) -> None:
     with pytest.raises(StructuredOutputValidationError):
         PersuasiveTextCrossValidator().validate(
             input_payload={
-                "context": {"notes": "Need deposit"},
+                "context": {"notes": "I need the agreed deposit before starting the project"},
                 "constraints": {"language_source_field": "notes"},
             },
             output={"text": "Please confirm the payment currency. " + tail},
@@ -2850,11 +2850,11 @@ def test_currency_only_notes_are_language_neutral(currency, case, amount) -> Non
 
 
 @pytest.mark.parametrize("notes", [
-    "Need a deposit of 15 000 eur",
-    "Need a deposit of 15 000 EUR",
-    "Please rub the surface gently.",
+    "Need a deposit of 15 000 eur before starting the agreed project",
+    "Need a deposit of 15 000 EUR before starting the agreed project",
+    "Please rub the surface gently before applying the protective coating.",
     "Please try to confirm the payment.",
-    "All prices include tax.",
+    "All prices include tax and are shown in the final invoice.",
 ])
 def test_authored_prose_with_currency_like_tokens_does_not_use_ui_fallback(notes: str) -> None:
     PersuasiveTextCrossValidator().validate(
@@ -2927,12 +2927,12 @@ def test_gap_description_rejects_foreign_clause() -> None:
 @pytest.mark.parametrize(
     ("notes", "language"),
     [
-        ("Please pay 500 nok.", "en"),
-        ("Please pay 500 NOK.", "en"),
-        ("Necesito 15000 chf de anticipo.", "es"),
-        ("Necesito 15000 CHF de anticipo.", "es"),
-        ("Necesito 15000 nok de anticipo.", "es"),
-        ("Necesito 15000 NOK de anticipo.", "es"),
+        ("Please pay 500 nok before we start work on the project.", "en"),
+        ("Please pay 500 NOK before we start work on the project.", "en"),
+        ("Necesito 15000 chf de anticipo para empezar el trabajo en el proyecto.", "es"),
+        ("Necesito 15000 CHF de anticipo para empezar el trabajo en el proyecto.", "es"),
+        ("Necesito 15000 nok de anticipo para empezar el trabajo en el proyecto.", "es"),
+        ("Necesito 15000 NOK de anticipo para empezar el trabajo en el proyecto.", "es"),
     ],
 )
 def test_amount_currency_casing_does_not_bias_authored_language(notes: str, language: str) -> None:
@@ -2960,7 +2960,7 @@ def test_currency_only_output_is_not_authored_language() -> None:
     "François", "München", "Мария", "张伟", "Café de Paris", "José García", "Søren",
     "O’Connor", "Anne-Marie",
 ])
-@pytest.mark.parametrize("label", ["Client:", "Client name:", "Name:", "клиент —"])
+@pytest.mark.parametrize("label", ["Client name:", "Name:", "Signature:", "Signed:"])
 @pytest.mark.parametrize("greeting", [
     "Hello {name},\n\n", "Hello, {name},\n\n", "{name}, hello.\n\n",
     "Hello, {name}, ",
@@ -2969,7 +2969,7 @@ def test_currency_only_output_is_not_authored_language() -> None:
 def test_grounded_names_are_not_foreign_clauses(name: str, label: str, greeting: str) -> None:
     PersuasiveTextCrossValidator().validate(
         input_payload={
-            "context": {"notes": f"{label} {name}. Please request the deposit."},
+            "context": {"notes": f"{label} {name}. Please request the agreed deposit before starting the project."},
             "constraints": {"language_source_field": "notes"},
         },
         output={"text": greeting.format(name=name) + "Please confirm the payment currency."},
@@ -2988,7 +2988,7 @@ def test_declared_name_does_not_exempt_other_language_evidence(text: str) -> Non
     with pytest.raises(StructuredOutputValidationError):
         require_language(
             text, "en", field="text",
-            sources=("Client: François. Please request the deposit.",),
+            sources=("Client name: François. Please request the agreed deposit before starting the project.",),
         )
 
 
@@ -3051,7 +3051,7 @@ def test_brief_clause_does_not_use_a_detector_without_target_language() -> None:
 def test_explicit_name_does_not_determine_source_language(label: str, name: str) -> None:
     from anytoolai_platform_actions.structured_llm.cross_validation._language import source_language
 
-    assert source_language(f"{label} {name}. Please request the deposit.", field="notes") == "en"
+    assert source_language(f"{label} {name}. Please request the agreed deposit before starting the project.", field="notes") == "en"
     if label in ("Client name:", "Name:"):
         assert source_language(f"{label} {name}", field="notes") is None
 
@@ -3068,7 +3068,7 @@ def test_declared_names_in_other_language_greetings(name, language, greeting, bo
 
     require_language(
         greeting.format(name=name) + "\n\n" + body, language,
-        field="text", sources=(f"Client: {name}. Please confirm the currency.",),
+        field="text", sources=(f"Client name: {name}. Please confirm the currency.",),
     )
 
 
@@ -3081,14 +3081,14 @@ def test_name_evidence_never_masks_part_of_a_larger_token(text: str) -> None:
         _without_declared_names,
     )
 
-    assert _without_declared_names(text, ("Client: François. Please request the deposit.",), "en") == text
+    assert _without_declared_names(text, ("Client name: François. Please request the agreed deposit before starting the project.",), "en") == text
 
 
 
 @pytest.mark.parametrize(("source", "expected"), [
-    ("Client: Please request the deposit.", "en"),
-    ("Client: Necesito un anticipo.", "es"),
-    ("клиент — Пожалуйста, уточните валюту платежа.", "ru"),
+    ("Client: Please request the agreed deposit before starting the project.", "en"),
+    ("Client: Necesito un anticipo para empezar el proyecto de diseño.", "es"),
+    ("клиент — Пожалуйста, уточните валюту платежа перед началом работы над проектом.", "ru"),
 ])
 def test_client_speaker_prefix_does_not_erase_the_only_authored_request(source, expected) -> None:
     from anytoolai_platform_actions.structured_llm.cross_validation._language import source_language
@@ -3113,12 +3113,12 @@ def test_client_speaker_label_does_not_exempt_foreign_body_clause(separator, phr
 
 @pytest.mark.parametrize(("speaker", "message", "language"), [
     ("Client:", "Necesito un anticipo para empezar el proyecto", "es"),
-    ("Client:", "Necesito un anticipo", "es"),
+    ("Client:", "Necesito un anticipo para empezar el proyecto de diseño", "es"),
     ("Client:", "Quiero empezar", "es"),
-    ("Client:", "Please request the deposit", "en"),
-    ("Client:", "Need deposit", "en"),
-    ("клиент —", "Пожалуйста, уточните валюту платежа", "ru"),
-    ("Client:", "Пожалуйста, уточните валюту платежа", "ru"),
+    ("Client:", "Please request the agreed deposit before starting the project", "en"),
+    ("Client:", "I need the agreed deposit before starting the project", "en"),
+    ("клиент —", "Пожалуйста, уточните валюту платежа перед началом работы над проектом", "ru"),
+    ("Client:", "Пожалуйста, уточните валюту платежа перед началом работы над проектом", "ru"),
 ])
 @pytest.mark.parametrize("metadata", [
     "Amount: 100 EUR",
@@ -3141,10 +3141,10 @@ def test_speaker_language_survives_structured_metadata(
 
 
 @pytest.mark.parametrize("message", [
-    "Necesito un anticipo: 100 EUR",
-    "Hello, necesito un anticipo: 100 EUR",
-    "Por favor, necesito un anticipo: 100 EUR",
-    "Hola, quiero empezar, necesito un anticipo",
+    "Necesito un anticipo para empezar el proyecto de diseño: 100 EUR",
+    "Necesito un anticipo para empezar el proyecto de diseño, por favor: 100 EUR",
+    "Necesito un anticipo para empezar el proyecto de diseño, gracias: 100 EUR",
+    "Hola, quiero empezar, necesito un anticipo para empezar el proyecto de diseño",
 ])
 def test_complete_speaker_value_remains_language_evidence(message: str) -> None:
     from anytoolai_platform_actions.structured_llm.cross_validation._language import source_language
@@ -3160,7 +3160,7 @@ def test_ambiguous_speaker_value_does_not_inherit_metadata_language() -> None:
     assert "language_source_unresolved:notes" in exc.value.reason
 
 
-def test_equally_informative_conflicting_speaker_values_fail_closed() -> None:
+def test_unresolved_speaker_value_cannot_be_overridden_by_another_speaker() -> None:
     from anytoolai_platform_actions.structured_llm.cross_validation._language import source_language
 
     with pytest.raises(StructuredOutputValidationError) as exc:
@@ -3199,9 +3199,9 @@ def test_opted_in_language_validator_rejects_unsupported_locale_before_generatio
 
 
 @pytest.mark.parametrize("messages", [
-    ("Necesito un anticipo", "Please request the deposit"),
-    ("Please request the deposit", "Necesito un anticipo"),
-    ("Necesito un anticipo", "Please request the deposit", "Please confirm the currency"),
+    ("Necesito un anticipo para empezar el proyecto de diseño", "Please request the agreed deposit before starting the project"),
+    ("Please request the agreed deposit before starting the project", "Necesito un anticipo para empezar el proyecto de diseño"),
+    ("Necesito un anticipo para empezar el proyecto de diseño", "Please request the agreed deposit before starting the project", "Please confirm the currency"),
 ])
 @pytest.mark.parametrize("separator", [". ", "; ", "\n", ", ", "；", "，"])
 def test_independently_identified_speakers_must_agree(messages, separator):
@@ -3265,16 +3265,16 @@ def test_foreign_standalone_opening_cannot_become_copyable(separator: str, phras
     ("en", "Hello"), ("en", "Hi"), ("ru", "Здравствуйте"), ("es", "Hola"),
     ("fr", "Bonjour"), ("de", "Hallo"), ("it", "Salve"), ("pt", "Olá"),
 ])
-def test_bare_name_exemption_requires_supported_greeting(language, greeting):
+def test_source_address_name_exemption_requires_supported_greeting(language, greeting):
     from anytoolai_platform_actions.structured_llm.cross_validation._language import _without_declared_names
 
     name = "张伟"
     text = f"{greeting}, {name}!\n\nPlease confirm the payment currency."
-    evidence = _without_declared_names(text, (f"Client: {name}.",), language)
+    evidence = _without_declared_names(text, (f"{name}, please confirm the payment currency.",), language)
     assert name not in evidence and greeting in evidence
     # A greeting in another language cannot justify masking for the target.
     other = "en" if language != "en" else "ru"
-    assert _without_declared_names(text, (f"Client: {name}.",), other) == text
+    assert _without_declared_names(text, (f"{name}, please confirm the payment currency.",), other) == text
 
 
 
@@ -3301,7 +3301,7 @@ def test_locale_preflight_admits_supported_locales(locale, field):
 def test_other_ui_languages_accept_named_greeting(language, greeting, body):
     from anytoolai_platform_actions.structured_llm.cross_validation._language import require_language
     require_language(
-        f"{greeting}, 张伟!\n\n{body}", language, field="text", sources=("Client: 张伟.",),
+        f"{greeting}, 张伟!\n\n{body}", language, field="text", sources=("张伟, please confirm the payment currency.",),
     )
 
 
@@ -3309,13 +3309,13 @@ def test_other_ui_languages_accept_named_greeting(language, greeting, body):
 def test_greeting_name_boundary_uses_unicode_whitespace(gap):
     from anytoolai_platform_actions.structured_llm.cross_validation._language import _without_declared_names
     text = f"Hello{gap}François,\n\nPlease confirm the currency."
-    assert "François" not in _without_declared_names(text, ("Client: François.",), "en")
+    assert "François" not in _without_declared_names(text, ("François, we are starting the project.",), "en")
 
 
 
 @pytest.mark.parametrize(("messages", "expected"), [
-    (("Need deposit", "Please request the deposit"), "en"),
-    (("Necesito un anticipo", "Quiero empezar"), "es"),
+    (("I need the agreed deposit before starting the project", "Please request the agreed deposit before starting the project"), "en"),
+    (("Necesito un anticipo para empezar el proyecto de diseño", "Quiero empezar"), "es"),
 ])
 @pytest.mark.parametrize("separator", [". ", ", ", "; ", "\n"])
 def test_agreeing_speakers_remain_valid(messages, expected, separator):
@@ -3360,8 +3360,9 @@ def test_unlabelled_source_text_does_not_ground_arbitrary_name(source):
 
 @pytest.mark.parametrize("source", ["Elena-Marie", "XElena", "Elena's"])
 def test_grounded_greeting_does_not_match_partial_source_token(source):
-    from anytoolai_platform_actions.structured_llm.cross_validation._language import _grounded_greeting
-    assert not _grounded_greeting("Hi Elena,", "en", (source,))
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import _without_declared_names
+    text = "Hi Elena,\n\nPlease confirm the currency."
+    assert _without_declared_names(text, (f"{source}, please confirm the currency.",), "en") == text
 
 
 
@@ -3395,8 +3396,8 @@ def test_confirmed_metadata_only_notes_use_fallback(notes):
     "Client: website. Date: Monday of next week.",
     "Client: Jean-François. Amount: 100 EUR.",
     "Pay: 100 EUR. Amount: 100 EUR.",
-    "Client name: Elena. Necesito un anticipo: 100 EUR.",
-    "Client: Necesito un anticipo. Client: Please request the deposit.",
+    "Client name: Elena. Necesito un anticipo para empezar el proyecto de diseño: 100 EUR.",
+    "Client: Necesito un anticipo para empezar el proyecto de diseño. Client: Please request the agreed deposit before starting the project.",
 ])
 def test_ambiguous_source_never_inherits_metadata_or_fallback_language(notes):
     from anytoolai_platform_actions.structured_llm.cross_validation._language import persuasive_language
@@ -3408,12 +3409,12 @@ def test_ambiguous_source_never_inherits_metadata_or_fallback_language(notes):
 
 
 @pytest.mark.parametrize(("notes", "expected"), [
-    ("Client name: Elena. Please request the deposit. Amount: 100 EUR.", "en"),
-    ("Client: Necesito un anticipo. Amount: 100 EUR.", "es"),
-    ("Necesito un anticipo: 100 EUR. Amount: 100 EUR.", "es"),
-    ("Amount: 100 EUR. Necesito un anticipo: 100 EUR.", "es"),
-    ("Client: Elena. Please request the deposit. Amount: 100 EUR.", "en"),
-    ("Client name: Elena. Пожалуйста, запросите предоплату. Amount: 100 EUR.", "ru"),
+    ("Client name: Elena. Please request the agreed deposit before starting the project. Amount: 100 EUR.", "en"),
+    ("Client: Necesito un anticipo para empezar el proyecto de diseño. Amount: 100 EUR.", "es"),
+    ("Necesito un anticipo para empezar el proyecto de diseño: 100 EUR. Amount: 100 EUR.", "es"),
+    ("Amount: 100 EUR. Necesito un anticipo para empezar el proyecto de diseño: 100 EUR.", "es"),
+    ("Client: Elena. Please request the agreed deposit before starting the project. Amount: 100 EUR.", "en"),
+    ("Client name: Elena. Пожалуйста, запросите предоплату перед началом работы над проектом. Amount: 100 EUR.", "ru"),
 ])
 def test_authored_source_language_survives_metadata(notes, expected):
     from anytoolai_platform_actions.structured_llm.cross_validation._language import persuasive_language
@@ -3433,9 +3434,9 @@ def test_exact_typed_textual_metadata_duplicate_is_not_authored_language():
 
 
 @pytest.mark.parametrize(("notes", "language"), [
-    ("Due date: Monday of next week. Necesito un anticipo.", "es"),
-    ("Amount: 100 EUR. Need deposit: 100 EUR.", "en"),
-    ("Client name: Elena. Request: Necesito un anticipo.", "es"),
+    ("Due date: Monday of next week. Necesito un anticipo para empezar el proyecto de diseño.", "es"),
+    ("Amount: 100 EUR. I need the agreed deposit before starting the project: 100 EUR.", "en"),
+    ("Client name: Elena. Request: Necesito un anticipo para empezar el proyecto de diseño.", "es"),
 ])
 def test_typed_metadata_and_record_values_keep_authored_language(notes, language):
     from anytoolai_platform_actions.structured_llm.cross_validation._language import persuasive_language
@@ -3462,7 +3463,7 @@ def test_exact_typed_metadata_preserves_full_value_before_sentence_splitting(not
 def test_typed_duplicate_does_not_erase_linguistic_continuation():
     from anytoolai_platform_actions.structured_llm.cross_validation._language import persuasive_language
     assert persuasive_language(
-        {"notes": "Amount: 100 EUR, necesito un anticipo.", "amount": "100 EUR"},
+        {"notes": "Amount: 100 EUR, necesito un anticipo para empezar el proyecto de diseño.", "amount": "100 EUR"},
         {"language_source_field": "notes", "fallback_language": "ru"},
     ) == "es"
 
@@ -3501,7 +3502,69 @@ def test_unconfirmed_typed_text_data_cannot_supply_or_fallback_language(notes):
 def test_unconfirmed_typed_data_does_not_override_independent_authored_prose():
     from anytoolai_platform_actions.structured_llm.cross_validation._language import persuasive_language
     assert persuasive_language(
-        {"notes": "Due date: Monday of next week. Necesito un anticipo.",
+        {"notes": "Due date: Monday of next week. Necesito un anticipo para empezar el proyecto de diseño.",
          "due_date": "Friday", "amount": "100 EUR"},
         {"language_source_field": "notes", "fallback_language": "ru"},
     ) == "es"
+
+
+
+@pytest.mark.parametrize("text", [
+    "Предоплата за презентацию, клиент Елена.",
+    "Предоплата за презентацию.",
+    "Предоплата за дизайн сайта.",
+    "Request deposit.",
+    "I use browser devtools.",
+    "Need deposit",
+    "Necesito un anticipo.",
+    "Please request the deposit.",
+    "Client: Need deposit. Amount: 100 EUR.",
+])
+def test_wrong_short_source_votes_never_choose_a_target(text):
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import source_language
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        source_language(text, field="notes")
+    assert "language_source_unresolved:notes" in exc.value.reason
+
+
+@pytest.mark.parametrize("phrase", ["Muchas Gracias", "Por Favor", "Merci Beaucoup", "Bitte Bestätigen"])
+def test_bare_speaker_value_cannot_become_a_name_by_generated_greeting(phrase):
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import require_language
+    with pytest.raises(StructuredOutputValidationError):
+        require_language(
+            f"Hello {phrase},\n\nPlease confirm the payment currency.",
+            "en", field="text", sources=(f"Client: {phrase}. Please confirm the payment currency.",),
+        )
+
+
+@pytest.mark.parametrize("source", [
+    "François, we are starting the design of your presentation.",
+    "For François at Cedar Studio. Please confirm the payment currency.",
+    "Please confirm the payment currency.\n\nRegards,\nFrançois",
+    "Please confirm the payment currency.\nSignature: François",
+])
+def test_positive_source_identity_preserves_foreign_name_in_target_greeting(source):
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import require_language
+    require_language("Hello François,\n\nPlease confirm the payment currency.",
+                     "en", field="text", sources=(source,))
+
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("请确认付款币种。", "zh"),
+    ("プロジェクト開始前に支払い通貨と金額を確認してください。", "ja"),
+    ("กรุณายืนยันสกุลเงินและจำนวนเงินก่อนเริ่มโครงการ", "th"),
+])
+def test_unsegmented_script_can_prove_source_language(text, expected):
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import source_language
+    assert source_language(text, field="notes") == expected
+
+
+
+def test_signature_role_does_not_exempt_standalone_foreign_prose():
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import require_language
+    with pytest.raises(StructuredOutputValidationError):
+        require_language(
+            "Muchas Gracias. Please confirm the payment currency.",
+            "en", field="text", sources=("Please confirm the currency. Signature: Muchas Gracias.",),
+        )

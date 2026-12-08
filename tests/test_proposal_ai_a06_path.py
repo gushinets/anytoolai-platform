@@ -248,12 +248,12 @@ def test_mapped_proposal_and_gap_allow_weak_same_language_fragments(text: str) -
 
 
 
-@pytest.mark.parametrize("label", ["Client:", "Client name:"])
+@pytest.mark.parametrize("label", ["Name:", "Client name:"])
 @pytest.mark.parametrize("greeting", ["Hello François,", "Hello, François,"])
 def test_mapped_proposal_accepts_exact_declared_name_in_greeting(label: str, greeting: str) -> None:
     steps = yaml.safe_load(WORKFLOWS.read_text(encoding="utf-8"))["workflows"][0]["steps"]
     inputs = {
-        "task_text": f"{label} François. Please document the integration requirements.",
+        "task_text": f"{label} François. Please document the integration requirements for the client system.",
         "freelancer_positioning": "I document technical integration requirements.",
     }
     payload = resolve_step_input(
@@ -276,7 +276,7 @@ def test_mapped_proposal_accepts_exact_declared_name_in_greeting(label: str, gre
 def test_mapped_proposal_speaker_and_metadata_do_not_change_task_or_profile_language() -> None:
     steps = yaml.safe_load(WORKFLOWS.read_text(encoding="utf-8"))["workflows"][0]["steps"]
     inputs = {
-        "task_text": "Client: Necesito integrar el sistema con HubSpot. Budget: 100 EUR.",
+        "task_text": "Client: Necesito integrar el sistema con HubSpot para automatizar las consultas de los clientes. Budget: 100 EUR.",
         "freelancer_positioning": "Я разрабатываю сайты для малого бизнеса.",
     }
     gap_input = resolve_step_input(
@@ -305,3 +305,21 @@ def test_mapped_proposal_speaker_and_metadata_do_not_change_task_or_profile_lang
             output={"text": "I can review the requirements and document the integration limitations."},
         )
     assert "language_mismatch:text:expected_es" in exc.value.reason
+
+
+
+def test_mapped_gap_does_not_publish_wrong_language_for_short_profile():
+    steps = yaml.safe_load(WORKFLOWS.read_text(encoding="utf-8"))["workflows"][0]["steps"]
+    payload = resolve_step_input(
+        input_mapping=steps[0]["input_mapping"],
+        scenario_input={"task_text": "The project requires experience with HubSpot CRM.",
+                        "freelancer_positioning": "I use browser devtools."},
+        step_outputs={}, context={},
+    )
+    validator = DetectIssuesByTaxonomyCrossValidator()
+    for description in ("No HubSpot experience is stated.", "HubSpot deneyimi belirtilmemiştir."):
+        with pytest.raises(StructuredOutputValidationError) as exc:
+            validator.validate(input_payload=payload, output={"issues": [
+                {"category": "experience_gap", "severity": "high", "description": description},
+            ]})
+        assert "language_source_unresolved:context" in exc.value.reason

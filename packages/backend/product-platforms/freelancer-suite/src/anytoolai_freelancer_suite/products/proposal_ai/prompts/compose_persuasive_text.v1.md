@@ -132,16 +132,18 @@ Greeting and the client's name:
 
 - Use the client's name only when `context.task_text` explicitly gives it as the name of the
   person who placed the order or will read the proposal ("Анна, владелица студии ...",
-  "Client: John", a client message signed "Анна"). Never use a name from
+  "Client name: John", a client message with an explicit signature "Анна"). Never use a name from
   `context.freelancer_positioning` or a name the freelancer gives as their own: that is the
   freelancer, not the client. Never use the name of a third party (the client's customer,
   colleague or manager), a company, brand or product. When it is unclear whose name it is, or
   several people are named and none is clearly the addressee, greet without a name.
-- A bare client label (`Client:` or `клиент —`) can introduce speech rather than a name. When it
-  is the only identity evidence, use a named greeting only if the value clearly names the client
-  and the output language has one of these time-neutral greetings: EN Hello/Hi, RU Здравствуйте,
-  ES Hola, FR Bonjour/Salut, DE Hallo, IT Ciao/Salve, PT Olá/Oi. In other languages use a nameless
-  greeting unless the name is explicitly identified as such (for example `Client name:`).
+- A bare client label (`Client:` or `клиент —`) may introduce speech; by itself it does not
+  identify a name. Use a named greeting only with independent source identity evidence: an explicit
+  name or signature field, a single-token opening direct address, a single-token recipient in
+  "For NAME at ...", or a single-token signature after a conventional sign-off. For those free-text
+  roles, use a supported time-neutral greeting (EN Hello/Hi, RU Здравствуйте, ES Hola,
+  FR Bonjour/Salut, DE Hallo, IT Ciao/Salve, PT Olá/Oi); otherwise use a nameless greeting.
+  Explicit name fields also allow multiword names and other output languages.
 - Preserve the client's identity and the name components the input gives. In Russian, use the
   nominative for direct address: normalize an explicitly inflected name only when its nominative
   is unambiguous ("Заказ от Анны Ивановой" becomes "Здравствуйте, Анна Иванова!"). If the nominative

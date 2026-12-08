@@ -60,7 +60,8 @@ _FIELD_SEPARATOR = r"(?:[^\S\r\n]*[:：]|[^\S\r\n]+[-–—][^\S\r\n]+)[^\S\r\n]
 _FIELD_END = r"(?=[^\S\r\n]*(?:$|[\r\n;,!?。！？；，]|\.(?=\s|$)))"
 _CLIENT_OR_NAME_FIELD = re.compile(
     _FIELD_START
-    + r"(?i:(?P<name_label>client[^\S\r\n]+name|name)|(?P<client_label>client|клиент))"
+    + r"(?i:(?P<name_label>client[^\S\r\n]+name|name)"
+    r"|(?P<signature_label>signature|signed)|(?P<client_label>client|клиент))"
     + _FIELD_SEPARATOR
     + r"(?P<value>[^\r\n.!?;,:。！？；，：]+)"
 )
@@ -205,13 +206,40 @@ class _SourceState(Enum):
 _SourceEvidence = str | _SourceState
 
 
+def _identify_source(text: str) -> str | None:
+    cleaned = _language_evidence(text)
+    words = len(_WORD.findall(cleaned))
+    if words >= _SUBSTANTIVE_PASSAGE_WORDS:
+        return _identify(text)
+    # A lone cased lexical token is ambiguous; do not mistake unsegmented
+    # writing systems for that case. Brief text requires strong corroboration.
+    if words < _MIN_SECONDARY_FRAGMENT_WORDS and any(
+        char.lower() != char.upper() for char in cleaned
+    ):
+        return None
+    scores = _detector().compute_language_confidence_values(cleaned)
+    language = _decisive_primary(scores, short_passage=True)
+    if language is None:
+        return None
+    secondary_language = "no" if language in ("nb", "nn") else language
+    supported = {_primary(code) for code in _secondary_detector().get_lang_list()}
+    if secondary_language in supported:
+        support = sum(
+            score.prob for score in _secondary_scores(cleaned)
+            if _primary(score.lang) == secondary_language
+        )
+        if support < _SECONDARY_MIN_CONFIDENCE:
+            return None
+    return language
+
+
 def _text_evidence(text: str) -> _SourceEvidence:
     if _low_information(text):
         return _SourceState.NO_EVIDENCE
     # Unmarked code-like words alone are ambiguous, not proof of noise or language.
     if all(_is_currency_code(word) for word in _WORD.findall(text)):
         return _SourceState.UNRESOLVED
-    return _identify(text) or _SourceState.UNRESOLVED
+    return _identify_source(text) or _SourceState.UNRESOLVED
 
 
 def _field_key(key: str) -> str:
@@ -239,7 +267,7 @@ def _source_evidence(text: str, fields: Mapping[str, str]) -> _SourceEvidence:
     def normalize_field(match: re.Match[str]) -> str:
         nonlocal record
         record = True
-        if match.group("name_label"):
+        if match.group("name_label") or match.group("signature_label"):
             return " "
         # Every explicit speaker boundary starts a record; retain its value.
         return "\n" + match.group("client_label") + ": " + match.group("value")
@@ -371,7 +399,7 @@ def _record_evidence(
     *, declared_record: bool, fields: Mapping[str, str],
 ) -> _SourceEvidence:
     candidates: list[tuple[int, bool, _SourceEvidence]] = []
-    speaker_languages: set[str] = set()
+    speaker_evidence: list[_SourceEvidence] = []
     unresolved_data = False
     for entry, raw_key, field_value, inner_colon in entries:
         typed = raw_key is not None and _field_key(raw_key) in fields
@@ -404,23 +432,24 @@ def _record_evidence(
                 evidence = _SourceState.UNRESOLVED
             if inner_colon:
                 initial = field_match.group("value")
-                initial_language = _identify(
-                    initial, short_passage=len(_WORD.findall(initial)) < _MIN_PASSAGE_WORDS,
-                )
-                if initial_language is not None and evidence != initial_language:
+                initial_language = _identify_source(initial)
+                if initial_language is None or evidence != initial_language:
                     return _SourceState.UNRESOLVED
-            if isinstance(evidence, str):
-                speaker_languages.add(evidence)
+            speaker_evidence.append(evidence)
         candidates.append((size, speaker or not labelled, evidence))
     if not candidates:
         return _SourceState.UNRESOLVED if unresolved_data else _SourceState.NO_EVIDENCE
-    return _select_record_evidence(candidates, speaker_languages)
+    return _select_record_evidence(candidates, speaker_evidence)
 
 
 def _select_record_evidence(
-    candidates: list[tuple[int, bool, _SourceEvidence]], speaker_languages: set[str],
+    candidates: list[tuple[int, bool, _SourceEvidence]], speaker_evidence: list[_SourceEvidence],
 ) -> _SourceEvidence:
-    if len(speaker_languages) > 1:
+    # Every independent speaker value must agree, not merely those whose
+    # language happened to be identifiable.
+    if len(speaker_evidence) > 1 and (
+        _SourceState.UNRESOLVED in speaker_evidence or len(set(speaker_evidence)) > 1
+    ):
         return _SourceState.UNRESOLVED
     # Use the strongest independently identified content; never promote an
     # unresolved token by aggregating it with other ambiguous data.
@@ -446,18 +475,50 @@ def _bounded_value_pattern(values: Iterable[str]) -> re.Pattern[str]:
     return re.compile(rf"(?<!\w)(?<!\w[{joiners}])(?:{alternatives})(?!\w|[{joiners}]\w)")
 
 
+# Closed source identity roles, not inference from titlecase or generated greetings.
+_NAME_TOKEN = r"[^\W\d_]+(?:[-’'‐‑][^\W\d_]+)*"
+_DIRECT_ADDRESS = re.compile(rf"^\s*({_NAME_TOKEN})\s*[,，]\s*(?=\w)")
+_RECIPIENT_ADDRESS = re.compile(rf"^\s*(?i:for)\s+({_NAME_TOKEN})\s+(?i:at)\s+\S")
+_SIGNOFFS = frozenset((
+    "regards", "best regards", "kind regards", "thanks", "thank you",
+    "с уважением", "saludos", "atentamente", "cordialement",
+    "mit freundlichen grüßen", "cordiali saluti", "atenciosamente",
+))
+
+
+def _source_address_names(sources: tuple[str, ...]) -> set[str]:
+    names: set[str] = set()
+    salutations = _SIGNOFFS.union(*_ADDRESS_GREETINGS.values())
+    for source in sources:
+        names.update(
+            match.group("value").strip() for match in _CLIENT_OR_NAME_FIELD.finditer(source)
+            if match.group("signature_label") and match.group("value").strip()
+        )
+        for pattern in (_DIRECT_ADDRESS, _RECIPIENT_ADDRESS):
+            match = pattern.match(source)
+            if match and match.group(1).casefold() not in salutations:
+                names.add(match.group(1))
+        lines = [line.strip() for line in source.splitlines() if line.strip()]
+        if (
+            len(lines) > 1 and lines[-2].rstrip(",，.!").casefold() in _SIGNOFFS
+            and re.fullmatch(_NAME_TOKEN, lines[-1])
+        ):
+            names.add(lines[-1])
+    return names
+
+
 def _without_declared_names(text: str, sources: tuple[str, ...], expected: str) -> str:
-    # shortcut: explicit declarations only, until structured name data exists.
-    fields = [match for source in sources for match in _CLIENT_OR_NAME_FIELD.finditer(source)]
-    names = {match.group("value").strip() for match in fields if match.group("value").strip()}
+    # A bare Client field is not identity evidence. Only explicit declarations
+    # and source-defined address roles can ground a name.
+    explicit_names = {
+        match.group("value").strip()
+        for source in sources for match in _CLIENT_OR_NAME_FIELD.finditer(source)
+        if match.group("name_label") and match.group("value").strip()
+    }
+    names = explicit_names | _source_address_names(sources)
     if not names:
         return text
     evidence = list(text)
-    # A bare Client label is also a speaker prefix; only explicit name fields
-    # qualify for the existing standalone-name exception outside the address.
-    explicit_names = {
-        match.group("value").strip() for match in fields if match.group("name_label")
-    }
     for start, end in _clause_spans(text):
         if text[start:end].strip() in explicit_names:
             evidence[start:end] = " " * (end - start)
@@ -481,8 +542,7 @@ def _without_declared_names(text: str, sources: tuple[str, ...], expected: str) 
         if match.group() in explicit_names:
             allowed = len(_WORD.findall(remainder)) < _MIN_PASSAGE_WORDS
         else:
-            # A bare Client field is not proof of identity: require a positive
-            # greeting, not merely a short (or empty) residue.
+            # A source address role is only relevant inside a positive greeting.
             greeting = remainder.strip().strip(",，").strip().casefold()
             allowed = greeting in _ADDRESS_GREETINGS.get(expected, ())
         if allowed:
@@ -529,26 +589,7 @@ def _brief_fragment_conflicts(span: str, expected: str) -> bool:
     ) >= _SECONDARY_MIN_CONFIDENCE
 
 
-def _grounded_greeting(passage: str, expected: str, sources: tuple[str, ...]) -> bool:
-    """A positive target salutation makes an ambiguous grounded address inconclusive."""
-    address = passage.strip().rstrip(".,!:，。！？").strip()
-    separator = r"(?:\s+|\s*[,，]\s*)"
-    for greeting in _ADDRESS_GREETINGS.get(expected, ()):
-        salutation = rf"(?i:{re.escape(greeting)})"
-        for pattern in (salutation + separator + "(.+)", "(.+)" + separator + salutation):
-            match = re.fullmatch(pattern, address)
-            if match is not None:
-                value = match.group(1).strip()
-                if value:
-                    grounded = _bounded_value_pattern((value,))
-                    if any(grounded.search(source) for source in sources):
-                        return True
-    return False
-
-
-def _span_conflicts(
-    span: str, expected: str, *, fragment: bool = False, corroborate: bool = True,
-) -> bool:
+def _span_conflicts(span: str, expected: str, *, fragment: bool = False) -> bool:
     word_count = len(_WORD.findall(span))
     if fragment and len(_WORD.findall(_language_evidence(span))) < _SUBSTANTIVE_PASSAGE_WORDS:
         return _brief_fragment_conflicts(span, expected)
@@ -556,9 +597,7 @@ def _span_conflicts(
     if detected is None:
         # Short sentences, like clauses, can have positive cross-model evidence
         # of a mismatch even when the primary detector abstains.
-        return word_count >= _SUBSTANTIVE_PASSAGE_WORDS or (
-            corroborate and _brief_fragment_conflicts(span, expected)
-        )
+        return word_count >= _SUBSTANTIVE_PASSAGE_WORDS or _brief_fragment_conflicts(span, expected)
     return not _matches_language(detected, expected)
 
 
@@ -585,13 +624,10 @@ def require_language(
     )
     if _low_information(authored) or not _matches_language(_identify(authored), expected):
         raise _cross_validation_error(reason)
-    for index, passage in enumerate(_PASSAGE.split(authored)):
+    for passage in _PASSAGE.split(authored):
         if _low_information(passage):
             continue
-        # Free-text addressee names are not masked. Preserve the primary check;
-        # a second detector cannot disambiguate a short source-grounded greeting.
-        corroborate = index != 0 or not _grounded_greeting(passage, expected, source_texts)
-        if _span_conflicts(passage, expected, corroborate=corroborate):
+        if _span_conflicts(passage, expected):
             raise _cross_validation_error(reason)
         clauses = [
             passage[start:end] for start, end in _clause_spans(passage)
