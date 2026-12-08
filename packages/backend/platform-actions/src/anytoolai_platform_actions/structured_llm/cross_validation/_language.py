@@ -78,6 +78,11 @@ _SHORT_PASSAGE_MARGIN = 0.15
 _SECONDARY_MIN_CONFIDENCE = 0.95
 _MIN_SECONDARY_FRAGMENT_WORDS = 2
 _SECONDARY_MIN_LINGUA_SCORE = 0.05
+# Short-source scores are spread over the primary model's full language set.
+# Corroborated leading votes need separation, not the output-fragment threshold.
+_SHORT_SOURCE_MIN_MARGIN = 0.015
+_SHORT_SOURCE_RELATIVE_MARGIN = 0.15
+_SHORT_SOURCE_SECONDARY_CONFIDENCE = 0.85
 
 # Only languages the primary detector can affirm, plus its Norwegian macrolanguage alias.
 _SUPPORTED_LANGUAGE_CODES = frozenset(
@@ -218,17 +223,35 @@ def _identify_source(text: str) -> str | None:
     ):
         return None
     scores = _detector().compute_language_confidence_values(cleaned)
-    language = _decisive_primary(scores, short_passage=True)
-    if language is None:
+    if not scores:
         return None
+    best = scores[0]
+    language = best.language.iso_code_639_1.name.lower()
     secondary_language = "no" if language in ("nb", "nn") else language
     supported = {_primary(code) for code in _secondary_detector().get_lang_list()}
+    corroboratable = secondary_language in supported and words >= _MIN_SECONDARY_FRAGMENT_WORDS
+    if corroboratable and words >= _MIN_PASSAGE_WORDS:
+        minimum_confidence = _MIN_CONFIDENCE
+        minimum_margin = max(
+            _SHORT_SOURCE_MIN_MARGIN, _SHORT_SOURCE_RELATIVE_MARGIN * best.value
+        )
+    else:
+        # One or two lexical tokens cannot justify relaxing the primary vote.
+        # The same holds for languages that lack a second model.
+        minimum_confidence = _SHORT_PASSAGE_CONFIDENCE
+        minimum_margin = _SHORT_PASSAGE_MARGIN
+    required_support = (
+        _SHORT_SOURCE_SECONDARY_CONFIDENCE if corroboratable else _SECONDARY_MIN_CONFIDENCE
+    )
+    runner_up = scores[1].value if len(scores) > 1 else 0.0
+    if best.value < minimum_confidence or best.value - runner_up < minimum_margin:
+        return None
     if secondary_language in supported:
         support = sum(
             score.prob for score in _secondary_scores(cleaned)
             if _primary(score.lang) == secondary_language
         )
-        if support < _SECONDARY_MIN_CONFIDENCE:
+        if support < required_support:
             return None
     return language
 

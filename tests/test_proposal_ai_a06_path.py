@@ -323,3 +323,58 @@ def test_mapped_gap_does_not_publish_wrong_language_for_short_profile():
                 {"category": "experience_gap", "severity": "high", "description": description},
             ]})
         assert "language_source_unresolved:context" in exc.value.reason
+
+
+@pytest.mark.parametrize(
+    ("task", "profile", "proposal", "gap_description", "wrong_proposal", "wrong_gap"),
+    [
+        (
+            "I need a website.", "I am a freelancer.",
+            "I can discuss the requirements for your website.",
+            "Website development experience is not stated.",
+            "Puedo ayudarte con el desarrollo de tu sitio web.",
+            "Falta experiencia en desarrollo web.",
+        ),
+        (
+            "Мне нужен новый логотип.", "Soy diseñador.",
+            "Давайте обсудим требования к вашему новому логотипу.",
+            "No se indica experiencia en diseño de logotipos.",
+            "I can discuss the requirements for your new logo.",
+            "Logo design experience is not stated.",
+        ),
+        (
+            "Escribe una receta de sopa.", "Я работаю дизайнером.",
+            "Podemos aclarar los requisitos de la receta antes de empezar.",
+            "Не указано, есть ли опыт написания кулинарных рецептов.",
+            "I can discuss your recipe requirements.",
+            "Recipe writing experience is not stated.",
+        ),
+    ],
+)
+def test_mapped_short_task_and_profile_have_independent_languages(
+    task: str, profile: str, proposal: str, gap_description: str,
+    wrong_proposal: str, wrong_gap: str,
+) -> None:
+    steps = yaml.safe_load(WORKFLOWS.read_text(encoding="utf-8"))["workflows"][0]["steps"]
+    inputs = {"task_text": task, "freelancer_positioning": profile}
+    gap_payload = resolve_step_input(input_mapping=steps[0]["input_mapping"],
+                                     scenario_input=inputs, step_outputs={}, context={})
+    issue = {"category": "experience_gap", "severity": "high"}
+    valid_gaps = {"issues": [{**issue, "description": gap_description}]}
+    gap_validator = DetectIssuesByTaxonomyCrossValidator()
+    gap_validator.validate(input_payload=gap_payload, output=valid_gaps)
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        gap_validator.validate(
+            input_payload=gap_payload,
+            output={"issues": [{**issue, "description": wrong_gap}]},
+        )
+    assert "language_mismatch" in exc.value.reason
+    proposal_payload = resolve_step_input(
+        input_mapping=steps[1]["input_mapping"], scenario_input=inputs,
+        step_outputs={"detect_gaps": valid_gaps}, context={},
+    )
+    validator = PersuasiveTextCrossValidator()
+    validator.validate(input_payload=proposal_payload, output={"text": proposal})
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        validator.validate(input_payload=proposal_payload, output={"text": wrong_proposal})
+    assert "language_mismatch" in exc.value.reason

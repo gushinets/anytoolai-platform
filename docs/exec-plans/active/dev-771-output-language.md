@@ -3,7 +3,7 @@
 - State: active
 - Owner: agent
 - Created: 2026-12-06
-- Last updated: 2026-12-07
+- Last updated: 2026-12-08
 - Review date: 2026-12-07
 - Next action: coordinator review of live evidence and disposition of the separate ProposalAI semantic caveat; resolve baseline environment blockers.
 - Blocker: repository-wide gates remain uncertified; coordinator acceptance pending.
@@ -347,3 +347,69 @@ passed. Offline replay of all 49 original live texts
 and 50 gap descriptions passed. Doctor, config, architecture, documentation,
 generated-docs and changed production-file Ruff checks passed. No runtime dependency
 changes, new paid calls or full repository gate were needed for this follow-up.
+
+## Ninth systematic review follow-up — 2026-12-08
+
+The exact-head browser job passed eleven tests and failed the weak-input case.
+The two short English inputs are independently classified as English by both models,
+but the short-source confidence gate abstains. A04 with nonempty gaps and A06
+both fail at their respective language source; the same classifier serves Prepaid.
+User approved recalibration without new dependencies, while retaining safe abstention.
+
+Implementation plan:
+
+- Establish labelled calibration and held-out short-text sets across EN/RU/ES and
+  other supported languages, including earlier false-positive and ambiguity cases.
+- Calibrate one source-confidence rule, separate from output validation, against
+  both precision and coverage. Preserve metadata-only fallback and explicit overrides.
+- Exercise both real A04/A06 mappings, including nonempty gaps, and the Prepaid
+  mapping. Preserve the exact formerly failing weak-input browser case and add
+  short input to real worker retry/exhaustion tests; retain the ambiguous negative.
+- Run previous scoped regressions, forced retries, saved live-output replay and
+  both complete browser smoke suites on an isolated current fake-provider stack.
+  Report exact counts and residual statistical limitations.
+
+Calibration result: use a single source-specific corroboration boundary for
+three-to-five lexical words. A shared leading primary vote needs at least 0.09
+confidence, a lead of at least 0.015 and at least 15% of its own score, with
+independent secondary support of at least 0.85. The output-language guard is
+unchanged. One cased lexical token remains unresolved; two lexical tokens
+retain the stronger primary threshold. Unsegmented scripts and languages
+without secondary coverage retain the previous strong policy. The training
+and held-out corpora contain 76 and 82 independently labelled EN/RU/ES and
+other supported-language examples; the additional 89-case challenge corpus
+exposed a wrong concordant Macedonian vote for a two-word Russian request.
+Retaining strong primary evidence for the whole two-word class prevents it.
+
+| Corpus | Previous correct | Final correct | Final unresolved | Final wrong |
+| --- | ---: | ---: | ---: | ---: |
+| Calibration (76) | 33 | 47 | 29 | 0 |
+| Holdout (82) | 53 | 66 | 16 | 0 |
+| Challenge (89) | 33 | 52 | 37 | 0 |
+| Total (247) | 119 | 165 | 82 | 0 |
+
+The corpus tests pin both no wrong positive votes and minimum observed coverage;
+the known disagreement cases still abstain. The results do not imply perfect
+language identification outside the corpus, and valid but indeterminate short
+inputs may still require more context. All three real mappings have EN/RU/ES
+positive/negative tests; the ProposalAI worker retry suite now also exercises
+short sources and the Prepaid path with a contradictory UI locale. Combined
+scoped suite passed 4,243 tests, including the preceding review regressions.
+Six executor semantic retry/exhaustion tests and replay of all 49 original live
+texts and 50 gap descriptions passed. Config, architecture, docs, generated
+docs and changed production/corpus Ruff checks passed. No new dependencies
+or paid provider calls.
+
+Both full browser suites passed with the original weak-input and negative
+fixtures: ProposalAI 12/12, Client Update Writer 6/6, zero flaky, skipped or
+unexpected results. The exact previously failing weak-input case completed
+and rendered Copy. The ambiguous single-word case still failed safely, and
+the wrong-language S8 fake result remained noncopyable. The isolated dev
+Compose stack used fresh worker images and a previously built API with the
+same locked dependencies (final API rebuild stalled downloading dependencies).
+The exact current source was mounted read-only and the actually imported
+module in each container matched the host SHA-256
+`7a367e67191391e147c5a827fc7a82a3bdf52fbf32f650f1b2f93a26cf361782`.
+The PostgreSQL provider ledger contained 42 fake calls and no other provider.
+The isolated stack was stopped, preserving its evidence volume. The full
+repository gate and fresh paid live acceptance were not run.

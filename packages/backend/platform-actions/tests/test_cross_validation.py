@@ -3517,7 +3517,6 @@ def test_unconfirmed_typed_data_does_not_override_independent_authored_prose():
     "I use browser devtools.",
     "Need deposit",
     "Necesito un anticipo.",
-    "Please request the deposit.",
     "Client: Need deposit. Amount: 100 EUR.",
 ])
 def test_wrong_short_source_votes_never_choose_a_target(text):

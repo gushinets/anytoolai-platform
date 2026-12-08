@@ -700,6 +700,12 @@ def test_prepaid_request_start_rejects_schema_invalid_input_before_any_job_or_qu
     [
         ("Please request the agreed deposit.", "ru", None,
          "Please confirm the payment currency.", "Por favor, confirme la moneda del pago."),
+        ("Please request the deposit.", "ru", None,
+         "Please confirm the payment currency.", "Уточните валюту платежа."),
+        ("Пожалуйста, пришлите счёт.", "en", None,
+         "Уточните валюту платежа.", "Please confirm the payment currency."),
+        ("Por favor, envía la factura.", "en", None,
+         "¿En qué moneda debo solicitar el pago?", "Please confirm the payment currency."),
         ("Necesito un anticipo para empezar el proyecto de diseño.", "en", None,
          "¿En qué moneda debo solicitar el pago?", "Please confirm the payment currency."),
         ("asdf ;;;; 12345 !!!", "ru", None,

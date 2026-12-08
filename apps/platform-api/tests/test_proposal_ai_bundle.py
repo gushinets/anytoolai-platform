@@ -506,16 +506,21 @@ def test_unaccepted_legacy_request_can_negotiate_required_contract_under_same_ke
 
 @pytest.mark.parametrize("kind", ["gap", "proposal", "prepaid"])
 @pytest.mark.parametrize("corrected", [True, False])
+@pytest.mark.parametrize("short_sources", [False, True], ids=["original", "short"])
 def test_wrong_language_is_retried_before_result_publication(
     app: Any, request_platform_api, session_factory: SessionFactory, kind: str, corrected: bool,
+    short_sources: bool,
 ) -> None:
     if kind == "prepaid":
         action_id = "client_update_writer.prepaid_request_compose_persuasive_text_v1"
         response = asyncio.run(request_platform_api(
             app, "POST", "/v1/products/client_update_writer/scenarios/client_update_writer.prepaid_request_v1/start",
             json={"frontend_id": "web_mirror", "guest_id": GUEST_ID,
-                  "input": {"billing_context": {"notes": "asdf ;;;; 12345 !!!", "amount": "10"},
-                            "tone": "neutral", "ui_locale": "ru"}},
+                  "input": {"billing_context": {
+                      "notes": "Пожалуйста, пришлите счёт." if short_sources
+                               else "asdf ;;;; 12345 !!!",
+                      "amount": "10",
+                  }, "tone": "neutral", "ui_locale": "en" if short_sources else "ru"}},
             request_id="req_start_language",
         ))
         assert response.status_code == HTTPStatus.OK, response.text
@@ -524,15 +529,18 @@ def test_wrong_language_is_retried_before_result_publication(
         right = {"text": "Уточните валюту платежа."}
     else:
         started = _start(app, request_platform_api, input_payload={
-            "task_text": "The project requires experience with HubSpot CRM.",
-            "freelancer_positioning": "I build websites for small businesses.",
+            "task_text": "I need a WordPress website." if short_sources
+                         else "The project requires experience with HubSpot CRM.",
+            "freelancer_positioning": "I am a freelancer." if short_sources
+                                       else "I build websites for small businesses.",
         })
         if kind == "gap":
             action_id = "proposal_ai.detect_experience_gaps_v1"
-            issue = {"category": "experience_gap", "severity": "high",
-                     "evidence": "experience with HubSpot CRM"}
-            wrong = {"issues": [{**issue, "description": "Falta experiencia con HubSpot CRM."}]}
-            right = {"issues": [{**issue, "description": "No experience with HubSpot CRM is stated."}]}
+            evidence = "WordPress" if short_sources else "experience with HubSpot CRM"
+            tool = "WordPress" if short_sources else "HubSpot CRM"
+            issue = {"category": "experience_gap", "severity": "high", "evidence": evidence}
+            wrong = {"issues": [{**issue, "description": f"Falta experiencia con {tool}."}]}
+            right = {"issues": [{**issue, "description": f"No experience with {tool} is stated."}]}
         else:
             action_id = "proposal_ai.compose_persuasive_text_v1"
             wrong = {"text": "Puedo ayudar con el proyecto y preparar una solución."}
