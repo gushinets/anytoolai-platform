@@ -18,7 +18,7 @@ from langdetect.detector_factory import PROFILES_DIRECTORY, DetectorFactory
 from langdetect.lang_detect_exception import LangDetectException
 from lingua import ConfidenceValue, Language, LanguageDetector, LanguageDetectorBuilder
 
-from ..contextual_review import ContextualReviewRequired, DisputedLiteral
+from ..contextual_review import ContextualReviewRequired, DisputedLiteral, LiteralSourceSpan
 from ._shared import _cross_validation_error
 
 _WORD = re.compile(r"[^\W\d_]+")
@@ -742,6 +742,26 @@ def _canonical_boundaries(raw: str, canonical: str) -> list[int | None]:
     return result
 
 
+def _overlaps_opaque(start: int, end: int, opaque: Iterable[tuple[int, int, str]]) -> bool:
+    return any(start < right and left < end for left, right, _ in opaque)
+
+
+def _grounded_human_spans(text: str, literal: str) -> Iterable[tuple[int, int]]:
+    canonical = unicodedata.normalize("NFC", text)
+    boundaries = _canonical_boundaries(text, canonical)
+    opaque = tuple(opaque_spans(text))
+    pattern = _bounded_value_pattern((_lexical_marks(literal),))
+    for match in pattern.finditer(_lexical_marks(canonical)):
+        left, right = boundaries[match.start()], boundaries[match.end()]
+        if (
+            left is not None and right is not None
+            and canonical[match.start():match.end()] == literal
+            and unicodedata.normalize("NFC", text[left:right]) == literal
+            and not _overlaps_opaque(left, right, opaque)
+        ):
+            yield left, right
+
+
 def _without_declared_names(text: str, sources: tuple[str, ...], expected: str) -> str:
     canonical = unicodedata.normalize("NFC", text)
     names_mask = _canonical_name_mask(
@@ -851,29 +871,40 @@ def require_language(
     )
     pending: list[DisputedLiteral] = []
     projected = list(authored)
+    output_opaque = tuple(opaque_spans(text))
 
     def check_span(start: int, end: int, *, fragment: bool = False) -> None:
         span = "".join(projected[start:end])
         if _low_information(span) or not _span_conflicts(span, expected, fragment=fragment):
             return
         literal = span.strip().rstrip(".!?。！？").strip()
-        raw_start, raw_end = boundaries[start], boundaries[end]
+        literal_start = start + len(span) - len(span.lstrip())
+        literal_end = literal_start + len(literal)
+        raw_start, raw_end = boundaries[literal_start], boundaries[literal_end]
         if (
             raw_start is None or raw_end is None
             or not literal
-            or text[raw_start:raw_end].strip().rstrip(".!?。！？").strip() != literal
+            or unicodedata.normalize("NFC", text[raw_start:raw_end]) != literal
             or len(_words(literal)) >= _SUBSTANTIVE_PASSAGE_WORDS
             or _substantive_unsegmented(literal)
-            or _STRUCTURED_DATA_TOKEN.search(_lexical_marks(literal)) is not None
+            or _overlaps_opaque(raw_start, raw_end, output_opaque)
         ):
             raise _cross_validation_error(reason)
-        # No ungrounded data exemption; do not guess an identifier from its shape.
-        pattern = _bounded_value_pattern((literal,))
-        matches = tuple(source for source in source_texts if pattern.search(source))
+        # Human identity is canonical, but provenance is always in the raw text.
+        matches: list[str] = []
+        source_spans: list[LiteralSourceSpan] = []
+        for source in source_texts:
+            spans = tuple(_grounded_human_spans(source, literal))
+            if spans:
+                source_spans.extend(
+                    LiteralSourceSpan(len(matches), left, right) for left, right in spans
+                )
+                matches.append(source)
         if not matches:
             raise _cross_validation_error(reason)
         pending.append(DisputedLiteral(
-            field, expected, text, literal, matches, authored, start, end,
+            field, expected, text, literal, tuple(matches), authored, literal_start, literal_end,
+            raw_start, raw_end, tuple(source_spans),
         ))
         projected[start:end] = " " * (end - start)
 

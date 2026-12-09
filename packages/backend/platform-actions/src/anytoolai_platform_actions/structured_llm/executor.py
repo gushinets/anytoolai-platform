@@ -7,8 +7,6 @@ from typing import Any
 
 from anytoolai_platform_actions.structured_llm.contextual_review import (
     REVIEW_FIXTURE_KEY,
-    REVIEW_PROMPT_REF,
-    REVIEW_SCHEMA_REF,
     ContextualReviewRequired,
     DisputedLiteral,
     require_affirmative_review,
@@ -27,6 +25,7 @@ from anytoolai_platform_core.actions.executor import (
 from anytoolai_platform_core.actions.output_validation import ActionOutputCrossValidator
 from anytoolai_platform_core.artifacts.service import ArtifactService
 from anytoolai_platform_core.common.metadata import metadata_str
+from anytoolai_platform_core.config.contextual_review import resolve_contextual_review
 from anytoolai_platform_core.config.registry import ConfigRegistry
 from anytoolai_platform_core.providers.gateway import ProviderGateway
 from anytoolai_platform_core.providers.models import (
@@ -200,26 +199,14 @@ class StructuredLlmActionExecutor:
         pydantic_run_id: str,
         session: Session,
     ) -> None:
-        policy_ref = generation_policy.metadata.get("contextual_review_policy_ref")
-        policy = (
-            self._config_registry.get_provider_policy(policy_ref)
-            if isinstance(policy_ref, str) else None
-        )
-        prompt = self._config_registry.get_prompt(REVIEW_PROMPT_REF)
-        schema = self._config_registry.get_schema(REVIEW_SCHEMA_REF)
-        if (
-            policy is None or prompt is None or schema is None
-            or prompt.output_schema_ref != REVIEW_SCHEMA_REF
-            or policy.provider != generation_policy.provider
-            or policy.fallback_policy is not None
-            or policy.retry_policy.transport.max_attempts != 1
-            or policy.retry_policy.transport.litellm_num_retries_per_attempt != 0
-        ):
-            raise review_rejected()
-        cap = min(
-            policy.retry_policy.hard_limits.max_physical_provider_calls_per_action,
-            generation_policy.retry_policy.hard_limits.max_physical_provider_calls_per_action + 1,
-        )
+        try:
+            policy, prompt, schema = resolve_contextual_review(
+                generation_policy, self._config_registry.provider_policies,
+                self._config_registry.prompts, self._config_registry.schemas,
+            )
+        except ValueError as exc:
+            raise review_rejected() from exc
+        cap = generation_policy.retry_policy.hard_limits.max_physical_provider_calls_per_action + 1
         policy = replace(policy, retry_policy=replace(
             policy.retry_policy, hard_limits=replace(
                 policy.retry_policy.hard_limits, max_physical_provider_calls_per_action=cap,

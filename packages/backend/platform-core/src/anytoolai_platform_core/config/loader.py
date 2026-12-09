@@ -18,6 +18,7 @@ from anytoolai_platform_core.common.literal_source import (
     LITERAL_SOURCE_PREFIX,
     parse_strict_literal_json,
 )
+from anytoolai_platform_core.config.contextual_review import resolve_contextual_review
 from anytoolai_platform_core.config.errors import (
     BrokenReferenceError,
     ConfigError,
@@ -2405,6 +2406,20 @@ class ConfigLoader:
                 target_registry=self.provider_policies,
                 target_type="provider_policy",
             )
+            enabled = action_config.metadata.get("contextual_language_review", False)
+            generation = self.provider_policies.get(action_config.provider_policy_ref)
+            try:
+                if not isinstance(enabled, bool):
+                    raise ValueError("contextual_language_review must be a boolean")
+                if enabled and generation is not None:
+                    resolve_contextual_review(
+                        generation, self.provider_policies, self.prompts, self.schemas,
+                    )
+            except ValueError as exc:
+                self._append_error(InvalidConfigShapeError(
+                    source_path, str(exc), config_id=config_id,
+                    ref_type="contextual_language_review",
+                ))
 
         for workflow_id, workflow in self.workflows.items():
             source_path = self._source_for("workflow", workflow_id, self.config_root)

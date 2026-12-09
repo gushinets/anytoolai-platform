@@ -907,3 +907,41 @@ Verification:
   EN/RU/ES corpus, and fresh live acceptance, remain unrun pending current
   credentialed-evaluation authorization. Local tests cannot assert a model
   will never mistakenly approve a foreign literal.
+
+### Review round 16 — deployment dependencies and canonical provenance
+
+Two confirmed defects: the generated live profile selected a Sol generation
+policy without its reviewer dependency for Prepaid, and disputed human literal
+grounding mixed NFC detection offsets with raw input/output strings.
+
+Approved implementation:
+- Validate reviewer dependencies at registry load (canonical, generated
+  deployment and service startup) with the same resolver used by the executor.
+  Configure Sol with the existing live review policy. Validate provider
+  compatibility, prompt/schema references and the single-review call budget.
+- Compare human literal occurrences in NFC, using complete lexical boundaries.
+  Retain original strings and map canonical spans to raw output and source
+  offsets; reject opaque-token overlap. No language threshold or model change.
+- Exercise all three real mapped paths from the generated deployment profile,
+  all NFC/NFD source/output combinations, positive/negative/unknown decisions,
+  and invalid deployment dependencies. Re-run the historical corpus, saved
+  live-output replay and both browser smoke suites.
+
+Verification:
+- 5,699 historical backend/product/schema/Atom Lab regression tests passed;
+  441 gateway/executor/runtime/config and neighboring product tests passed;
+  652 offline eval/evidence checks passed.
+- 108 focused tests passed, including the 36 actual transformed-policy
+  source/output NFC/NFD × verdict cases and 12 rejected deployment mutations.
+  All 129 tests in the managed CI-target check passed with no PYTHONPATH;
+  the deployment matrix is now part of the required quick-check target list.
+- Saved live-output replay: 49/49 texts and 50/50 gap descriptions.
+- Both complete browser suites passed against the isolated stack (ProposalAI
+  12/12, Client Update Writer 7/7), with exact API/worker imported source
+  hashes matching the checkout. The ledger contained 44 fake calls only.
+- Doctor, config validation, architecture, docs, generated docs and generated
+  API-type checks passed. New test/module lint passed; the existing loader
+  lint findings remain unchanged in kind/count. No dependencies added.
+- Deployed-policy verification used the real generated configuration and
+  executor with a deterministic provider stub, not fresh paid model responses.
+  The independent reviewer's live semantic accuracy remains unmeasured.

@@ -34,6 +34,7 @@ PYTEST_TARGETS = [
     "tests/test_image_deploy.py",
     "tests/test_manifest_conformance.py",
     "tests/test_validate_configs.py",
+    "tests/test_contextual_review_deployment.py",
     "tests/test_docs_generation.py",
     "tests/test_validate_docs.py",
     "tests/test_validate_pr_metadata.py",

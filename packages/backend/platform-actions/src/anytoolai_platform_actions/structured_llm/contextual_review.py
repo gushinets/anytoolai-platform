@@ -10,6 +10,13 @@ from anytoolai_platform_core.structured_output.errors import StructuredOutputVal
 
 
 @dataclass(frozen=True)
+class LiteralSourceSpan:
+    source_index: int
+    raw_start: int
+    raw_end: int
+
+
+@dataclass(frozen=True)
 class DisputedLiteral:
     field: str
     expected: str
@@ -19,6 +26,9 @@ class DisputedLiteral:
     evidence_text: str
     span_start: int
     span_end: int
+    raw_span_start: int
+    raw_span_end: int
+    source_spans: tuple[LiteralSourceSpan, ...]
 
 
 class ContextualReviewRequired(StructuredOutputValidationError):
@@ -27,8 +37,6 @@ class ContextualReviewRequired(StructuredOutputValidationError):
         self.literals = literals
 
 
-REVIEW_PROMPT_REF = "kernel_demo.language_literal_review.v1"
-REVIEW_SCHEMA_REF = "kernel.schemas.language_literal_review_output_v1"
 REVIEW_FIXTURE_KEY = "language_literal_review.uncertain"
 MAX_REVIEW_ITEMS = 32
 MAX_REVIEW_CHARS = 100_000

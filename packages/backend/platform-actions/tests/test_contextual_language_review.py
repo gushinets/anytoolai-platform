@@ -12,6 +12,7 @@ from anytoolai_platform_actions.structured_llm.cross_validation import (
     DetectIssuesByTaxonomyCrossValidator,
 )
 from anytoolai_platform_actions.structured_llm.cross_validation._language import (
+    _grounded_human_spans,
     persuasive_language,
     require_language,
 )
@@ -219,3 +220,42 @@ def test_opaque_grounding_cannot_combine_context_of_one_occurrence_with_another(
         input_payload={"source_text": source},
         output={"issues": [{**issue, "evidence": f"First portal: {first}"}]},
     )
+
+
+@pytest.mark.parametrize("source_form", ["NFC", "NFD"])
+@pytest.mark.parametrize("output_form", ["NFC", "NFD"])
+def test_disputed_human_spans_keep_exact_raw_occurrences(source_form, output_form):
+    name = "Café Français"
+    source_name = unicodedata.normalize(source_form, name)
+    output_name = unicodedata.normalize(output_form, name)
+    source = f"The requested organization is {source_name}. Contact {source_name} before starting."
+    text = (
+        f"Please confirm the requested organization: {output_name}. "
+        f"Please contact the organization: {output_name}."
+    )
+    with pytest.raises(ContextualReviewRequired) as exc:
+        require_language(text, "en", field="text", sources=(source,))
+    first, second = exc.value.literals
+    assert first.raw_span_start != second.raw_span_start
+    for item in (first, second):
+        assert item.fragment == name
+        assert item.text[item.raw_span_start : item.raw_span_end] == output_name
+        first_source, second_source = item.source_spans
+        assert first_source.raw_start != second_source.raw_start
+        for span in (first_source, second_source):
+            assert item.sources[span.source_index][span.raw_start : span.raw_end] == source_name
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "https://example.com/Café",
+        "https://example.com/Cafe\u0301",
+        "Caféville",
+        "Jean-Café",
+        "Café\u0327",
+        "Cafe",
+    ],
+)
+def test_human_literal_cannot_ground_partial_opaque_or_different_token(raw):
+    assert list(_grounded_human_spans(raw, "Café")) == []
