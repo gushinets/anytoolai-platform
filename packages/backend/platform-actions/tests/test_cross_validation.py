@@ -2983,12 +2983,20 @@ def test_currency_only_output_is_not_authored_language() -> None:
     "Hello, {name}\n\n",
 ])
 def test_grounded_names_are_not_foreign_clauses(name: str, label: str, greeting: str) -> None:
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import _without_declared_names
+
+    source = f"{label} {name}. Please request the agreed deposit before starting the project."
+    text = greeting.format(name=name) + "Please confirm the payment currency."
+    if label == "Name:":
+        # A generic Name may denote the project, not the person. It cannot ground a greeting.
+        assert _without_declared_names(text, (source,), "en") == text
+        text = "Please confirm the payment currency."
     PersuasiveTextCrossValidator().validate(
         input_payload={
-            "context": {"notes": f"{label} {name}. Please request the agreed deposit before starting the project."},
+            "context": {"notes": source},
             "constraints": {"language_source_field": "notes"},
         },
-        output={"text": greeting.format(name=name) + "Please confirm the payment currency."},
+        output={"text": text},
     )
 
 
@@ -3068,8 +3076,11 @@ def test_explicit_name_does_not_determine_source_language(label: str, name: str)
     from anytoolai_platform_actions.structured_llm.cross_validation._language import source_language
 
     assert source_language(f"{label} {name}. Please request the agreed deposit before starting the project.", field="notes") == "en"
-    if label in ("Client name:", "Name:"):
+    if label == "Client name:":
         assert source_language(f"{label} {name}", field="notes") is None
+    else:
+        with pytest.raises(LanguageSourceUnresolvedError):
+            source_language(f"{label} {name}", field="notes")
 
 
 
@@ -3398,8 +3409,6 @@ def test_grounded_greeting_does_not_match_partial_source_token(source):
 
 @pytest.mark.parametrize("notes", [
     "Client name: Elena. Amount: 100 EUR.",
-    "Client name: Elena. Montant: 100 EUR.",
-    "Name: 张伟; Budget: 100 eur",
     "Client name: Elena. 100 EUR.",
     "Client name: Elena",
     "Amount: 100 EUR.",
@@ -3416,6 +3425,8 @@ def test_confirmed_metadata_only_notes_use_fallback(notes):
 
 @pytest.mark.parametrize("notes", [
     "Client: Elena. Amount: 100 EUR.",
+    "Client name: Elena. Montant: 100 EUR.",
+    "Name: 张伟; Budget: 100 eur",
     "Client: Elena",
     "Client: website. Amount: 100 EUR.",
     "Client name: Elena. website",
@@ -3426,7 +3437,6 @@ def test_confirmed_metadata_only_notes_use_fallback(notes):
     "Client: website. Date: Monday of next week.",
     "Client: Jean-François. Amount: 100 EUR.",
     "Pay: 100 EUR. Amount: 100 EUR.",
-    "Client name: Elena. Necesito un anticipo para empezar el proyecto de diseño: 100 EUR.",
     "Client: Necesito un anticipo para empezar el proyecto de diseño. Client: Please request the agreed deposit before starting the project.",
 ])
 def test_ambiguous_source_never_inherits_metadata_or_fallback_language(notes):
@@ -3440,6 +3450,7 @@ def test_ambiguous_source_never_inherits_metadata_or_fallback_language(notes):
 
 @pytest.mark.parametrize(("notes", "expected"), [
     ("Client name: Elena. Please request the agreed deposit before starting the project. Amount: 100 EUR.", "en"),
+    ("Client name: Elena. Necesito un anticipo para empezar el proyecto de diseño: 100 EUR.", "es"),
     ("Client: Necesito un anticipo para empezar el proyecto de diseño. Amount: 100 EUR.", "es"),
     ("Necesito un anticipo para empezar el proyecto de diseño: 100 EUR. Amount: 100 EUR.", "es"),
     ("Amount: 100 EUR. Necesito un anticipo para empezar el proyecto de diseño: 100 EUR.", "es"),

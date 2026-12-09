@@ -630,3 +630,82 @@ verified after restarting the isolated fake-provider stack. Its ledger held
 86 fake calls across the two smoke iterations (43 per iteration); no paid
 provider calls. The stack was stopped without deleting the database volume.
 Fresh paid live acceptance and repository-wide full-check were not run.
+
+## Thirteenth systematic review follow-up — 2026-12-09
+
+User approved the strict local role contract, including intentional removal
+of the legacy automatic identity/fallback exemption for unqualified Name
+labels. All three findings reproduce on b18074fd; the first and third are
+duplicates. Nine actual controlled API/worker probes confirmed one false
+rejection and eight invalid publications, including the related output-side
+identity masking bypass with explicit target EN.
+
+Plan: remove the global declared-record trust flag and consolidate source
+selection around local entry roles. Preserve independently authored prose
+before/after punctuation and aggregate only actual free prose, not
+unresolved labelled values. Exclude exact typed duplicates and positive
+neutral facts, with ambiguous roles unable to prove absence. One
+role-qualified bounded identity predicate supplies both source removal and
+output name exemptions; generic Name and substantive prose remain authored
+or unresolved. Preserve genuine personal declarations, greetings, missing
+input recovery, A04 validation order, explicit language priority and S8.
+Update all three opted-in action prompts, distinguish intentional strict
+role changes from regressions, and verify metamorphic metadata invariance,
+all three mapped paths, prior corpora, output exemptions, worker ledgers,
+saved live outputs and both complete browser smoke suites.
+
+Implemented: there is no document-wide declared-record flag or separate
+plain/record source selector. Each colon entry is classified locally. A
+substantive prefix stays in the free-prose candidate even if a detector
+abstains; short unknown prefixes cannot pad a value. Only free prose
+aggregates, and independent field values, continuations and substantive
+clauses all retain their votes. Exact typed data and known neutral values
+remain excluded. A mismatched typed value can veto but cannot select a
+target. Conflicts remain unresolved, including nested unknown labels.
+
+The same role-qualified bounded identity predicate authorizes source
+removal and output exemptions. An unqualified Name is authored or
+unresolved. Substantive text under any identity-like label is not a name;
+partial values do not qualify. The existing short-source boundary and
+unsegmented-script shape are used independently of detector abstention.
+Unicode combining marks are lexical rather than structural punctuation
+for segmentation and exact name boundaries; the original spelling is
+never normalized in the actual matched value. A qualified short
+name-shaped declaration is a source identity claim, not verification of
+a person's real-world identity. Arbitrary unqualified role inference is
+outside the contract.
+
+The intentionally changed legacy assertions were retained as explicit
+controls: unqualified Name no longer authorizes a greeting exemption or
+a metadata-only locale fallback, and unconfirmed labels cannot establish
+absence. The previously rejected substantive Spanish prefix inside a
+named record is now an accepted authored source. Role-qualified genuine
+names, known direct address/sign-off forms, confirmed data and positive
+keyboard-noise fallback retain their behaviors. All three prompt contracts
+were updated consistently.
+
+
+Final verification:
+- 5,213 scoped backend/API/schema/product regression tests passed, including
+  all previous rounds, the unchanged 247-case calibration/holdout corpus and
+  1,440-case breadth matrix. The new 360-case metadata-invariance matrix
+  covers both positions and four separators. The role-focused worker
+  matrix contains 87 cases: 36 ordinary unresolved cases (including
+  empty A04) and 51 title, qualified-name, correct Auto, wrong Auto and
+  explicit-language output cases in all three paths. The confirmed
+  title selects its actual language; the old locale-fallback output and
+  unquoted foreign name-mask bypass fail before publication.
+- All 147 API/worker tests of neighboring non-opted-in A04 consumers
+  passed. All 41 structured executor and kernel tests passed using real
+  isolated PostgreSQL. All 49 saved live texts and 50 gap descriptions
+  passed the final offline replay.
+- Both complete Playwright suites passed on the final implementation:
+  ProposalAI 12/12 and Client Update Writer 7/7, no skipped/flaky cases.
+  Actual imported language validator and the three changed prompt hashes
+  matched the host after restarting the isolated fake stack. Its ledger
+  recorded 86 fake calls across two smoke iterations (43 per iteration).
+  The isolated stack was stopped without deleting its database volume.
+- Doctor, config, architecture, docs, generated-docs and changed
+  production/corpus Ruff checks passed. No new dependencies, confidence
+  threshold changes, fresh paid live acceptance or repository-wide
+  full-check.

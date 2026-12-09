@@ -257,7 +257,7 @@ def test_mapped_proposal_and_gap_allow_weak_same_language_fragments(text: str) -
 
 @pytest.mark.parametrize("label", ["Name:", "Client name:"])
 @pytest.mark.parametrize("greeting", ["Hello François,", "Hello, François,"])
-def test_mapped_proposal_accepts_exact_declared_name_in_greeting(label: str, greeting: str) -> None:
+def test_mapped_proposal_identity_exemption_requires_qualified_role(label: str, greeting: str) -> None:
     steps = yaml.safe_load(WORKFLOWS.read_text(encoding="utf-8"))["workflows"][0]["steps"]
     inputs = {
         "task_text": f"{label} François. Please document the integration requirements for the client system.",
@@ -268,10 +268,15 @@ def test_mapped_proposal_accepts_exact_declared_name_in_greeting(label: str, gre
         step_outputs={"detect_gaps": {"issues": []}}, context={},
     )
     validator = PersuasiveTextCrossValidator()
-    validator.validate(
-        input_payload=payload,
-        output={"text": greeting + "\n\nI can document the integration requirements."},
-    )
+    named_text = greeting + "\n\nI can document the integration requirements."
+    if label == "Name:":
+        validator.validate(
+            input_payload=payload, output={"text": "I can document the integration requirements."},
+        )
+        with pytest.raises(StructuredOutputValidationError):
+            validator.validate(input_payload=payload, output={"text": named_text})
+    else:
+        validator.validate(input_payload=payload, output={"text": named_text})
     with pytest.raises(StructuredOutputValidationError):
         validator.validate(
             input_payload=payload,

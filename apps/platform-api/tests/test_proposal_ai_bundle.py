@@ -621,6 +621,7 @@ def test_wrong_language_is_retried_before_result_publication(
 @pytest.mark.parametrize("kind", ["gap", "gap_empty", "proposal", "prepaid"])
 @pytest.mark.parametrize("source_case", [
     "short", "mixed", "noise_padded", "labelled_mixed", "two_labelled_mixed", "header_padded",
+    "named_colon_mixed", "nested_label_mixed", "generic_name",
 ])
 def test_unresolved_auto_inputs_fail_without_generation_retry(
     app: Any, request_platform_api, session_factory: SessionFactory, kind: str, source_case: str,
@@ -631,6 +632,12 @@ def test_unresolved_auto_inputs_fail_without_generation_retry(
         "mixed": f"Client: {english} {spanish}",
         "noise_padded": "Crea un sitio web asdf qwerty zxcv asdf",
         "header_padded": "Notes for the client: Crea un sitio web",
+        "named_colon_mixed": (
+            "Client name: Elena. Please request the agreed advance before work starts: 15000 RUB. "
+            "El saldo se paga al entregar los archivos editables."
+        ),
+        "nested_label_mixed": f"Client name: Elena. Notes: {english.rstrip('. ')}, Message: {spanish}",
+        "generic_name": "Name: Diseño",
         "labelled_mixed": f"Client: {english} Notes: {spanish}",
         "two_labelled_mixed": f"Client name: Elena. Notes: {english} Message: {spanish}",
     }
@@ -921,3 +928,101 @@ def test_a04_repairs_invalid_output_before_classifying_unresolved_profile(
         assert processed.error_code == "language_source_unresolved"
         assert processed.result_artifact_id is None
         assert _provider_call_count(session_factory, job_id=started["job_id"]) == 2
+
+
+@pytest.mark.parametrize("kind", ["gap", "proposal", "prepaid"])
+@pytest.mark.parametrize(("label", "case"), [
+    (label, case)
+    for label in ("Name:", "Client name:", "Signature:", "Signed:")
+    for case in ("correct_auto", "wrong_auto", "explicit_clause", "explicit_greeting")
+] + [("Client name:", "named_colon")])
+def test_local_identity_provenance_across_language_workflows(
+    app: Any, request_platform_api, session_factory: SessionFactory,
+    kind: str, label: str, case: str,
+) -> None:
+    title = "Diseño de una presentación corporativa para una conferencia"
+    source = f"{label} {title}"
+    english_gap = "No experience with HubSpot CRM is stated."
+    spanish_gap = "No se indica experiencia con la integración de HubSpot CRM."
+    english_proposal = "I can review this project and confirm all the requirements before starting."
+    spanish_proposal = "Puedo revisar el proyecto y confirmar todos los requisitos antes de empezar."
+    english_payment = "Please pay the agreed advance of 15000 RUB before starting the work."
+    spanish_payment = "Por favor, abona el anticipo de 15000 RUB antes de comenzar el trabajo."
+    russian_payment = "Пожалуйста, внесите предоплату за дизайн презентации в размере 15000 RUB."
+    english, spanish, wrong = {
+        "gap": (english_gap, spanish_gap, english_gap),
+        "proposal": (english_proposal, spanish_proposal, english_proposal),
+        "prepaid": (english_payment, spanish_payment, russian_payment),
+    }[kind]
+    output = spanish if case == "correct_auto" else wrong
+    explicit = case.startswith("explicit")
+    if explicit:
+        opening = title + "." if case == "explicit_clause" else "Hello " + title + ","
+        output = opening + "\n\n" + english
+    if case == "named_colon":
+        source = (
+            "Client name: Elena. I have designed and implemented client systems "
+            "for small businesses: 5 projects."
+            if kind == "gap" else
+            "Client name: Elena. Please request the agreed advance before work starts: 15000 RUB."
+        )
+        output = english
+
+    if kind == "prepaid":
+        inputs = {
+            "billing_context": {"notes": source, "amount": "15000 RUB"},
+            "tone": "warm", "ui_locale": "ru",
+            **({"constraints": {"language": "en"}} if explicit else {}),
+        }
+        response = asyncio.run(request_platform_api(
+            app, "POST", "/v1/products/client_update_writer/scenarios/client_update_writer.prepaid_request_v1/start",
+            json={"frontend_id": "web_mirror", "guest_id": GUEST_ID, "input": inputs},
+            request_id="req_identity_provenance",
+        ))
+        assert response.status_code == HTTPStatus.OK, response.text
+        started = response.json()
+    else:
+        inputs = {
+            "task_text": source if kind == "proposal"
+                         else "Please create and deliver website forms with HubSpot CRM integration.",
+            "freelancer_positioning": source if kind == "gap"
+                                      else "I have designed websites for several small local businesses.",
+            **({("profile_language" if kind == "gap" else "language"): "en"} if explicit else {}),
+        }
+        started = _start(app, request_platform_api, input_payload=inputs)
+
+    issue = {"category": "experience_gap", "severity": "high", "description": output}
+
+    class IdentityAdapter(FakeProviderAdapter):
+        async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:
+            if request.action_type == "text.detect_issues_by_taxonomy":
+                result = {"issues": [issue] if kind == "gap" else []}
+            else:
+                result = {"text": english_proposal if kind == "gap" else output}
+            return ProviderResponse(
+                provider_policy_ref=request.provider_policy_ref, provider=request.provider,
+                model=request.model, output_text=json.dumps(result),
+            )
+
+    worker = _build_worker(app, session_factory, provider_adapters={"fake": IdentityAdapter()})
+    try:
+        processed = asyncio.run(worker.process_next_job())
+    finally:
+        worker.dispose()
+    assert processed is not None
+    if case in ("correct_auto", "named_colon"):
+        assert processed.status is JobStatus.succeeded
+        response = asyncio.run(request_platform_api(
+            app, "GET", f"/v1/results/{processed.result_artifact_id}", request_id="req_identity_result",
+        ))
+        assert response.status_code == HTTPStatus.OK
+        actual = response.json()["output"]
+        if kind == "gap":
+            assert actual == {"text": english_proposal, "gaps": [issue]}
+        else:
+            assert actual["text"] == output
+    else:
+        assert processed.status is JobStatus.failed
+        assert processed.error_code == "structured_output_validation_failed"
+        assert processed.result_artifact_id is None
+        assert _provider_call_count(session_factory, job_id=started["job_id"]) == (2 if kind == "proposal" else 1)

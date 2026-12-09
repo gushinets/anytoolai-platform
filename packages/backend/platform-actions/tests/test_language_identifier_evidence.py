@@ -2,6 +2,7 @@
 
 import pytest
 from anytoolai_platform_actions.structured_llm.cross_validation._language import (
+    _without_declared_names,
     require_language,
     source_language,
 )
@@ -114,9 +115,16 @@ def test_positive_neutral_padding_cannot_supply_or_change_language(
 @pytest.mark.parametrize("noise", [
     "asdf qwerty zxcv", "ФЫВА ЙЦУК ФЫВАПРОЛДЖ", "100 USD 20 Eur",
 ])
-@pytest.mark.parametrize("prefix", ["", "Client: ", "Client name: Elena. Notes: "])
+@pytest.mark.parametrize("prefix", [
+    "", "Client: ", "Client name: Elena. ", "Client name: Elena. Notes: ",
+])
 def test_positive_neutral_only_source_still_permits_fallback(noise, prefix):
-    assert source_language(prefix + noise, field="notes") is None
+    if prefix.endswith("Notes: "):
+        # An unconfirmed label does not prove absence of authored evidence.
+        with pytest.raises(LanguageSourceUnresolvedError):
+            source_language(prefix + noise, field="notes")
+    else:
+        assert source_language(prefix + noise, field="notes") is None
 
 
 @pytest.mark.parametrize("labels", [
@@ -184,3 +192,113 @@ def test_substantive_unanchored_prose_before_colon_remains_language_evidence(suf
 def test_exact_noise_padded_review_sources_require_explicit_selection(source):
     with pytest.raises(LanguageSourceUnresolvedError):
         source_language(source, field="notes")
+
+
+@pytest.mark.parametrize(("source", "expected"), [
+    ("Please request the agreed advance before work starts: 15000 RUB.", "en"),
+    ("Necesito un anticipo para empezar el proyecto: 15000 RUB.", "es"),
+    ("Пожалуйста, запросите предоплату перед началом работы над проектом: 15000 RUB.", "ru"),
+    ("Please review the site before development: UX/UI.", "en"),
+    ("I build websites. I work with small businesses.", "en"),
+    ("Please request the agreed advance before work starts: 15000 RUB. "
+     "El saldo se paga al entregar los archivos editables.", "unresolved"),
+    ("Name: Elena.", "unresolved"),
+    ("Request deposit.", "unresolved"),
+    ("asdf 15000 RUB.", None),
+])
+@pytest.mark.parametrize(("metadata", "fields"), [
+    ("Client name: Elena", {}),
+    ("Signature: José García", {}),
+    ("Signed: 张伟", {}),
+    ("Amount: 15000 RUB", {"amount": "15000 RUB"}),
+    ("Due date: Monday of next week", {"due_date": "Monday of next week"}),
+])
+@pytest.mark.parametrize("separator", [". ", "; ", ", ", "\n"])
+@pytest.mark.parametrize("before", [False, True])
+def test_confirmed_neutral_metadata_is_invariant(
+    source, expected, metadata, fields, separator, before,
+):
+    items = (metadata, source) if before else (source, metadata)
+    combined = separator.join(item.rstrip(".") for item in items) + "."
+    if expected == "unresolved":
+        with pytest.raises(LanguageSourceUnresolvedError):
+            source_language(source, field="notes", context_fields=fields)
+        with pytest.raises(LanguageSourceUnresolvedError):
+            source_language(combined, field="notes", context_fields=fields)
+    else:
+        assert source_language(source, field="notes", context_fields=fields) == expected
+        assert source_language(combined, field="notes", context_fields=fields) == expected
+
+
+@pytest.mark.parametrize("label", [
+    "Name:", "Client name:", "Signature:", "Signed:", "Project name:",
+])
+@pytest.mark.parametrize(("title", "language"), [
+    ("Diseño de una presentación corporativa para una conferencia", "es"),
+    ("Разработка корпоративной презентации для большой международной конференции", "ru"),
+    ("Please review the requirements for our new website", "en"),
+])
+def test_substantive_values_cannot_become_identity_or_neutral_data(label, title, language):
+    assert source_language(title, field="notes") == language
+    assert source_language(f"{label} {title}.", field="notes") == language
+
+
+@pytest.mark.parametrize("label", ["Name:", "Client name:", "Signature:", "Signed:"])
+@pytest.mark.parametrize("position", ["clause", "greeting"])
+def test_substantive_text_in_identity_fields_cannot_mask_foreign_output(label, position):
+    title = "Diseño de una presentación corporativa para una conferencia"
+    opening = title + "." if position == "clause" else "Hello " + title + ","
+    output = opening + "\n\nPlease confirm the agreed payment details before starting the work."
+    with pytest.raises(StructuredOutputValidationError):
+        require_language(output, "en", field="text", sources=(f"{label} {title}",))
+
+
+@pytest.mark.parametrize("source", [
+    "Name: François.",
+    "Client name: José.García.",
+    "Client name: François: Please review the site.",
+    "Signature: 请确认付款币种",
+    "请确认付款币种, please confirm the details.",
+    "Regards,\n请确认付款币种",
+])
+def test_ambiguous_or_partial_identity_cannot_supply_output_exemption(source):
+    for value in ("François", "José", "请确认付款币种"):
+        output = f"Hello {value},\n\nPlease confirm the details."
+        assert _without_declared_names(output, (source,), "en") == output
+
+
+@pytest.mark.parametrize("label", ["Client: ", "Notes: ", "Client name: Elena. Notes: ", ""])
+@pytest.mark.parametrize("separator", [", ", ", Message: ", ": ", "; ", ". "])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_independently_identified_clauses_cannot_hide_behind_nested_labels(
+    label, separator, reverse,
+):
+    parts = [
+        "Please request the deposit before starting the work",
+        "Necesito un anticipo para empezar el proyecto",
+    ]
+    if reverse:
+        parts.reverse()
+    with pytest.raises(LanguageSourceUnresolvedError):
+        source_language(label + separator.join(parts), field="notes")
+
+
+@pytest.mark.parametrize("name", ["Jose\u0301 Garci\u0301a", "राम कुमार", "محمد عَلِيّ"])
+@pytest.mark.parametrize("role", ["Client name:", "Signature:"])
+def test_confirmed_identity_shape_preserves_unicode_combining_marks(name, role):
+    source = f"{role} {name}."
+    assert source_language(source, field="notes") is None
+    output = f"Hello {name},\n\nPlease confirm the payment currency."
+    require_language(output, "en", field="text", sources=(source,))
+    assert name not in _without_declared_names(output, (source,), "en")
+    assert _without_declared_names(output, (f"Name: {name}.",), "en") == output
+
+
+@pytest.mark.parametrize(("declared", "rendered"), [
+    ("Jose", "Jose\u0301"),
+    ("García", "Jose\u0301-García"),
+    ("محمد علي", "محمد عَلِيّ"),
+])
+def test_combining_marks_do_not_permit_partial_identity_match(declared, rendered):
+    output = f"Hello {rendered},\n\nPlease confirm the payment currency."
+    assert _without_declared_names(output, (f"Client name: {declared}.",), "en") == output

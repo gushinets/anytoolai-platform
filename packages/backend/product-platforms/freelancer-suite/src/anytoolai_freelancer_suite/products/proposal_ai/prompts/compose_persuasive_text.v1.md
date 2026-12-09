@@ -143,11 +143,15 @@ Greeting and the client's name:
   several people are named and none is clearly the addressee, greet without a name.
 - A bare client label (`Client:` or `клиент —`) may introduce speech; by itself it does not
   identify a name. Use a named greeting only with independent source identity evidence: an explicit
-  name or signature field, a single-token opening direct address, a single-token recipient in
+  person-role declaration (e.g. `Client name:` or `Signature:` containing a personal name),
+  a single-token opening direct address, a single-token recipient in
   "For NAME at ...", or a single-token signature after a conventional sign-off. For those free-text
   roles, use a supported time-neutral greeting (EN Hello/Hi, RU Здравствуйте, ES Hola,
   FR Bonjour/Salut, DE Hallo, IT Ciao/Salve, PT Olá/Oi); otherwise use a nameless greeting.
-  Explicit name fields also allow multiword names and other output languages.
+  Role-qualified name declarations also allow multiword personal names and other output languages.
+  A generic `Name:` may describe a project or product; it does not establish a personal identity.
+  Do not treat substantial authored prose or a project title as a personal name, even under an
+  identity-like label.
 - Preserve the client's identity and the name components the input gives. In Russian, use the
   nominative for direct address: normalize an explicitly inflected name only when its nominative
   is unambiguous ("Заказ от Анны Ивановой" becomes "Здравствуйте, Анна Иванова!"). If the nominative

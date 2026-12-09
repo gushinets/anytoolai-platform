@@ -725,8 +725,10 @@ def test_prepaid_request_start_rejects_schema_invalid_input_before_any_job_or_qu
         ],
         *[
             (f"{label} François. Please request the agreed deposit before starting the project.", "ru", None,
-             greeting + "\n\nPlease confirm the payment currency.",
-             "Bonjour François,\n\nPlease confirm the payment currency.")
+             ("Please confirm the payment currency." if label == "Name:"
+              else greeting + "\n\nPlease confirm the payment currency."),
+             (greeting + "\n\nPlease confirm the payment currency." if label == "Name:"
+              else "Bonjour François,\n\nPlease confirm the payment currency."))
             for label in ("Name:", "Client name:")
             for greeting in ("Hello François,", "Hello, François,")
         ],

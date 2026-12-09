@@ -76,15 +76,15 @@ _STRUCTURED_DATA_TOKEN = re.compile(
 _URI_TRAILING_PUNCTUATION = ".,;:!?)]}。！？，；："
 _QUOTED = re.compile(r'"([^"\n]+)"|“([^”\n]+)”|«([^»\n]+)»|„([^“\n]+)“')
 _PASSAGE = re.compile(r"(?<=[.!?。！？])\s+|[。！？]|\n+")
-# Field syntax only: an explicit name label is metadata, a bare client label
-# may introduce authored speech. The captured value is not necessarily a name.
+# Field syntax is not identity proof. A generic Name can describe a project;
+# even a role-qualified declaration must have a bounded identity value.
 _FIELD_START = r"(?:^|(?<=[\r\n.!?;,:。！？；，：]))[^\S\r\n]*"
 _FIELD_SEPARATOR = r"(?:[^\S\r\n]*[:：]|[^\S\r\n]+[-–—][^\S\r\n]+)[^\S\r\n]*"
 _FIELD_END = r"(?=[^\S\r\n]*(?:$|[\r\n;,!?。！？；，]|\.(?=\s|$)))"
 _CLIENT_OR_NAME_FIELD = re.compile(
     _FIELD_START
-    + r"(?i:(?P<name_label>client[^\S\r\n]+name|name)"
-    r"|(?P<signature_label>signature|signed)|(?P<client_label>client|клиент))"
+    + r"(?P<label>(?i:(?P<name_label>client[^\S\r\n]+name)"
+    r"|name|(?P<signature_label>signature|signed)|(?P<client_label>client|клиент)))"
     + _FIELD_SEPARATOR
     + r"(?P<value>[^\r\n.!?;,:。！？；，：]+)"
 )
@@ -292,17 +292,29 @@ def missing_input_only(issues: Iterable[Any]) -> bool:
     )
 
 
+def _substantive_unsegmented(text: str) -> bool:
+    letters = [char for char in text if char.isalpha()]
+    return len(letters) >= _SUBSTANTIVE_PASSAGE_WORDS and all(
+        unicodedata.name(char, "").startswith(_UNSEGMENTED_SCRIPT_PREFIXES)
+        for char in letters
+    )
+
+
+def _substantive_source_shape(text: str) -> bool:
+    cleaned = _source_language_evidence(text)
+    return (
+        len(_WORD.findall(cleaned)) >= _SUBSTANTIVE_PASSAGE_WORDS
+        or _substantive_unsegmented(cleaned)
+    )
+
+
 def _identify_source(text: str) -> str | None:
     cleaned = _source_language_evidence(text)
     if len(_WORD.findall(cleaned)) >= _SUBSTANTIVE_PASSAGE_WORDS:
         return _identify(cleaned)
     # A short segmented source cannot establish user language intent by
     # statistical agreement. The caller must select a language or add prose.
-    letters = [char for char in cleaned if char.isalpha()]
-    if len(letters) < _SUBSTANTIVE_PASSAGE_WORDS or not all(
-        unicodedata.name(char, "").startswith(_UNSEGMENTED_SCRIPT_PREFIXES)
-        for char in letters
-    ):
+    if not _substantive_unsegmented(cleaned):
         return None
     # Preserve the prior strong detector policy for unsegmented writing systems.
     scores = _detector().compute_language_confidence_values(cleaned)
@@ -347,69 +359,21 @@ def _without_context_duplicates(text: str, fields: Mapping[str, str]) -> str:
     return text
 
 
-def _unanchored_entry(
-    entry: str, key: str | None, value: str,
-) -> tuple[str, set[str | None]]:
-    # Without a declared record, a colon can introduce a header or continue
-    # prose. An independently identifiable prefix can remain prose, but an
-    # unresolved prefix cannot pad an unresolved value into eligibility.
-    if key is None or _low_information(value):
-        return entry, set()
-    prefix_language = _identify_source(key)
-    return (
-        entry if prefix_language is not None else value,
-        {prefix_language, _identify_source(value)},
-    )
-
-
 def _source_evidence(text: str, fields: Mapping[str, str]) -> _SourceEvidence:
     if _low_information(text):
         return _SourceState.NO_EVIDENCE
-    record = False
 
     def normalize_field(match: re.Match[str]) -> str:
-        nonlocal record
-        record = True
-        if match.group("name_label") or match.group("signature_label"):
+        if _declared_identity(match) is not None:
             return " "
-        # Every explicit speaker boundary starts a record; retain its value.
-        return "\n" + match.group("client_label") + ": " + match.group("value")
+        # Keep each unconfirmed value, including generic Name and Client
+        # speech. A field boundary asserts no role for neighbouring content.
+        return "\n" + match.group("label") + ": " + match.group("value")
 
-    without_duplicates = _without_context_duplicates(text, fields)
-    authored = _CLIENT_OR_NAME_FIELD.sub(normalize_field, without_duplicates)
+    authored = _CLIENT_OR_NAME_FIELD.sub(normalize_field, _without_context_duplicates(text, fields))
     if _low_information(authored):
         return _SourceState.NO_EVIDENCE
-    entries = list(_record_entries(authored))
-    has_fields = any(key is not None for _, key, _, _ in entries)
-    if (
-        (has_fields and (record or without_duplicates != text))
-        or any(key is not None and _field_key(key) in fields for _, key, _, _ in entries)
-    ):
-        return _record_evidence(entries, declared_record=record, fields=fields)
-    # Without a record anchor, a bare key-like word is not proof of authored
-    # language or metadata. Multiword prose with a colon remains authored.
-    if entries and all(
-        key is not None and key.isidentifier() and _low_information(value)
-        for _, key, value, _ in entries
-    ):
-        return _SourceState.UNRESOLVED
-    evidence = _text_evidence(authored)
-    if isinstance(evidence, str):
-        values = []
-        votes = set()
-        for entry, key, value, _ in entries:
-            projected, independent = _unanchored_entry(entry, key, value)
-            values.append(projected)
-            votes.update(independent)
-            votes.add(_identify_source(entry))
-        # Independently identifiable spans must agree, even when the whole
-        # source would otherwise select a dominant language.
-        if (
-            values != [entry for entry, _, _, _ in entries]
-            and _text_evidence("\n".join(values)) != evidence
-        ) or votes - {None, evidence}:
-            return _SourceState.UNRESOLVED
-    return evidence
+    return _source_entry_evidence(_record_entries(authored), fields=fields)
 
 
 def source_language(
@@ -491,13 +455,20 @@ def _matches_language(detected: str | None, expected: str) -> bool:
     return detected == expected or (expected == "no" and detected in ("nb", "nn"))
 
 
+def _lexical_marks(text: str) -> str:
+    # Combining marks belong to lexical tokens, not structural punctuation.
+    # This projection preserves offsets; actual identity values remain exact.
+    return "".join("a" if unicodedata.category(char).startswith("M") else char for char in text)
+
+
 def _clause_spans(passage: str) -> Iterable[tuple[int, int]]:
     """Split structural punctuation, but not punctuation joining words or numbers."""
+    lexical = _lexical_marks(passage)
     start = 0
-    for match in _PUNCTUATION_RUN.finditer(passage):
+    for match in _PUNCTUATION_RUN.finditer(lexical):
         separator = match.group()
-        left = passage[match.start() - 1] if match.start() else ""
-        right = passage[match.end():match.end() + 1]
+        left = lexical[match.start() - 1] if match.start() else ""
+        right = lexical[match.end():match.end() + 1]
         if not any(unicodedata.category(c).startswith("P") for c in separator) and not (
             left.isspace() and right.isspace()
         ):
@@ -531,68 +502,74 @@ def _record_entries(text: str) -> Iterable[tuple[str, str | None, str, bool]]:
                 yield entry, None, entry, False
 
 
-def _record_evidence(
-    entries: Iterable[tuple[str, str | None, str, bool]],
-    *, declared_record: bool, fields: Mapping[str, str],
+def _source_clause_languages(text: str) -> set[str | None]:
+    # Project neutral identifiers before checking independent structural spans,
+    # including continuation values after a second colon inside an entry.
+    cleaned = _source_language_evidence(text)
+    spans = list(_clause_spans(cleaned))
+    if len(spans) <= 1:
+        return set()
+    return {_identify_source(cleaned[start:end]) for start, end in spans}
+
+
+def _source_entry_evidence(
+    entries: Iterable[tuple[str, str | None, str, bool]], *, fields: Mapping[str, str],
 ) -> _SourceEvidence:
     candidates: list[tuple[int, bool, _SourceEvidence]] = []
     speaker_evidence: list[_SourceEvidence] = []
     independent_languages: set[str | None] = set()
+    prose: list[str] = []
     unresolved_data = False
-    for entry, raw_key, field_value, inner_colon in entries:
-        typed = raw_key is not None and _field_key(raw_key) in fields
-        # Typed fields do not turn unknown neighbouring prose into metadata.
-        labelled = raw_key is not None and (declared_record or typed)
-        if (
-            not labelled and raw_key is not None and raw_key.isidentifier()
-            and _low_information(field_value)
-        ):
-            unresolved_data = True
-            continue
-        if labelled:
-            value = field_value
-        else:
-            value, independent = _unanchored_entry(entry, raw_key, field_value)
-            independent_languages.update(independent)
-        evidence = _text_evidence(value)
-        if evidence is _SourceState.NO_EVIDENCE:
-            # A multiword unknown key could itself be prose. In a declared
-            # record it cannot vote against a speaker, nor prove absence alone.
-            unresolved_data |= labelled and not typed and not raw_key.isidentifier()
-            continue
-        size = len(_WORD.findall(_source_language_evidence(value)))
+    for entry, key, value, inner_colon in entries:
+        typed = key is not None and _field_key(key) in fields
         field_match = _CLIENT_OR_NAME_FIELD.match(entry)
         speaker = field_match is not None and field_match.group("client_label") is not None
+        if key is None or (not (typed or speaker) and _substantive_source_shape(key)):
+            # Retain possible substantive prose even when a detector abstains.
+            # A nearby name or amount never changes the role of another entry.
+            prose.append(entry)
+            independent_languages.add(_identify_source(entry))
+            independent_languages.update(_source_clause_languages(entry))
+            if key is not None:
+                independent_languages.update((_identify_source(key), _identify_source(value)))
+            continue
+        evidence = _text_evidence(value)
+        if evidence is _SourceState.NO_EVIDENCE:
+            # Numeric/noise values are neutral, but an unknown label cannot
+            # prove that its own role was metadata (for example "Pay:").
+            unresolved_data |= not (typed or speaker)
+            continue
+        independent_languages.update(_source_clause_languages(value))
+        size = len(_WORD.findall(_source_language_evidence(value)))
         if speaker:
-            # A single-token bare client value may be a name or speech; never guess.
             if size <= 1 or len(value.split()) <= 1:
                 evidence = _SourceState.UNRESOLVED
             if inner_colon:
-                initial = field_match.group("value")
-                initial_language = _identify_source(initial)
+                initial_language = _identify_source(field_match.group("value"))
                 if initial_language is None or evidence != initial_language:
                     return _SourceState.UNRESOLVED
             speaker_evidence.append(evidence)
-        # Unconfirmed typed values may contradict authored prose, but cannot
-        # establish the target on their own. Unknown labels do not weaken prose.
+        # Unconfirmed typed text can witness a conflict, but not choose the
+        # target by itself. Unspecified labels do not weaken authored values.
         candidates.append((size, not typed, evidence))
+    if prose:
+        text = "\n".join(prose)
+        size = len(_WORD.findall(_source_language_evidence(text)))
+        candidates.append((size, True, _text_evidence(text)))
     if not candidates:
         return _SourceState.UNRESOLVED if unresolved_data else _SourceState.NO_EVIDENCE
-    return _select_record_evidence(candidates, speaker_evidence, independent_languages)
+    return _select_source_evidence(candidates, speaker_evidence, independent_languages)
 
 
-def _select_record_evidence(
+def _select_source_evidence(
     candidates: list[tuple[int, bool, _SourceEvidence]], speaker_evidence: list[_SourceEvidence],
     independent_languages: set[str | None],
 ) -> _SourceEvidence:
-    # Every independent speaker value must agree, not merely those whose
-    # language happened to be identifiable.
+    # Independent speaker values must agree, including unresolved speakers.
     if len(speaker_evidence) > 1 and (
         _SourceState.UNRESOLVED in speaker_evidence or len(set(speaker_evidence)) > 1
     ):
         return _SourceState.UNRESOLVED
-    # Every retained authored value participates, including labelled fields
-    # and unconfirmed typed data. Only positive neutral evidence was excluded.
     languages = {evidence for _, _, evidence in candidates if isinstance(evidence, str)}
     languages.update(language for language in independent_languages if language is not None)
     if len(languages) != 1:
@@ -600,8 +577,7 @@ def _select_record_evidence(
     eligible = [(size, evidence) for size, can_select, evidence in candidates if can_select]
     if not eligible:
         return _SourceState.UNRESOLVED
-    # Never promote unresolved tokens by aggregating them or letting a
-    # mismatched structured value decide a target.
+    # A shorter positive vote must not hide substantial unresolved prose.
     longest = max(size for size, _ in eligible)
     strongest = {evidence for size, evidence in eligible if size == longest}
     language = next(iter(languages))
@@ -616,6 +592,34 @@ def _bounded_value_pattern(values: Iterable[str]) -> re.Pattern[str]:
 
 # Closed source identity roles, not inference from titlecase or generated greetings.
 _NAME_TOKEN = r"[^\W\d_]+(?:[-’'‐‑][^\W\d_]+)*"
+_NAME_VALUE = re.compile(rf"{_NAME_TOKEN}(?:[^\S\r\n]+{_NAME_TOKEN})*")
+
+
+def _bounded_identity_value(value: str) -> bool:
+    # Ignore combining marks only when checking the name's shape; retain its
+    # exact original spelling for source removal and output matching.
+    shape = "".join(char for char in value if not unicodedata.category(char).startswith("M"))
+    words = _WORD.findall(shape)
+    # Detector abstention is not proof of identity, including in scripts
+    # where a complete sentence can occupy one lexical token.
+    return (
+        _NAME_VALUE.fullmatch(shape) is not None
+        and len(words) < _SUBSTANTIVE_PASSAGE_WORDS
+        and not any(_substantive_unsegmented(span) for span in (shape, *words))
+    )
+
+
+def _declared_identity(match: re.Match[str]) -> str | None:
+    if not (match.group("name_label") or match.group("signature_label")):
+        return None
+    value = match.group("value").strip()
+    # Never confirm a partial token or a value continuing into another colon.
+    if re.match(_FIELD_END, match.string[match.end():]) and _bounded_identity_value(value):
+        return value
+    return None
+
+
+
 _DIRECT_ADDRESS = re.compile(rf"^\s*({_NAME_TOKEN})\s*[,，]\s*(?=\w)")
 _RECIPIENT_ADDRESS = re.compile(rf"^\s*(?i:for)\s+({_NAME_TOKEN})\s+(?i:at)\s+\S")
 _SIGNOFFS = frozenset((
@@ -630,17 +634,20 @@ def _source_address_names(sources: tuple[str, ...]) -> set[str]:
     salutations = _SIGNOFFS.union(*_ADDRESS_GREETINGS.values())
     for source in sources:
         names.update(
-            match.group("value").strip() for match in _CLIENT_OR_NAME_FIELD.finditer(source)
-            if match.group("signature_label") and match.group("value").strip()
+            name for match in _CLIENT_OR_NAME_FIELD.finditer(source)
+            if match.group("signature_label") and (name := _declared_identity(match)) is not None
         )
         for pattern in (_DIRECT_ADDRESS, _RECIPIENT_ADDRESS):
             match = pattern.match(source)
-            if match and match.group(1).casefold() not in salutations:
+            if (
+                match and match.group(1).casefold() not in salutations
+                and _bounded_identity_value(match.group(1))
+            ):
                 names.add(match.group(1))
         lines = [line.strip() for line in source.splitlines() if line.strip()]
         if (
             len(lines) > 1 and lines[-2].rstrip(",，.!").casefold() in _SIGNOFFS
-            and re.fullmatch(_NAME_TOKEN, lines[-1])
+            and re.fullmatch(_NAME_TOKEN, lines[-1]) and _bounded_identity_value(lines[-1])
         ):
             names.add(lines[-1])
     return names
@@ -650,9 +657,8 @@ def _without_declared_names(text: str, sources: tuple[str, ...], expected: str) 
     # A bare Client field is not identity evidence. Only explicit declarations
     # and source-defined address roles can ground a name.
     explicit_names = {
-        match.group("value").strip()
-        for source in sources for match in _CLIENT_OR_NAME_FIELD.finditer(source)
-        if match.group("name_label") and match.group("value").strip()
+        name for source in sources for match in _CLIENT_OR_NAME_FIELD.finditer(source)
+        if match.group("name_label") and (name := _declared_identity(match)) is not None
     }
     names = explicit_names | _source_address_names(sources)
     if not names:
@@ -675,10 +681,13 @@ def _without_declared_names(text: str, sources: tuple[str, ...], expected: str) 
         ):
             end = next_end
     address = opening[:end]
-    pattern = _bounded_value_pattern(names)
-    for match in pattern.finditer(address):
+    pattern = _bounded_value_pattern(_lexical_marks(name) for name in names)
+    for match in pattern.finditer(_lexical_marks(address)):
+        value = address[match.start():match.end()]
+        if value not in names:
+            continue
         remainder = address[:match.start()] + address[match.end():]
-        if match.group() in explicit_names:
+        if value in explicit_names:
             allowed = len(_WORD.findall(remainder)) < _MIN_PASSAGE_WORDS
         else:
             # A source address role is only relevant inside a positive greeting.
