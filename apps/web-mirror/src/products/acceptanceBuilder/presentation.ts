@@ -32,6 +32,7 @@ type Words = {
 };
 
 // These are output-language words, never UI-locale messages.
+export type WordingLanguage = keyof typeof outputWording;
 export const WORDS: Readonly<Record<string, Words>> = outputWording;
 
 // Unsupported analysis languages retain the original prose and use neutral labels.
@@ -82,12 +83,17 @@ const NEUTRAL: Words = {
 };
 
 type StructuredResult = Pick<AcceptanceBuilderResult, "lists" | "missingFields" | "comparison" | "analysisLanguage" | "issues" | "questions">;
+type DocumentSummary = Pick<AcceptanceBuilderResult["document"], "summary" | "summaryLanguage">;
 
 export function composeDocument(result: StructuredResult): AcceptanceBuilderResult["document"] {
-  const words = WORDS[result.analysisLanguage.split("-")[0].toLowerCase()] ?? NEUTRAL;
+  const primary = result.analysisLanguage.split("-")[0].toLowerCase();
+  const hasWording = (language: string): language is WordingLanguage => Object.hasOwn(WORDS, language);
+  const wordingLanguage = hasWording(primary) ? primary : undefined;
+  const words = wordingLanguage ? WORDS[wordingLanguage] : NEUTRAL;
   const sections: { title: string; content: string }[] = [];
   let check: AcceptanceBuilderResult["document"]["check"];
-  let summary = "";
+  let summary: DocumentSummary | undefined;
+  const fixedSummary = (summary: string): DocumentSummary => ({ summary, summaryLanguage: wordingLanguage ?? "" });
   let partial = false;
   function display(text: string): string {
     if (result.comparison || hasAuthoredText(text)) return text;
@@ -96,7 +102,7 @@ export function composeDocument(result: StructuredResult): AcceptanceBuilderResu
   }
   if (result.comparison) {
     const { verdict, deltas, rationale } = result.comparison;
-    summary = `${words.verdict}: ${words.verdicts[verdict]}.`;
+    summary = fixedSummary(`${words.verdict}: ${words.verdicts[verdict]}.`);
     const evidence = deltas.map((delta) =>
       `${words.criteria[delta.criterionId]}: ${words.statuses[delta.status]}. ${delta.explanation === undefined ? delta.evidence : `“${delta.evidence}” ${delta.explanation}`}`
     );
@@ -116,13 +122,14 @@ export function composeDocument(result: StructuredResult): AcceptanceBuilderResu
   const gapLines = result.missingFields.map((field) =>
     `- ${words.lists[field].toLowerCase()}: ${words.confirm}.`
   );
+  const authoredGapLines: string[] = [];
   if (result.issues && result.questions) {
     const riskLines: string[] = [];
     for (const issue of result.issues) {
       const label = words.categories[issue.category];
       const evidence = issue.evidence ? `\n  ${words.evidence}: ${display(issue.evidence)}` : "";
       const line = `- ${label}: ${display(issue.description)}${evidence}`;
-      const lines = issue.category === "missing_information" ? gapLines : riskLines;
+      const lines = issue.category === "missing_information" ? authoredGapLines : riskLines;
       lines.push(line);
     }
     const questions = result.questions.map((item, index) => {
@@ -131,17 +138,17 @@ export function composeDocument(result: StructuredResult): AcceptanceBuilderResu
     });
     sections.push({ title: words.risks, content: riskLines.join("\n") || words.noRisks });
     sections.push({ title: words.questions, content: questions.join("\n") || words.noQuestions });
-    if (riskLines.length) summary = `${words.risks}: ${riskLines.length}`;
-    else if (questions.length) summary = `${words.questions}: ${questions.length}`;
+    if (riskLines.length) summary = fixedSummary(`${words.risks}: ${riskLines.length}`);
+    else if (questions.length) summary = fixedSummary(`${words.questions}: ${questions.length}`);
   }
-  const gapText = gapLines.join("\n") || listSummary;
-  if (!summary) summary = gapText;
+  const gapText = [...gapLines, ...authoredGapLines].join("\n") || listSummary;
+  summary ??= authoredGapLines.length ? { summary: gapText } : fixedSummary(gapText);
   sections.push({ title: words.gaps, content: gapText });
   if (partial) {
-    summary = words.partial;
+    summary = fixedSummary(words.partial);
     sections.unshift({ title: words.partial, content: words.unavailable });
   }
-  return { summary, sections, ...(check ? { check } : {}) };
+  return { ...summary, sections, wordingLanguage, ...(check ? { check } : {}) };
 }
 
 export function composeCopyText({ document }: AcceptanceBuilderResult): string {

@@ -180,6 +180,9 @@ test.describe("Brief Decoder web product", () => {
     await expect(page.locator("ol > li")).toHaveCount(expected.questions.length);
 
     const document = page.getByRole("region", { name: "Summary document" });
+    await expect(document.locator(":scope > div > div:first-child")).toHaveText([
+      "Project overview", "Key details", "Gaps and risks", "Questions to ask",
+    ]);
     await expect(document.getByText("The brief is not ready to start work.", { exact: true })).toBeVisible();
     for (const question of expected.questions) {
       await expect(document.getByText(question.question, { exact: false })).toBeVisible();
@@ -205,7 +208,7 @@ test.describe("Brief Decoder web product", () => {
     expect(await countEvents("web.result_viewed", sessionId)).toBe(1);
   });
 
-  for (const { locale, tag, heading, verdict, action, labels } of [
+  for (const { locale, tag, heading, verdict, action, labels, titles, questionHeading, copy, copied, copyQuestions, questionsCopied } of [
     {
       locale: "ru",
       tag: null,
@@ -213,6 +216,9 @@ test.describe("Brief Decoder web product", () => {
       verdict: "Бриф пока не готов к началу работы.",
       action: "Составить критерии приёмки",
       labels: ["Результаты", "Срок", "Бюджет", "Целевая аудитория", "Ограничения"],
+      titles: ["Обзор проекта", "Ключевые детали", "Пробелы и риски", "Вопросы клиенту"],
+      questionHeading: "4 уточняющих вопроса",
+      copy: "Скопировать", copied: "Скопировано", copyQuestions: "Скопировать вопросы", questionsCopied: "Вопросы скопированы",
     },
     {
       locale: "de",
@@ -221,9 +227,23 @@ test.describe("Brief Decoder web product", () => {
       verdict: "Das Briefing ist noch nicht bereit für den Arbeitsbeginn.",
       action: "Abnahmekriterien erstellen",
       labels: ["Liefergegenstände", "Frist", "Budget", "Zielgruppe", "Einschränkungen"],
+      titles: ["Projektübersicht", "Wichtige Details", "Lücken und Risiken", "Fragen an den Auftraggeber"],
+      questionHeading: "4 Rückfragen",
+      copy: "Kopieren", copied: "Kopiert", copyQuestions: "Rückfragen kopieren", questionsCopied: "Rückfragen kopiert",
+    },
+    {
+      locale: "es",
+      tag: null,
+      heading: "Documento resumen",
+      verdict: "La solicitud aún no está lista para empezar.",
+      action: "Crear criterios de aceptación",
+      labels: ["Entregables", "Fecha límite", "Presupuesto", "Público objetivo", "Restricciones"],
+      titles: ["Resumen del proyecto", "Detalles clave", "Información faltante y riesgos", "Preguntas para el cliente"],
+      questionHeading: "4 preguntas de aclaración",
+      copy: "Copiar", copied: "Copiado", copyQuestions: "Copiar preguntas", questionsCopied: "Preguntas copiadas",
     },
   ]) {
-    test(`localized result and consent for ${tag ?? "a stored v2 brief"}`, async ({ page }) => {
+    test(`localized ${locale} result and consent for ${tag ?? "a stored v2 brief"}`, async ({ page }) => {
       const run = trackRun(page, START_ROUTE_PATTERN);
       await page.goto(PRODUCT_URL);
       await submitBrief(page);
@@ -231,6 +251,8 @@ test.describe("Brief Decoder web product", () => {
       const output = composedOutput(".weak_input");
       output.document.summary = "The brief is ready to start work.";
       const artifactId = run.resultArtifactId();
+      const sessionId = run.sessionId();
+      await expect.poll(() => countEvents("web.result_viewed", sessionId)).toBe(1);
       await withDb(async (db) => {
         await db.query(
           `UPDATE platform.artifacts
@@ -247,13 +269,54 @@ test.describe("Brief Decoder web product", () => {
         }
       });
 
+      const starts = trackScenarioStarts(page, START_ROUTE_PATTERN);
       await page.getByRole("combobox").selectOption(locale);
-      await page.goto(`${PRODUCT_URL}?session=${encodeURIComponent(run.sessionId())}`);
+      await page.goto(`${PRODUCT_URL}?session=${encodeURIComponent(sessionId)}`);
       const summary = page.getByRole("region", { name: heading });
       await expect(summary.getByText(verdict, { exact: true })).toBeVisible();
       const missing = labels.join(", ");
       await expect(summary.getByText(missing, { exact: false })).toBeVisible();
       await expect(summary).not.toContainText(/target_audience|[△✓]/);
+      await expect(summary.locator(":scope > div > div:first-child")).toHaveText(titles);
+
+      // Restored results use the same copy contracts; read the actual browser clipboard.
+      const copyRequests: string[] = [];
+      page.on("request", (request) => {
+        if (request.method() === "POST" && COPY_NEXT_ACTION_PATTERN.test(request.url())) {
+          copyRequests.push(request.url());
+        }
+      });
+      const activations = await countEvents("client.next_action_clicked", sessionId);
+      const messages = JSON.parse(readFileSync(join(import.meta.dirname,
+        "../../../../apps/web-mirror/src/products/briefDecoder/messages", `${locale}.json`), "utf8")) as {
+        result: { brief: string; issues: string; evidence: string };
+        briefFields: Record<BriefField, string>;
+        copy: { missingFields: string };
+        categories: Record<keyof typeof CATEGORY_LABELS, string>;
+        severity: Record<keyof typeof SEVERITY_LABELS, string>;
+      };
+      const expectedCopy = [
+        [messages.result.brief, `${messages.briefFields.project_goal}: A website`].join("\n"),
+        [messages.copy.missingFields, ...labels.map((label) => `- ${label}`)].join("\n"),
+        [messages.result.issues, ...output.issues.flatMap((issue) => [
+          `- ${messages.categories[issue.category]} · ${messages.severity[issue.severity]}: ${issue.description}`,
+          ...(issue.evidence ? [`  ${messages.result.evidence.replace("{text}", issue.evidence)}`] : []),
+        ])].join("\n"),
+        [questionHeading, ...output.questions.map(({ question }, index) => `${index + 1}. ${question}`)].join("\n"),
+      ].join("\n\n");
+      await page.getByRole("button", { name: copy, exact: true }).click();
+      await expect(page.getByRole("button", { name: copied, exact: true })).toBeVisible();
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(expectedCopy);
+      await expect.poll(() => copyRequests.length).toBe(1);
+      await expect.poll(() => countEvents("client.next_action_clicked", sessionId)).toBe(activations + 1);
+      await page.getByRole("button", { name: copyQuestions, exact: true }).click();
+      await expect(page.getByRole("button", { name: questionsCopied, exact: true })).toBeVisible();
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(output.questions.map(({ question }) => question).join("\n"));
+      await expect.poll(() => copyRequests.length).toBe(2);
+      await expect.poll(() => countEvents("client.next_action_clicked", sessionId)).toBe(activations + 2);
+      expect(await countEvents("web.result_viewed", sessionId)).toBe(1);
+      expect(starts).toHaveLength(0);
+
       await page.getByRole("button", { name: action }).click();
       await page.waitForURL(/\/handoff\/[^/?]+$/);
       await expect(page.locator("main").getByText(verdict, { exact: true })).toBeVisible();
