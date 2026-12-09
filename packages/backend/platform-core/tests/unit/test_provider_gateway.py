@@ -65,6 +65,7 @@ from anytoolai_platform_core.storage.transactions import (
 )
 from anytoolai_platform_core.workflows.models import JobRecord, JobStatus
 from anytoolai_platform_core.workflows.repository import JobRepository
+from providers import wire_adapter
 
 from tests.db_support import provision_database
 
@@ -557,6 +558,97 @@ def test_gateway_transport_retry_creates_multiple_rows_with_transport_indexes(
     assert rows[1]["status"] == ProviderCallStatus.succeeded
     assert rows[0]["error_code"] == "provider_request_failed"
     assert rows[0]["error_message_safe"] == "Provider request failed."
+
+
+@pytest.mark.parametrize(
+    ("addressing", "upstream_model"),
+    [
+        (ProviderModelAddressing.policy_alias, "gpt-6-luna"),
+        (ProviderModelAddressing.direct, "gpt-5.4"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("details", "expected_counts"),
+    [
+        ({"cached_tokens": 5, "cache_write_tokens": 2}, {"cached_tokens": 5, "cache_write_tokens": 2}),
+        ({"cached_tokens": 0, "cache_write_tokens": 0}, {"cached_tokens": 0, "cache_write_tokens": 0}),
+        ({"cached_tokens": 5}, {"cached_tokens": 5}),
+        ({"cache_write_tokens": 2}, {"cache_write_tokens": 2}),
+        ({}, {}),
+        (None, {}),
+        ({"cached_tokens": "0", "cache_write_tokens": True, "cache_creation_tokens": 3}, {}),
+        ({"cached_tokens": "0", "cache_write_tokens": 0}, {"cache_write_tokens": 0}),
+        ({"cached_tokens": 0, "cache_write_tokens": True}, {"cached_tokens": 0}),
+        ({"cached_tokens": 5, "cache_creation_tokens": 2}, {"cached_tokens": 5}),
+    ],
+    ids=[
+        "both", "zero", "read-only", "write-only", "empty", "missing",
+        "invalid-both", "invalid-read", "invalid-write", "pricing-alias",
+    ],
+)
+def test_gateway_persists_prompt_cache_usage(
+    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+    config_registry: ConfigRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+    addressing: ProviderModelAddressing,
+    upstream_model: str,
+    details: dict[str, object] | None,
+    expected_counts: dict[str, int],
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    usage: dict[str, object] = {"prompt_tokens": 12, "completion_tokens": 4, "total_tokens": 16}
+    if details is not None:
+        usage["prompt_tokens_details"] = details
+    bodies: list[dict[str, object]] = []
+    resolver = ProviderPolicyResolver(config_registry)
+    gateway = ProviderGateway(
+        {"litellm": wire_adapter(CONFIG_ROOT, bodies, usage=usage)},
+        resolver,
+        durable_ledger=DurableProviderCallLedger(session_factory),
+    )
+    policy_ref = "default_text_generation_v1"
+    policy_override = (
+        replace(resolver.resolve(policy_ref), model="openai/gpt-5.4")
+        if addressing is ProviderModelAddressing.direct
+        else None
+    )
+    scenario_session, job, action_run = seed_committed_running_runtime_chain(session_factory)
+    with transaction_boundary(session_factory) as session:
+        response = asyncio.run(
+            gateway.request(
+                build_request(
+                    scenario_session,
+                    job,
+                    action_run,
+                    provider_policy_ref=policy_ref,
+                    policy_override=policy_override,
+                    model_addressing=addressing,
+                ),
+                session=session,
+            )
+        )
+
+    assert len(bodies) == 1
+    assert bodies[0]["model"] == upstream_model
+    with transaction_boundary(session_factory) as session:
+        rows = ProviderCallRepository(session).list_for_job(job.id)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.action_run_id == action_run.id
+    assert row.status is ProviderCallStatus.succeeded
+    assert row.physical_call_index == 1
+    assert row.metadata["model_addressing"] == addressing.value
+    assert (row.input_tokens, row.output_tokens, row.total_tokens) == (12, 4, 16)
+    assert row.estimated_cost == response.estimated_cost
+    assert row.estimated_cost > 0
+    stored_usage = row.metadata["response_metadata"]["usage"]
+    assert stored_usage["total_tokens"] == 16
+    for key in ("cached_tokens", "cache_write_tokens"):
+        if key in expected_counts:
+            assert stored_usage[key] == expected_counts[key]
+            assert type(stored_usage[key]) is int
+        else:
+            assert key not in stored_usage
 
 
 def test_gateway_enforces_hard_physical_call_limit(
