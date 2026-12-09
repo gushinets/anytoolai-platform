@@ -14,15 +14,21 @@ from anytoolai_platform_actions.structured_llm.cross_validation import (
     DetectIssuesByTaxonomyCrossValidator,
     PersuasiveTextCrossValidator,
 )
+from anytoolai_platform_actions.structured_llm.cross_validation.persuasive_text import (
+    PersuasiveTextInputValidator,
+)
 from anytoolai_platform_actions.structured_llm.executor import (
     StructuredLlmActionExecutor,
     StructuredLlmActionRequest,
 )
+from anytoolai_platform_core.actions.input_validation import LanguageSourceUnresolvedError
 from anytoolai_platform_core.config.errors import RegistryLoadError
 from anytoolai_platform_core.config.loader import ConfigLoader
 from anytoolai_platform_core.providers.models import CONTEXTUAL_REVIEW_PURPOSE, ProviderResponse
 from anytoolai_platform_core.structured_output.errors import StructuredOutputValidationError
+from anytoolai_platform_core.structured_output.schemas import normalize_schema_mapping
 from anytoolai_platform_core.workflows.mappings import resolve_step_input
+from jsonschema import validate as validate_json_schema
 
 from scripts.agent import validate_configs
 
@@ -189,10 +195,154 @@ def test_deployed_contextual_gate(
     )
 
 
+def _validate_mapped_language(registry, path, source, text, explicit=None):
+    product, workflow_id, index, policy = path
+    workflow = registry.get_workflow(workflow_id)
+    step = workflow.steps[index]
+    assert registry.get_action_configuration(step.action_config_id).provider_policy_ref == policy
+    gap = product == "proposal_ai" and index == 0
+    if product == "client_update_writer":
+        values = {
+            "billing_context": {"notes": source, "amount": "100 EUR"},
+            "tone": "neutral",
+            "ui_locale": "en",
+        }
+        if explicit:
+            values["constraints"] = {"language": explicit}
+    else:
+        values = {
+            "result_contract": "proposal_ai.field_errors_v1",
+            "task_text": "Please review the requirements for this project." if gap else source,
+            "freelancer_positioning": source
+            if gap
+            else ("I have extensive experience delivering suitable business solutions."),
+            "tone": "neutral",
+        }
+        if explicit:
+            values.update(language=explicit, profile_language=explicit)
+    schema = registry.get_schema(workflow.input_schema_ref)
+    validate_json_schema(values, normalize_schema_mapping(schema.schema))
+    payload = resolve_step_input(
+        input_mapping=step.input_mapping,
+        scenario_input=values,
+        step_outputs={"detect_gaps": {"issues": []}},
+        context={},
+    )
+    if gap:
+        DetectIssuesByTaxonomyCrossValidator().validate(
+            input_payload=payload,
+            output={
+                "issues": [
+                    {
+                        "category": "experience_gap",
+                        "severity": "high",
+                        "description": text,
+                    }
+                ]
+            },
+        )
+    else:
+        PersuasiveTextInputValidator().validate(input_payload=payload)
+        PersuasiveTextCrossValidator().validate(input_payload=payload, output={"text": text})
+
+
+PAYMENT = "Please confirm the agreed payment terms before starting the project."
+FOREIGN_REQUEST = (
+    "Le solicito que pague el anticipo antes de que comience a trabajar en el proyecto."
+)
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("delimiters", ['""', "“”", "«»", "„“"])
+@pytest.mark.parametrize(
+    ("template", "allowed"),
+    [
+        ("The client wrote {quote} {body}", True),
+        ("The client wrote: {quote} {body}", True),
+        ("{body}\n\n{quote}", False),
+        ("{body} {quote} {body}", False),
+        ("{body}; {quote}", False),
+        ("{quote}{body}", False),
+        ("{quote} {quote} {body}", False),
+    ],
+)
+def test_deployed_quote_role_is_structural(live_registry, path, delimiters, template, allowed):
+    source = f"{PAYMENT} Client wrote: {FOREIGN_REQUEST}"
+    quote = f"{delimiters[0]}{FOREIGN_REQUEST}{delimiters[1]}"
+    text = template.format(quote=quote, body=PAYMENT)
+    if allowed:
+        _validate_mapped_language(live_registry, path, source, text, explicit="en")
+    else:
+        with pytest.raises(StructuredOutputValidationError) as exc:
+            _validate_mapped_language(live_registry, path, source, text, explicit="en")
+        assert type(exc.value) is StructuredOutputValidationError
+        assert exc.value.reason.startswith("language_mismatch:")
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize(
+    ("source", "text", "expected"),
+    [
+        ("Please note: I need a deposit before we start the project.", PAYMENT, "en"),
+        ("Client: I need a deposit before we start the project.", PAYMENT, "en"),
+        ("Client: Please note: I need a deposit before we start the project.", PAYMENT, "en"),
+        (
+            "Client: Please note: Please confirm the agreed payment before the project: 100 EUR.",
+            PAYMENT,
+            "en",
+        ),
+        (
+            "Client: Por favor: Necesito un anticipo antes de comenzar el proyecto.",
+            "Por favor confirme el pago acordado antes de comenzar el proyecto.",
+            "es",
+        ),
+        (
+            "Клиент: Учтите: Мне нужна предоплата перед началом работы над проектом.",
+            "Пожалуйста, подтвердите согласованные условия оплаты перед началом проекта.",
+            "ru",
+        ),
+        ("Client: website. Amount: 100 EUR.", PAYMENT, None),
+        ("Client: Please note: Need deposit.", PAYMENT, None),
+        ("Client: Necesito un anticipo, Total agreed payment amount: 100 EUR.", PAYMENT, None),
+        ("Client: Por favor: I need a deposit before we start the project.", PAYMENT, None),
+        (
+            "Client: Please note: Important: I need a deposit before we start the project.",
+            PAYMENT,
+            "en",
+        ),
+        (
+            "Client: Please note: Por favor: I need a deposit before we start the project.",
+            PAYMENT,
+            None,
+        ),
+        ("Client: Please note: Important: Need deposit.", PAYMENT, None),
+        (
+            "Client: Necesito que confirme el pago acordado: "
+            "I need a deposit before we start the project.",
+            PAYMENT,
+            None,
+        ),
+        ("Client: Need deposit. Client: Quiero comenzar el proyecto cuanto antes.", PAYMENT, None),
+    ],
+)
+def test_deployed_speaker_introduction_does_not_replace_body(
+    live_registry,
+    path,
+    source,
+    text,
+    expected,
+):
+    if expected is None:
+        with pytest.raises(LanguageSourceUnresolvedError):
+            _validate_mapped_language(live_registry, path, source, text)
+    else:
+        _validate_mapped_language(live_registry, path, source, text)
+
+
 def _mutate_review_manifest(config_root, mutation):
     if mutation in {"missing_prompt", "wrong_prompt_schema"}:
         manifest_path = config_root / "products" / "kernel_demo" / "prompts.yaml"
-        manifest = yaml.safe_load(manifest_path.read_text())
+        manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
         prompt = next(
             p
             for p in manifest["prompts"]
@@ -202,24 +352,24 @@ def _mutate_review_manifest(config_root, mutation):
             manifest["prompts"].remove(prompt)
         else:
             prompt["output_schema_ref"] = "kernel.schemas.issue_detection_output_v1"
-        manifest_path.write_text(yaml.safe_dump(manifest))
+        manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
     elif mutation == "missing_schema":
         manifest_path = config_root / "schemas.yaml"
-        manifest = yaml.safe_load(manifest_path.read_text())
+        manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
         manifest["schemas"] = [
             s
             for s in manifest["schemas"]
             if s["schema_ref"] != "kernel.schemas.language_literal_review_output_v1"
         ]
-        manifest_path.write_text(yaml.safe_dump(manifest))
+        manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
     elif mutation == "bad_opt_in":
         # Verify the loader rejects a non-Boolean flag, not just a missing policy.
         manifest_path = config_root / "products" / "kernel_demo" / "action_configs.yaml"
-        manifest = yaml.safe_load(manifest_path.read_text())
+        manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
         manifest["action_configs"][0].setdefault("metadata", {})["contextual_language_review"] = (
             "true"
         )
-        manifest_path.write_text(yaml.safe_dump(manifest))
+        manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -246,7 +396,7 @@ def test_live_profile_fails_before_execution_for_incomplete_review_dependency(
     shutil.copytree(KERNEL, config_root)
     monkeypatch.setattr(validate_configs, "ROOT", tmp_path)
     path = config_root / "provider_policies.yaml"
-    payload = yaml.safe_load(path.read_text())
+    payload = yaml.safe_load(path.read_text(encoding="utf-8"))
     policies = {policy["provider_policy_ref"]: policy for policy in payload["provider_policies"]}
     generation = policies["sol_text_generation_v1"]
     reviewer = policies["language_literal_review_v1"]
@@ -268,7 +418,7 @@ def test_live_profile_fails_before_execution_for_incomplete_review_dependency(
         reviewer["retry_policy"]["hard_limits"]["max_physical_provider_calls_per_action"] = 4
     else:
         _mutate_review_manifest(config_root, mutation)
-    path.write_text(yaml.safe_dump(payload))
+    path.write_text(yaml.safe_dump(payload), encoding="utf-8")
     with pytest.raises(RegistryLoadError) as exc:
         validate_configs.build_deployment_profile(tmp_path / "profile", PRODUCTS, set())
     if mutation == "hidden_retry":

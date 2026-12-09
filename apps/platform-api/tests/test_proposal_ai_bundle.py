@@ -1050,7 +1050,7 @@ def test_contextual_language_review_is_a_metered_publication_gate(
 
     p02 = next(
         case for case in json.loads(
-            (REPO_ROOT / "tests/fixtures/proposal_ai_eval/qa_cases.json").read_text()
+            (REPO_ROOT / "tests/fixtures/proposal_ai_eval/qa_cases.json").read_text(encoding="utf-8")
         )["orders"] if case["id"] == "P02"
     )
     text = "The review will follow the requested standard: WCAG 2.2 AA."

@@ -945,3 +945,49 @@ Verification:
 - Deployed-policy verification used the real generated configuration and
   executor with a deterministic provider stub, not fresh paid model responses.
   The independent reviewer's live semantic accuracy remains unmeasured.
+
+### Review round 17 — language evidence roles and portable test fixtures
+
+All three new findings reproduced at 3e44c54e. On the actual deployed
+ProposalAI A04/A06 and Prepaid mappings, standalone source-grounded foreign
+quotes pass while the same unquoted prose fails; short nested speaker
+introductions cause otherwise positive requests to fail. The required
+Windows baseline reports 16 fixture decode failures (15 gate cases and one
+deployment mutation).
+
+Plan: distinguish an embedded, grounded quotation in a positively identified
+containing sentence from a standalone quoted passage. Check all unexempted
+quoted contents as independent language evidence; neither adjacent paragraphs
+nor other quotes may authorize masking. For a nested speaker introduction,
+permit abstention only with a non-substantive prefix and independently positive
+matching body; preserve substantive unresolved and conflicting speaker checks.
+Use explicit UTF-8 for repository fixture and manifest I/O. Exercise the same
+contract across all three mappings, prior regression corpus and browser
+suites; verify equivalent Windows encodings locally, and leave actual Windows
+CI confirmation to the pushed revision.
+
+Implementation and verification:
+- Quotation eligibility uses the containing sentence/independent clause's
+  non-quote language evidence. Grounding retains the existing NFC human/raw
+  opaque contract. Unexempted quote contents are checked independently,
+  including exact raw provenance for disputed short human identifiers.
+- The source parser retains nested colon sections instead of a Boolean flag.
+  An ambiguous introduction cannot select a language; every substantive
+  section must agree and at least one independent body section must vote.
+  Existing independent speaker and metadata rejection rules remain.
+- All related QA fixture and manifest reads/writes specify UTF-8. The
+  deployment matrix now also validates actual product input schemas.
+- Final backend/product/schema/Atom Lab regression run: 5,888 passed.
+  Neighboring runtime/gateway/config/product and offline eval tests:
+  1,093 passed (one existing dependency warning). Managed CI-target run
+  with UTF-8 mode disabled, ASCII default file encoding and no PYTHONPATH:
+  289 passed, including the 16 previously failing Windows parameterizations
+  and new quote/source matrices in all three actual deployed-policy paths.
+- Saved live-output replay: 49/49 texts and 50/50 gap descriptions. ProposalAI
+  browser smoke 12/12; Client Update Writer 7/7. Imported source hashes
+  matched the checkout in API and worker; 44 fake provider calls only.
+  Doctor, configuration, architecture, docs, generated docs and focused lint
+  passed. The isolated stack was stopped without deleting volumes.
+- Real Windows CI still needs the pushed revision; Linux non-UTF-8 tests
+  exercise the portability defect but are not a Windows runner. No fresh
+  credentialed provider evaluation was performed.

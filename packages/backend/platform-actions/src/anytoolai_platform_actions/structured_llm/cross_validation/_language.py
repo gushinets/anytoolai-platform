@@ -508,7 +508,9 @@ def _clause_spans(passage: str) -> Iterable[tuple[int, int]]:
     yield start, len(passage)
 
 
-def _record_entries(text: str) -> Iterable[tuple[str, str | None, str, bool]]:
+def _record_entries(
+    text: str,
+) -> Iterable[tuple[str, str | None, str, tuple[str, ...]]]:
     for passage in _PASSAGE.split(text):
         for entry in re.split(r"[;；]+", passage):
             if _low_information(entry):
@@ -523,9 +525,17 @@ def _record_entries(text: str) -> Iterable[tuple[str, str | None, str, bool]]:
                 end, start = colons[0]
                 # Keep the key's original spelling for structural ambiguity checks.
                 key = entry[:end].strip()
-                yield entry, key, entry[start:], len(colons) > 1
+                nested = tuple(
+                    entry[left:right]
+                    for left, right in zip(
+                        [start, *(right for _, right in colons[1:])],
+                        [*(left for left, _ in colons[1:]), len(entry)],
+                        strict=True,
+                    )
+                ) if len(colons) > 1 else ()
+                yield entry, key, entry[start:], nested
             else:
-                yield entry, None, entry, False
+                yield entry, None, entry, ()
 
 
 def _source_clause_languages(evidence: str) -> set[str | None]:
@@ -535,15 +545,43 @@ def _source_clause_languages(evidence: str) -> set[str | None]:
     return {_identify_source(evidence[start:end]) for start, end in spans}
 
 
+def _nested_speaker_agrees(
+    initial: str, nested: tuple[str, ...], evidence: _SourceEvidence,
+) -> bool:
+    if not isinstance(evidence, str):
+        return False
+    language = _identify_source(_source_language_evidence(initial))
+    if language is not None:
+        return language == evidence
+    # A short introduction may abstain; a metadata label or a substantive
+    # unresolved prefix cannot supply a speaker vote.
+    prefix, *body = map(_source_language_evidence, nested)
+    if _substantive_source_shape(prefix):
+        return False
+    positive_body = False
+    for section in (prefix, *body):
+        if _low_information(section):
+            continue
+        language = _identify_source(section)
+        if language is not None:
+            if language != evidence:
+                return False
+            positive_body = True
+        elif _substantive_source_shape(section) or _brief_fragment_conflicts(section, evidence):
+            return False
+    return positive_body
+
+
 def _source_entry_evidence(
-    entries: Iterable[tuple[str, str | None, str, bool]], *, fields: Mapping[str, str],
+    entries: Iterable[tuple[str, str | None, str, tuple[str, ...]]],
+    *, fields: Mapping[str, str],
 ) -> _SourceEvidence:
     candidates: list[tuple[int, bool, _SourceEvidence]] = []
     speaker_evidence: list[_SourceEvidence] = []
     independent_languages: set[str | None] = set()
     prose: list[str] = []
     unresolved_data = False
-    for entry, key, value, inner_colon in entries:
+    for entry, key, value, sections in entries:
         typed = key is not None and _field_key(key) in fields
         field_match = _CLIENT_OR_NAME_FIELD.match(entry)
         speaker = field_match is not None and field_match.group("client_label") is not None
@@ -572,11 +610,10 @@ def _source_entry_evidence(
         if speaker:
             if size <= 1 or len(value.split()) <= 1:
                 evidence = _SourceState.UNRESOLVED
-            if inner_colon:
-                initial = _source_language_evidence(field_match.group("value"))
-                initial_language = _identify_source(initial)
-                if initial_language is None or evidence != initial_language:
-                    return _SourceState.UNRESOLVED
+            if sections and not _nested_speaker_agrees(
+                field_match.group("value"), sections, evidence,
+            ):
+                return _SourceState.UNRESOLVED
             speaker_evidence.append(evidence)
         candidates.append((size, not typed, evidence))
     if prose:
@@ -839,6 +876,55 @@ def _span_conflicts(span: str, expected: str, *, fragment: bool = False) -> bool
     return not _matches_language(detected, expected)
 
 
+def _mask_embedded_quotes(
+    text: str, sources: tuple[str, ...], expected: str, grounded: list[str],
+) -> list[tuple[int, int]]:
+    """Mask only grounded excerpts in a positive sentence; return other raw quote spans."""
+    quotes = tuple(_QUOTED.finditer(text))
+    if not quotes:
+        return []
+    structure = ["\n" if char in ";；" else char for char in text]
+    anchors = grounded.copy()
+    for match in quotes:
+        start, end = match.span()
+        # Protect internal punctuation but retain a sentence terminator at
+        # the closing boundary; a following sentence cannot authorize a quote.
+        structure[start:end] = "_" * (end - start)
+        if text[start + 1:end - 1].rstrip().endswith((".", "!", "?", "。", "！", "？")):
+            structure[end - 1] = "\n"
+        anchors[start:end] = " " * (end - start)
+
+    evidence = _language_evidence(text, sources, grounded="".join(anchors), normalize=False)
+    passages = [(match.start(), match.end()) for match in _PASSAGE.finditer("".join(structure))]
+    passages.append((len(text), len(text)))
+    allowed: set[int] = set()
+    start = 0
+    for end, next_start in passages:
+        contained = [match for match in quotes if start <= match.start() < end]
+        anchor = unicodedata.normalize("NFC", evidence[start:end])
+        if contained and (
+            len(_words(anchor)) >= _MIN_PASSAGE_WORDS or _substantive_unsegmented(anchor)
+        ) and _matches_language(_identify(anchor), expected):
+            for match in contained:
+                quote = next(group for group in match.groups() if group is not None)
+                opaque = opaque_values(quote)
+                if any(
+                    (quote in source and opaque <= opaque_values(source) if opaque
+                     else unicodedata.normalize("NFC", quote)
+                     in unicodedata.normalize("NFC", source))
+                    for source in sources
+                ):
+                    allowed.add(match.start())
+        start = next_start
+    independent = []
+    for match in quotes:
+        if match.start() in allowed:
+            grounded[match.start():match.end()] = " " * (match.end() - match.start())
+        else:
+            independent.append((match.start() + 1, match.end() - 1))
+    return independent
+
+
 def require_language(
     text: str,
     expected: str,
@@ -850,15 +936,7 @@ def require_language(
     source_texts = tuple(sources)
 
     grounded = list(_without_declared_names(text, source_texts, expected))
-    for match in _QUOTED.finditer(text):
-        quote = next(group for group in match.groups() if group is not None)
-        opaque = opaque_values(quote)
-        if any(
-            (quote in source and opaque <= opaque_values(source) if opaque
-             else unicodedata.normalize("NFC", quote) in unicodedata.normalize("NFC", source))
-            for source in source_texts
-        ):
-            grounded[match.start():match.end()] = " " * (match.end() - match.start())
+    independent_quotes = _mask_embedded_quotes(text, source_texts, expected, grounded)
 
     raw_evidence = _language_evidence(
         text, source_texts, grounded="".join(grounded), normalize=False,
@@ -907,6 +985,15 @@ def require_language(
             raw_start, raw_end, tuple(source_spans),
         ))
         projected[start:end] = " " * (end - start)
+
+    # A quote with no proven embedded role is its own authored evidence.
+    # Check its content even if the closing delimiter conceals a sentence boundary.
+    for raw_start, raw_end in independent_quotes:
+        try:
+            left, right = boundaries.index(raw_start), boundaries.index(raw_end)
+        except ValueError as exc:
+            raise _cross_validation_error(reason) from exc
+        check_span(left, right)
 
     # Analyze independent clauses before their containing passage, then require
     # positive authored-language evidence after excluding *provisional* literals.

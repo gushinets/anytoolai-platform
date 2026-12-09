@@ -13,6 +13,7 @@ from anytoolai_platform_actions.structured_llm.cross_validation import (
 )
 from anytoolai_platform_actions.structured_llm.cross_validation._language import (
     _grounded_human_spans,
+    _mask_embedded_quotes,
     persuasive_language,
     require_language,
 )
@@ -259,3 +260,104 @@ def test_disputed_human_spans_keep_exact_raw_occurrences(source_form, output_for
 )
 def test_human_literal_cannot_ground_partial_opaque_or_different_token(raw):
     assert list(_grounded_human_spans(raw, "Café")) == []
+
+
+@pytest.mark.parametrize("source_form", ["NFC", "NFD"])
+@pytest.mark.parametrize("output_form", ["NFC", "NFD"])
+@pytest.mark.parametrize(
+    ("value", "opaque"),
+    [
+        ("Café Français", False),
+        ("https://example.com/Café", True),
+    ],
+)
+def test_embedded_quote_grounding_keeps_human_and_opaque_identity_distinct(
+    source_form,
+    output_form,
+    value,
+    opaque,
+):
+    source = unicodedata.normalize(source_form, value)
+    output = unicodedata.normalize(output_form, value)
+    text = f'The requested reference is "{output}" for this project.'
+    grounded = list(text)
+    unembedded = _mask_embedded_quotes(text, (source,), "en", grounded)
+    allowed = not opaque or source_form == output_form
+    expected_spans = [] if allowed else [(text.index('"') + 1, text.rindex('"'))]
+    assert unembedded == expected_spans
+    assert (output not in "".join(grounded)) == allowed
+
+
+@pytest.mark.parametrize(
+    ("language", "body", "anchor", "foreign"),
+    [
+        (
+            "en",
+            "Please confirm the agreed terms before starting the project.",
+            "The client wrote",
+            "Por favor confirme los detalles del pago antes de comenzar el proyecto.",
+        ),
+        (
+            "es",
+            "Por favor confirme las condiciones acordadas antes de comenzar el proyecto.",
+            "El cliente escribió",
+            "Please confirm the agreed terms before starting the project.",
+        ),
+        (
+            "ru",
+            "Пожалуйста подтвердите согласованные условия оплаты перед началом проекта.",
+            "Вот что написал клиент",
+            "Please confirm the agreed terms before starting the project.",
+        ),
+    ],
+)
+def test_quote_role_preserves_expected_language_but_does_not_hide_foreign_paragraphs(
+    language,
+    body,
+    anchor,
+    foreign,
+):
+    source = f"{body} {foreign}"
+    require_language(f'{anchor}: "{foreign}" {body}', language, field="text", sources=(source,))
+    require_language(f'{body}\n\n"{body}"', language, field="text", sources=(source,))
+    for text in (f'{body}\n\n"{foreign}"', f'"{foreign} " {body}'):
+        with pytest.raises(StructuredOutputValidationError) as exc:
+            require_language(text, language, field="text", sources=(source,))
+        assert type(exc.value) is StructuredOutputValidationError
+        assert exc.value.reason.startswith("language_mismatch:")
+
+
+def test_unattributed_ungrounded_quote_cannot_be_exempted_by_surrounding_language():
+    source = "Please confirm the agreed payment terms before beginning."
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        require_language(
+            'The client wrote "Le solicito que pague el anticipo antes de que comience '
+            'a trabajar en el proyecto." Please confirm the agreed payment terms.',
+            "en",
+            field="text",
+            sources=(source,),
+        )
+    assert type(exc.value) is StructuredOutputValidationError
+
+
+@pytest.mark.parametrize("source_form", ["NFC", "NFD"])
+@pytest.mark.parametrize("output_form", ["NFC", "NFD"])
+def test_standalone_quoted_identifier_requires_review_with_raw_provenance(
+    source_form,
+    output_form,
+):
+    source = unicodedata.normalize(source_form, "Café Français")
+    name = unicodedata.normalize(output_form, "Café Français")
+    text = f'Please confirm the requested organization.\n"{name}"'
+    with pytest.raises(ContextualReviewRequired) as exc:
+        require_language(
+            text,
+            "en",
+            field="text",
+            sources=(f"The organization is {source}.",),
+        )
+    (literal,) = exc.value.literals
+    assert literal.fragment == "Café Français"
+    assert literal.text[literal.raw_span_start : literal.raw_span_end] == name
+    (span,) = literal.source_spans
+    assert literal.sources[span.source_index][span.raw_start : span.raw_end] == source
