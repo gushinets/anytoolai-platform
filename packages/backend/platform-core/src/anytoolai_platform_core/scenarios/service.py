@@ -733,20 +733,53 @@ class ScenarioRuntimeService:
             job=job,
         )
         status = resolve_effective_status(session=session, job=job)
+        input_error = (
+            LANGUAGE_SOURCE_UNRESOLVED
+            if status is ScenarioSessionStatus.failed and job is not None
+            and job.error_code == LANGUAGE_SOURCE_UNRESOLVED else None
+        )
         return ScenarioSessionSnapshot(
             scenario_session_id=session.id,
             scenario_id=session.scenario_id,
             job_id=None if job is None else job.id,
             status=status,
-            input_error=(
-                LANGUAGE_SOURCE_UNRESOLVED
-                if status is ScenarioSessionStatus.failed and job is not None
-                and job.error_code == LANGUAGE_SOURCE_UNRESOLVED else None
+            input_error=input_error,
+            input_error_step_id=(
+                self._language_error_step(job)
+                if input_error and job and scenario and scenario.workflow_id == job.workflow_id
+                else None
             ),
             allowed_next_actions=checkpoint_state.allowed_next_actions,
             result_artifact_id=None if job is None else job.result_artifact_id,
             current_checkpoint_id=checkpoint_state.checkpoint_id,
         )
+
+    def _language_error_step(self, job: JobRecord) -> str | None:
+        state = job.metadata.get("workflow_state") if isinstance(job.metadata, Mapping) else None
+        steps = state.get("steps") if isinstance(state, Mapping) else None
+        if not isinstance(steps, Mapping) or any(
+            not isinstance(key, str) or not key or not isinstance(value, Mapping)
+            for key, value in steps.items()
+        ):
+            return None
+        failed = [
+            (key, value) for key, value in steps.items()
+            if isinstance(value, Mapping) and value.get("status") == "failed"
+            and value.get("error_code") == LANGUAGE_SOURCE_UNRESOLVED
+        ]
+        if len(failed) != 1:
+            return None
+        step_id, step_state = failed[0]
+        workflow = self._config_registry.get_workflow(job.workflow_id)
+        if workflow is None or workflow.version != job.workflow_version:
+            return None
+        for step in workflow.steps:
+            if (
+                step.step_id == step_id
+                and step.action_config_id == step_state.get("action_config_id")
+            ):
+                return step.step_id
+        return None
 
     def _find_product_scenario(
         self, product_id: str, scenario_id: str

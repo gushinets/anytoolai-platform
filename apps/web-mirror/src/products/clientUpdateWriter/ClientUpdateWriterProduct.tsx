@@ -354,7 +354,7 @@ function PrepaidRequestFields({ values, errors, disabled, onChange }: ProductFie
       </div>
       <OutputLanguageField id="client-update-writer-prepaid-language" label={t("fields.languageLabel")}
         autoLabel={t("fields.languageAuto")} help={t("fields.languageHelp")}
-        value={values.language} disabled={disabled} onChange={value => onChange("language", value)}
+        value={values.language} error={errors.language} errorClassName={styles.error} disabled={disabled} onChange={value => onChange("language", value)}
         className={styles.fieldGroup} helpClassName={styles.help} />
       <ToneField value={values.tone} error={errors.tone} disabled={disabled} onChange={(tone) => onChange("tone", tone)} />
     </>
@@ -378,6 +378,9 @@ export const prepaidRequestDefinition: ProductDefinition<PrepaidRequestValues, C
   },
   validate: validatePrepaidRequest,
   normalizeValues: normalizePrepaidRequest,
+  languageCorrection: {
+    compose_persuasive_text: { field: "language", dependsOn: ["billingNotes", "language", "billingAmount", "billingDueDate"] },
+  },
   parseInputValues: (input) => {
     if (!isRecord(input) || !isRecord(input.billing_context) ||
         typeof input.tone !== "string" || !isTone(input.tone)) return null;

@@ -7,7 +7,7 @@ from typing import Any, Iterator, Mapping
 import re2
 from anytoolai_platform_core.actions.runner import ActionInputValidationError
 
-from ._language import is_supported_language, persuasive_language, require_language
+from ._language import persuasive_language, require_language
 from ._markup import (
     _find_unfilled_placeholder,
     _has_disallowed_plain_text_markup,
@@ -168,22 +168,8 @@ class PersuasiveTextInputValidator:
         if not isinstance(constraints, Mapping):
             return
         if "language_source_field" in constraints:
-            for field in ("language", "fallback_language"):
-                locale = constraints.get(field)
-                if isinstance(locale, str) and not is_supported_language(locale):
-                    raise ActionInputValidationError(f"constraints.{field}: unsupported language")
-            recovery = constraints.get("language_recovery")
-            if isinstance(recovery, Mapping):
-                locale = recovery.get("language")
-                if isinstance(locale, str) and not is_supported_language(locale):
-                    raise ActionInputValidationError(
-                        "constraints.language_recovery.language: unsupported language"
-                    )
-            context = input_payload.get("context")
-            if not isinstance(context, Mapping):
-                raise ActionInputValidationError("Language source requires an object context.")
-            # Target resolution depends only on the mapped input, not model output.
-            persuasive_language(context, constraints)
+            # Target resolution depends only on mapped input, not model output.
+            persuasive_language(input_payload.get("context"), constraints)
         patterns = constraints.get("forbidden_patterns")
         if not isinstance(patterns, list):
             return
@@ -272,8 +258,6 @@ class PersuasiveTextCrossValidator:
                 )
         if "language_source_field" in constraints:
             context = input_payload.get("context")
-            if not isinstance(context, Mapping):
-                raise _cross_validation_error("language_source_not_string")
             expected = persuasive_language(context, constraints)
             require_language(
                 _reader_text(text, text_format), expected,

@@ -99,6 +99,11 @@ describe("parseScenarioSession", () => {
     const failed = { ...SESSION_PAYLOAD, status: "failed" };
     expect(parseScenarioSession({ ...failed, input_error: "language_source_unresolved" })?.inputError)
       .toBe("language_source_unresolved");
+    expect(parseScenarioSession({ ...failed, input_error: "language_source_unresolved", input_error_step_id: "detect_gaps" })?.inputErrorStepId)
+      .toBe("detect_gaps");
+    expect(parseScenarioSession({ ...failed, input_error: "language_source_unresolved", input_error_step_id: 12 })?.inputErrorStepId)
+      .toBeUndefined();
+    expect(parseScenarioSession({ ...failed, input_error_step_id: "detect_gaps" })?.inputErrorStepId).toBeUndefined();
     expect(parseScenarioSession({ ...failed, input_error: null })).not.toHaveProperty("inputError");
     expect(parseScenarioSession(failed)).not.toHaveProperty("inputError");
     expect(parseScenarioSession({ ...failed, input_error: "private provider failure" })).toBeNull();

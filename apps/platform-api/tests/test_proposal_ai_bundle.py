@@ -622,6 +622,7 @@ def test_wrong_language_is_retried_before_result_publication(
 @pytest.mark.parametrize("source_case", [
     "short", "mixed", "noise_padded", "labelled_mixed", "two_labelled_mixed", "header_padded",
     "named_colon_mixed", "nested_label_mixed", "generic_name",
+    "upper_mixed", "decomposed_short", "abbreviation_padding", "iso_padding", "identifier_padding",
 ])
 def test_unresolved_auto_inputs_fail_without_generation_retry(
     app: Any, request_platform_api, session_factory: SessionFactory, kind: str, source_case: str,
@@ -638,6 +639,14 @@ def test_unresolved_auto_inputs_fail_without_generation_retry(
         ),
         "nested_label_mixed": f"Client name: Elena. Notes: {english.rstrip('. ')}, Message: {spanish}",
         "generic_name": "Name: Diseño",
+        "upper_mixed": (
+            "Please request the agreed deposit before starting the project, "
+            "NECESITO UN ANTICIPO PARA EMPEZAR EL PROYECTO."
+        ),
+        "decomposed_short": "Disen\u0303a cata\u0301logo ra\u0301pido",
+        "abbreviation_padding": "Diseña catálogo rápido pdf ui ux api",
+        "iso_padding": "Diseña catálogo rápido ALL TRY RUB",
+        "identifier_padding": "Crea un sitio web ID1 ID2 ID3",
         "labelled_mixed": f"Client: {english} Notes: {spanish}",
         "two_labelled_mixed": f"Client name: Elena. Notes: {english} Message: {spanish}",
     }
@@ -707,6 +716,9 @@ def test_unresolved_auto_inputs_fail_without_generation_retry(
     ))
     assert session.status_code == HTTPStatus.OK
     assert session.json()["input_error"] == "language_source_unresolved"
+    assert session.json()["input_error_step_id"] == (
+        "detect_gaps" if kind in {"gap", "gap_empty"} else "compose_persuasive_text"
+    )
     assert session.json()["result_artifact_id"] is None
 
 

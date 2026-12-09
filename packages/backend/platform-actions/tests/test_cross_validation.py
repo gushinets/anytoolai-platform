@@ -25,6 +25,12 @@ from anytoolai_platform_actions.structured_llm.cross_validation import (
     ScoreMatchByRubricInputValidator,
     SynthesizeAngleCrossValidator,
 )
+from anytoolai_platform_actions.structured_llm.cross_validation._language import (
+    _language_evidence,
+    persuasive_language,
+    require_language,
+    source_language,
+)
 from anytoolai_platform_core.actions.input_validation import LanguageSourceUnresolvedError
 from anytoolai_platform_core.actions.runner import ActionInputValidationError
 from anytoolai_platform_core.structured_output.errors import StructuredOutputValidationError
@@ -2869,7 +2875,7 @@ def test_currency_only_notes_are_language_neutral(currency, case, amount) -> Non
     "Need a deposit of 15 000 eur before starting the agreed project",
     "Need a deposit of 15 000 EUR before starting the agreed project",
     "Please rub the surface gently before applying the protective coating.",
-    "Please try to confirm the payment.",
+    "Please try to confirm the agreed payment.",
     "All prices include tax and are shown in the final invoice.",
 ])
 def test_authored_prose_with_currency_like_tokens_does_not_use_ui_fallback(notes: str) -> None:
@@ -3057,7 +3063,7 @@ def test_all_iso_4217_codes_are_neutral_in_monetary_context() -> None:
                            f"{token}15000", f"+$15000 {token}"):
                 assert source_language(amount, field="notes") is None, amount
                 assert _language_evidence(f"Please pay {amount}.") == (
-                    f"Please pay {amount.replace(token, ' ')}."
+                    f"Please pay {amount.replace(token, ' ' * len(token))}."
                 ), amount
 
 
@@ -3419,7 +3425,8 @@ def test_confirmed_metadata_only_notes_use_fallback(notes):
     from anytoolai_platform_actions.structured_llm.cross_validation._language import persuasive_language
     context = {"notes": notes, "amount": "100 EUR", "due_date": "2026-12-08"}
     assert persuasive_language(context, {
-        "language_source_field": "notes", "fallback_language": "ru",
+        "language_source_field": "notes",
+        "language_source_metadata_fields": ["amount", "due_date"], "fallback_language": "ru",
     }) == "ru"
 
 
@@ -3443,7 +3450,8 @@ def test_ambiguous_source_never_inherits_metadata_or_fallback_language(notes):
     from anytoolai_platform_actions.structured_llm.cross_validation._language import persuasive_language
     with pytest.raises(LanguageSourceUnresolvedError) as exc:
         persuasive_language({"notes": notes, "amount": "100 EUR"}, {
-            "language_source_field": "notes", "fallback_language": "ru",
+            "language_source_field": "notes",
+            "language_source_metadata_fields": ["amount", "due_date"], "fallback_language": "ru",
         })
     assert "language_source_unresolved:notes" in exc.value.reason
 
@@ -3460,7 +3468,8 @@ def test_ambiguous_source_never_inherits_metadata_or_fallback_language(notes):
 def test_authored_source_language_survives_metadata(notes, expected):
     from anytoolai_platform_actions.structured_llm.cross_validation._language import persuasive_language
     assert persuasive_language({"notes": notes, "amount": "100 EUR"}, {
-        "language_source_field": "notes", "fallback_language": "de",
+        "language_source_field": "notes",
+        "language_source_metadata_fields": ["amount", "due_date"], "fallback_language": "de",
     }) == expected
 
 
@@ -3470,7 +3479,8 @@ def test_exact_typed_textual_metadata_duplicate_is_not_authored_language():
     context = {"notes": "Due date: Monday of next week. Amount: 100 EUR.",
                "due_date": "Monday of next week", "amount": "100 EUR"}
     assert persuasive_language(context, {
-        "language_source_field": "notes", "fallback_language": "ru",
+        "language_source_field": "notes",
+        "language_source_metadata_fields": ["amount", "due_date"], "fallback_language": "ru",
     }) == "ru"
 
 
@@ -3483,7 +3493,8 @@ def test_typed_metadata_and_record_values_keep_authored_language(notes, language
     from anytoolai_platform_actions.structured_llm.cross_validation._language import persuasive_language
     assert persuasive_language(
         {"notes": notes, "amount": "100 EUR", "due_date": "Monday of next week"},
-        {"language_source_field": "notes", "fallback_language": "ru"},
+        {"language_source_field": "notes",
+        "language_source_metadata_fields": ["amount", "due_date"], "fallback_language": "ru"},
     ) == language
 
 
@@ -3497,7 +3508,8 @@ def test_exact_typed_metadata_preserves_full_value_before_sentence_splitting(not
     from anytoolai_platform_actions.structured_llm.cross_validation._language import persuasive_language
     assert persuasive_language(
         {"notes": notes, "amount": "100 EUR", "due_date": date},
-        {"language_source_field": "notes", "fallback_language": "ru"},
+        {"language_source_field": "notes",
+        "language_source_metadata_fields": ["amount", "due_date"], "fallback_language": "ru"},
     ) == "ru"
 
 
@@ -3505,7 +3517,8 @@ def test_typed_duplicate_does_not_erase_linguistic_continuation():
     from anytoolai_platform_actions.structured_llm.cross_validation._language import persuasive_language
     assert persuasive_language(
         {"notes": "Amount: 100 EUR, necesito un anticipo para empezar el proyecto de diseño.", "amount": "100 EUR"},
-        {"language_source_field": "notes", "fallback_language": "ru"},
+        {"language_source_field": "notes",
+        "language_source_metadata_fields": ["amount", "due_date"], "fallback_language": "ru"},
     ) == "es"
 
 
@@ -3536,7 +3549,8 @@ def test_unconfirmed_typed_text_data_cannot_supply_or_fallback_language(notes):
     with pytest.raises(LanguageSourceUnresolvedError) as exc:
         persuasive_language(
             {"notes": notes, "due_date": "Friday", "amount": "100 EUR"},
-            {"language_source_field": "notes", "fallback_language": "ru"},
+            {"language_source_field": "notes",
+            "language_source_metadata_fields": ["amount", "due_date"], "fallback_language": "ru"},
         )
     assert "language_source_unresolved:notes" in exc.value.reason
 
@@ -3546,7 +3560,8 @@ def test_unconfirmed_typed_data_does_not_override_independent_authored_prose():
     assert persuasive_language(
         {"notes": "Due date: Monday of next week. Necesito un anticipo para empezar el proyecto de diseño.",
          "due_date": "Friday", "amount": "100 EUR"},
-        {"language_source_field": "notes", "fallback_language": "ru"},
+        {"language_source_field": "notes",
+        "language_source_metadata_fields": ["amount", "due_date"], "fallback_language": "ru"},
     ) == "es"
 
 
@@ -3640,3 +3655,60 @@ def test_gap_language_eligibility_is_independent_of_issue_count(profile, resolve
         assert exc.value.reason == "mixed_missing_input_and_ordinary_issues"
     else:
         validator.validate(input_payload=payload, output={"issues": issues})
+
+
+@pytest.mark.parametrize("field", ["notes", "task_text", "context"])
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+@pytest.mark.parametrize("source", [
+    "Please request the agreed payment before beginning the project. "
+    "NECESITO UN ANTICIPO PARA EMPEZAR EL PROYECTO.",
+    "Please request the agreed deposit before starting the project, "
+    "NECESITO UN ANTICIPO PARA EMPEZAR EL PROYECTO.",
+    "Please request the agreed deposit before starting the project, "
+    "Necesito un anticipo para empezar el proyecto.",
+    "Solicita anticipo para diseño gráfico",
+    "Diseña catálogo rápido",
+    "Diseñé catálogos técnicos",
+    "Diseña catálogo rápido pdf ui ux api",
+    "Diseña catálogo rápido ALL TRY RUB",
+    "Diseña catálogo rápido ACME1 ACME2 ACME3",
+    "Crea un sitio web ID1 ID2 ID3",
+    "Please try to confirm the payment.",
+])
+def test_canonical_source_eligibility_is_independent_of_case_padding_and_marks(field, form, source):
+    with pytest.raises(LanguageSourceUnresolvedError):
+        source_language(unicodedata.normalize(form, source), field=field)
+
+
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+def test_declared_metadata_is_canonical_but_undeclared_siblings_are_not_metadata(form):
+    date = unicodedata.normalize(form, "miércoles")
+    context = {"notes": "Due date: miércoles.", "due_date": date}
+    constraints = {"language_source_field": "notes", "fallback_language": "en"}
+    with pytest.raises(LanguageSourceUnresolvedError):
+        persuasive_language(context, constraints)
+    assert persuasive_language(context, {
+        **constraints, "language_source_metadata_fields": ["due_date"],
+    }) == "en"
+    with pytest.raises(LanguageSourceUnresolvedError):
+        persuasive_language({"task": "Tone: warm", "tone": "warm"}, {
+            "language_source_field": "task",
+        })
+
+
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+@pytest.mark.parametrize("upper", [False, True])
+def test_projected_output_retains_independent_foreign_authored_clauses(form, upper):
+    foreign = "Necesito un anticipo para empezar el proyecto de diseño."
+    if upper:
+        foreign = foreign.upper()
+    text = "Please confirm the payment currency. " + foreign
+    with pytest.raises(StructuredOutputValidationError):
+        require_language(unicodedata.normalize(form, text), "en", field="text")
+
+
+def test_role_masks_cannot_manufacture_amount_adjacency():
+    raw = 'try "example" 100'
+    grounded = 'try           100'
+    assert _language_evidence(raw, grounded=grounded) == grounded
+    assert _language_evidence('try 100') == '    100'

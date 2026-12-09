@@ -71,6 +71,11 @@
           "type": "string",
           "minLength": 1
         },
+        "language_source_metadata_fields": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1},
+          "uniqueItems": true
+        },
         "fallback_language": {
           "type": "string",
           "pattern": "^[a-z]{2}(-[A-Z]{2})?(?!\\n)$"

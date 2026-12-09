@@ -1321,3 +1321,90 @@ describe("ProposalAI missing source information (ANY-843)", () => {
     expect(onAttachEnd).not.toHaveBeenCalled();
   });
 });
+
+it("keeps independent source verdicts, including normalized reversion and direct form submit", async () => {
+  const { client, calls } = makeClient({
+    [ROUTES.RUNTIME_CONFIG]: [runtimeConfigResponse(IDS)],
+    [ROUTES.GUEST_IDENTITY]: [guestIdentityResponse()],
+    [ROUTES.QUOTA]: Array.from({ length: 8 }, () => quotaResponse(IDS, { limit_count: 10, remaining_count: 9 })),
+    [ROUTES.START]: [startResponse(), startResponse(), startResponse()],
+    [ROUTES.SESSION]: [
+      sessionResponse({ status: "failed", result_artifact_id: null, input_error: "language_source_unresolved", input_error_step_id: "detect_gaps" }),
+      sessionResponse({ status: "failed", result_artifact_id: null, input_error: "language_source_unresolved", input_error_step_id: "compose_persuasive_text" }),
+      sessionResponse(),
+    ],
+    [ROUTES.RESULT]: [resultResponse(IDS, { output: { text: PROPOSAL_TEXT } })],
+  });
+  render(<ProposalAIProduct client={client} />);
+  const profile = await screen.findByLabelText(/^Your experience and strengths/);
+  const task = screen.getByLabelText(/^Describe the task/);
+  const profileLanguage = screen.getByLabelText("Language of experience gaps");
+  const language = screen.getByLabelText("Proposal language");
+  const form = screen.getByRole("form", { name: "ProposalAI form" });
+  const submit = screen.getByRole("button", { name: "Generate proposal" }) as HTMLButtonElement;
+  const starts = () => calls.filter(call => call.key === ROUTES.START).length;
+  fireEvent.change(profile, { target: { value: "Diseñé catálogos" } });
+  fireEvent.change(task, { target: { value: "Need website" } });
+  fireEvent.click(submit);
+  await waitFor(() => expect(profileLanguage.getAttribute("aria-invalid")).toBe("true"));
+  expect(language.getAttribute("aria-invalid")).toBe("false");
+  fireEvent.change(language, { target: { value: "en" } });
+  fireEvent.change(profile, { target: { value: "  Disen\u0303e\u0301 cata\u0301logos\n" } });
+  fireEvent.click(screen.getByRole("radio", { name: "Confident & direct" }));
+  expect(submit.disabled).toBe(true);
+  fireEvent.submit(form);
+  expect(starts()).toBe(1);
+  fireEvent.change(language, { target: { value: "auto" } });
+  fireEvent.change(profileLanguage, { target: { value: "es" } });
+  fireEvent.click(submit);
+  await waitFor(() => expect(language.getAttribute("aria-invalid")).toBe("true"));
+  expect(profileLanguage.getAttribute("aria-invalid")).toBe("false");
+  fireEvent.change(profileLanguage, { target: { value: "auto" } });
+  expect(profileLanguage.getAttribute("aria-invalid")).toBe("true");
+  fireEvent.change(language, { target: { value: "en" } });
+  expect(submit.disabled).toBe(true);
+  fireEvent.submit(form);
+  expect(starts()).toBe(2);
+  fireEvent.change(profileLanguage, { target: { value: "es" } });
+  fireEvent.click(submit);
+  await screen.findByText(PROPOSAL_TEXT);
+  expect(starts()).toBe(3);
+});
+
+it.each([undefined, "unknown_step"])("keeps generic guidance for an old or unknown failure step (%s)", async (stepId) => {
+  const { client } = makeClient({
+    [ROUTES.RUNTIME_CONFIG]: [runtimeConfigResponse(IDS)],
+    [ROUTES.GUEST_IDENTITY]: [guestIdentityResponse()],
+    [ROUTES.QUOTA]: [quotaResponse(IDS), quotaResponse(IDS)],
+    [ROUTES.START]: [startResponse()],
+    [ROUTES.SESSION]: [sessionResponse({
+      status: "failed", result_artifact_id: null,
+      input_error: "language_source_unresolved", input_error_step_id: stepId,
+    })],
+  });
+  render(<ProposalAIProduct client={client} />);
+  fireEvent.change(await screen.findByLabelText(/^Describe the task/), { target: { value: "Need website" } });
+  fireEvent.change(screen.getByLabelText(/^Your experience and strengths/), { target: { value: "Freelancer" } });
+  fireEvent.click(screen.getByRole("button", { name: "Generate proposal" }));
+  await screen.findByText(/Could not determine the language/);
+  expect(screen.getByLabelText("Proposal language").getAttribute("aria-invalid")).toBe("false");
+  expect(screen.getByLabelText("Language of experience gaps").getAttribute("aria-invalid")).toBe("false");
+  expect((screen.getByRole("button", { name: "Generate proposal" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("does not invent a submitted baseline for a failed unowned attachment", async () => {
+  const { client, calls } = makeClient({
+    [ROUTES.RUNTIME_CONFIG]: [runtimeConfigResponse(IDS)],
+    [ROUTES.GUEST_IDENTITY]: [guestIdentityResponse()],
+    [ROUTES.QUOTA]: [quotaResponse(IDS), quotaResponse(IDS), quotaResponse(IDS)],
+    [ROUTES.SESSION]: Array.from({ length: 2 }, () => sessionResponse({
+      scenario_id: IDS.scenarioId, status: "failed", result_artifact_id: null,
+      input_error: "language_source_unresolved", input_error_step_id: "detect_gaps",
+    })),
+  });
+  render(<AttachedProposalAIProduct client={client} sessionId="session_1" />);
+  await screen.findByText(/Could not determine the language/);
+  expect(screen.getByLabelText("Language of experience gaps").getAttribute("aria-invalid")).toBe("false");
+  expect(calls.some(call => call.key === ROUTES.START)).toBe(false);
+  expect((screen.getByRole("button", { name: "Generate proposal" }) as HTMLButtonElement).disabled).toBe(false);
+});

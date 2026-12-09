@@ -85,7 +85,7 @@ export function parseScenarioSession(payload: unknown): ScenarioSession | null {
     return null;
   }
 
-  const { current_checkpoint_id: currentCheckpointId, scenario_id: scenarioId, input_error: inputError } = payload;
+  const { current_checkpoint_id: currentCheckpointId, scenario_id: scenarioId, input_error: inputError, input_error_step_id: inputErrorStepId } = payload;
   if (inputError != null && inputError !== "language_source_unresolved") {
     return null;
   }
@@ -100,6 +100,7 @@ export function parseScenarioSession(payload: unknown): ScenarioSession | null {
     ...snapshot,
     currentCheckpointId: currentCheckpointId ?? null,
     ...(inputError == null ? {} : { inputError }),
+    ...(inputError != null && typeof inputErrorStepId === "string" && inputErrorStepId.trim() ? { inputErrorStepId } : {}),
     ...(scenarioId === undefined ? {} : { scenarioId }),
   };
 }
@@ -113,6 +114,7 @@ type _ScenarioSessionResponseShapeCheck = AssertExactSchemaShape<
     current_checkpoint_id?: string | null;
     scenario_id: string;
     input_error?: "language_source_unresolved" | null;
+    input_error_step_id?: string | null;
     job_id: string | null;
     result_artifact_id?: string | null;
     scenario_session_id: string;

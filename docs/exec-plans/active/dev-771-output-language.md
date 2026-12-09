@@ -709,3 +709,92 @@ Final verification:
   production/corpus Ruff checks passed. No new dependencies, confidence
   threshold changes, fresh paid live acceptance or repository-wide
   full-check.
+
+
+## Fourteenth systematic review follow-up — 2026-12-09
+
+Owner requested brainstorm and approved all three decisions: explicit action
+metadata dependencies (Prepaid amount/due_date, Proposal none), actual
+normalized correction dependencies, and strict ambiguous ISO eligibility
+(non-qualifying tokens retained for substantive recognition). Three
+independent scouts confirmed all four reported issues plus adjacent
+lowercase-abbreviation padding, arbitrary sibling metadata and invalid
+configured resolver field failures. Native independent design review found
+one issue (NFC-equivalent metadata and UI comparison mismatch), the design
+was corrected, then reviewed as SHIP; formal Genie review skill unavailable.
+The owner authorized implementation. No new detector thresholds or dependencies.
+
+Plan:
+- One canonical NFC/mark-aware lexical evidence projection, closed neutral
+  facts, no broad case mask or repeated transforms of projected spans.
+  NFC copies of source and explicitly declared metadata for evidence-only
+  comparison; raw source/output grounding unchanged.
+- Explicit optional A06 metadata fields, existing Prepaid mapping declares
+  actual facts; stable typed input-error hierarchy with exercised source/
+  recovery shape errors, Atom Lab safe 422, existing terminal worker code.
+- Derive optional safe configured failed-step ID from existing durable
+  workflow state; no new persistence. Map to independent product-owned
+  normalized correction tuples with existing controls and visit rejection
+  state; preserve old/generic/transport and missing-input recovery.
+- Verify exact reports, adjacent cases, all prior corpus and worker/API/UI
+  regressions, saved 49/50 replay, generated contract, both browser suites.
+
+Implemented:
+- Source and output language analysis now share one mark-aware, NFC-normalized
+  evidence projection. It preserves arbitrary uppercase prose and only removes
+  positively identified neutral roles. Source eligibility counts complete lexical
+  words, not combining marks, ISO homographs or letter fragments inside numeric
+  identifiers. An adjacent probe showed that `Crea un sitio web ID1 ID2 ID3`
+  otherwise admitted an English target; the same lexical rule now covers that
+  case without new masks or thresholds. Grounded quote/name removal cannot
+  manufacture currency adjacency. The original source/output text is unchanged.
+- A06 opts in to explicitly configured metadata fields (default none), with
+  Prepaid declaring amount and due date. Exact canonical-equivalent duplicates
+  are compared in analysis only. Unrelated Proposal profile/tone values cannot
+  erase its task evidence. Input-dependent target validation is centralized;
+  unresolved sources and invalid configured fields are caller-correctable input
+  errors rather than generation retries or Atom Lab HTTP 500.
+- Failed scenario snapshots optionally expose the verified configured workflow
+  step ID, not a raw exception or input value. Existing durable state is the
+  authority; old, missing, ambiguous or malformed state keeps generic guidance.
+  The SDK and generated OpenAPI contract are backwards compatible.
+- Proposal task, Proposal profile and Prepaid notes each have their own rejected
+  normalized dependency tuple. Inline selector errors are accessible and retain
+  their verdict on irrelevant edits, NFC/whitespace-equivalent edits, reversion
+  and Prepaid mode remount. Explicit language or actual source dependencies can
+  correct the verdict. No fabricated input baseline for historical attachments.
+
+Final verification:
+- 5,306 backend tests passed on the final production implementation, covering
+  all earlier regression rounds and the existing 247-case calibration/holdout,
+  1,440-case breadth and 360-case metadata-invariance corpus. The exact new
+  comma/case/NFC/NFD cases passed separately (71 focused source/output cases
+  and four actual mapped worker cases); the final 97-case targeted run also
+  passed. The prior six-word sentence containing “try” is retained as an
+  unresolved boundary control and a longer authored variant remains accepted.
+- Full combined backend/Atom Lab run: 5,546 passed before the final lexical and
+  grounding refinements. Final A06 Atom Lab run/preset tests: nine passed;
+  the final three preset cases confirmed no new preset/version and no provider
+  calls. Broader neighboring product, runtime/API, executor tests: 242 passed;
+  final snapshot discriminator matrix: nine passed; atom runtime matrix:
+  13 passed.
+- All saved live output replayed offline: 49 texts and 50 gap descriptions,
+  zero failures. No new credentialed provider calls.
+- Full frontend suites: web-mirror 1,267 passed; CE-kit 427 passed. Typecheck
+  (web, SDK, both browser suites), frontend lint, OpenAPI/type drift, doctor,
+  config, architecture, docs and generated-docs checks passed.
+- Both complete browser suites passed with final production sources:
+  ProposalAI 12/12 and Client Update Writer 7/7. Both exercised actual worker
+  rejection and explicit correction; Proposal checks sequential A04/A06
+  errors, opposite selectors, tone and reversion; Prepaid checks amount/date
+  edits, reversion and mode remount. The initial Proposal suite's newly added
+  radio action timed out on the hidden input; clicking its existing visible
+  label fixed the test, and the entire suite passed on rerun. The imported
+  Python module, A06 schema and workflow hashes matched current host sources.
+  The isolated stack recorded only fake provider calls (78 across the initial
+  and final browser runs), then was stopped without deleting its database.
+- No new dependencies, detection thresholds, schema migrations or mapping DSL
+  features. Near-boundary ambiguous prose intentionally needs explicit language;
+  custom A06 callers relying on implicit sibling metadata must declare those
+  fields. Repository-wide full-check and fresh credentialed live acceptance
+  were not run.

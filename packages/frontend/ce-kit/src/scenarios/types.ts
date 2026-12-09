@@ -28,4 +28,5 @@ export type ScenarioSession = ScenarioSessionSnapshot & {
   scenarioId?: string;
   currentCheckpointId: string | null;
   inputError?: "language_source_unresolved";
+  inputErrorStepId?: string;
 };

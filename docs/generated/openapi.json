@@ -2688,6 +2688,17 @@
             ],
             "title": "Input Error"
           },
+          "input_error_step_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Error Step Id"
+          },
           "job_id": {
             "anyOf": [
               {

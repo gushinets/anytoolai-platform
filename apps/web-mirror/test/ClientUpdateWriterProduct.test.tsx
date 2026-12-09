@@ -1808,3 +1808,46 @@ it("replays the original Prepaid POST and idempotency key after switching UI lan
     ui_locale: "en",
   });
 });
+
+it("rechecks only actual Prepaid language dependencies after a rejected Auto source", async () => {
+  const ids = MODE_IDS.prepaid_request;
+  saveProductDraftScenario("client_update_writer", ids.scenarioId);
+  const { routes, queues } = bootAndHappyPathRoutes(ids, { text: "Please confirm the payment currency." });
+  const { client, calls } = makeClient({
+    ...queues,
+    [routes.RUNTIME_CONFIG]: [fullRuntimeConfigResponse(ids)],
+    [routes.QUOTA]: Array.from({ length: 6 }, () => quotaResponse(ids)),
+    [routes.START]: [startResponse(), startResponse()],
+    [routes.SESSION]: [
+      sessionResponse({ status: "failed", result_artifact_id: null, input_error: "language_source_unresolved", input_error_step_id: "compose_persuasive_text" }),
+      sessionResponse(),
+    ],
+  });
+  render(<ClientUpdateWriterProduct client={client} />);
+  const notes = await screen.findByLabelText("Billing notes");
+  const amount = screen.getByLabelText("Amount");
+  const date = screen.getByLabelText(/Due date/);
+  const language = screen.getByLabelText("Request language");
+  const submit = screen.getByRole("button", { name: "Write request" }) as HTMLButtonElement;
+  fireEvent.change(notes, { target: { value: "Diseña catálogo rápido" } });
+  fireEvent.change(amount, { target: { value: "10" } });
+  fireEvent.click(submit);
+  await waitFor(() => expect(language.getAttribute("aria-invalid")).toBe("true"));
+  fireEvent.change(notes, { target: { value: "  Disen\u0303a cata\u0301logo ra\u0301pido " } });
+  fireEvent.click(screen.getByRole("radio", { name: "warm" }));
+  expect(submit.disabled).toBe(true);
+  fireEvent.submit(submit.form!);
+  expect(calls.filter(call => call.key === routes.START)).toHaveLength(1);
+  for (const [field, replacement, original] of [[amount, "20", "10"], [date, "Friday", ""]] as const) {
+    fireEvent.change(field, { target: { value: replacement } });
+    expect(language.getAttribute("aria-invalid")).toBe("false");
+    expect(submit.disabled).toBe(false);
+    fireEvent.change(field, { target: { value: original } });
+    expect(language.getAttribute("aria-invalid")).toBe("true");
+    expect(submit.disabled).toBe(true);
+  }
+  fireEvent.change(language, { target: { value: "en" } });
+  fireEvent.click(submit);
+  await screen.findByText(byExactText("Please confirm the payment currency."));
+  expect(calls.filter(call => call.key === routes.START)).toHaveLength(2);
+});

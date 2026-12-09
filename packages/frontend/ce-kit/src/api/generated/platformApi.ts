@@ -1413,6 +1413,8 @@ export interface components {
             current_checkpoint_id?: string | null;
             /** Input Error */
             input_error?: "language_source_unresolved" | null;
+            /** Input Error Step Id */
+            input_error_step_id?: string | null;
             /** Job Id */
             job_id: string | null;
             /** Result Artifact Id */

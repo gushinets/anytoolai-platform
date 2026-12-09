@@ -72,6 +72,7 @@ class ScenarioSessionSnapshot:
     result_artifact_id: str | None = None
     current_checkpoint_id: str | None = None
     input_error: Literal["language_source_unresolved"] | None = None
+    input_error_step_id: str | None = None
 
 
 @dataclass(frozen=True)

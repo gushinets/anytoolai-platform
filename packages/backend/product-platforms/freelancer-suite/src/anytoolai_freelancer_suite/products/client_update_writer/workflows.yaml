@@ -42,6 +42,7 @@ workflows:
           # compose_reply_input's max_length/output_format.
           constraints.language: '?scenario.input.constraints.language'
           constraints.language_source_field: 'literal:"notes"'
+          constraints.language_source_metadata_fields: 'literal:["amount","due_date"]'
           constraints.fallback_language: '?scenario.input.ui_locale'
           constraints.length: '?scenario.input.constraints.max_length'
           constraints.format: '?scenario.input.constraints.output_format'

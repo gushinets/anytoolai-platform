@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import unicodedata
 from dataclasses import replace
 from http import HTTPStatus
 from pathlib import Path
@@ -1056,3 +1057,28 @@ def test_prepaid_mapped_source_identity_not_generated_greeting(notes, valid, inv
     validator.validate(input_payload=payload, output={"text": valid})
     with pytest.raises(StructuredOutputValidationError):
         validator.validate(input_payload=payload, output={"text": invalid})
+
+
+@pytest.mark.parametrize("notes_form", ["NFC", "NFD"])
+@pytest.mark.parametrize("fact_form", ["NFC", "NFD"])
+def test_prepaid_metadata_mapping_preserves_canonical_duplicate_and_raw_context(
+    notes_form, fact_form,
+):
+    registry = build_runtime(config_root=CONFIG_ROOT).config_registry
+    workflow = registry.get_workflow("client_update_writer.prepaid_request_v1")
+    assert workflow is not None
+    billing = {
+        "notes": unicodedata.normalize(notes_form, "Due date: miércoles. Amount: 100 EUR."),
+        "due_date": unicodedata.normalize(fact_form, "miércoles"),
+        "amount": "100 EUR",
+    }
+    payload = resolve_step_input(
+        input_mapping=workflow.steps[0].input_mapping,
+        scenario_input={"billing_context": billing, "ui_locale": "ru", "tone": "neutral"},
+        step_outputs={}, context={},
+    )
+    assert payload["context"] == billing
+    assert payload["constraints"]["language_source_metadata_fields"] == ["amount", "due_date"]
+    PersuasiveTextCrossValidator().validate(
+        input_payload=payload, output={"text": "Пожалуйста, уточните условия предоплаты."},
+    )

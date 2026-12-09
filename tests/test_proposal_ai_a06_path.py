@@ -427,3 +427,22 @@ def test_mapped_short_task_and_profile_have_independent_languages(
     with pytest.raises(StructuredOutputValidationError) as exc:
         validator.validate(input_payload=proposal_payload, output={"text": wrong_proposal})
     assert "language_mismatch" in exc.value.reason
+
+
+@pytest.mark.parametrize("task,profile", [
+    ("Tone: warm", "I am an experienced freelancer with relevant design experience."),
+    ("Freelancer positioning: Diseño", "Diseño"),
+])
+def test_proposal_task_language_does_not_inherit_sibling_field_roles(task, profile):
+    steps = yaml.safe_load(WORKFLOWS.read_text(encoding="utf-8"))["workflows"][0]["steps"]
+    for tone in ("warm", "firm"):
+        payload = resolve_step_input(
+            input_mapping=steps[1]["input_mapping"], scenario_input={
+                "task_text": task, "freelancer_positioning": profile, "tone": tone,
+            }, step_outputs={"detect_gaps": {"issues": []}}, context={},
+        )
+        assert "language_source_metadata_fields" not in payload["constraints"]
+        with pytest.raises(LanguageSourceUnresolvedError):
+            PersuasiveTextCrossValidator().validate(
+                input_payload=payload, output={"text": "I can discuss your project."},
+            )

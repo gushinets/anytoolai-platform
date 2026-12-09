@@ -495,6 +495,7 @@ class ScenarioSessionResponse(BaseModel):
     input_error: Literal["language_source_unresolved"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    input_error_step_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ResultArtifactResponse(BaseModel):

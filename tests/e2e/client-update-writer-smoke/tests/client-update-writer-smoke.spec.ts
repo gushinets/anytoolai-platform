@@ -186,6 +186,7 @@ test.describe("Prepaid Request language contract", () => {
 
   test("short billing notes fail in Auto and recover with an explicit request language", async ({ page }) => {
     const notes = "Request deposit.";
+    const starts = trackScenarioStarts(page, START_ROUTE_PATTERN);
     const submit = page.getByRole("button", { name: "Написать запрос" });
     await page.locator("#client-update-writer-billing-notes").fill(notes);
     await page.locator("#client-update-writer-billing-amount").fill("$500");
@@ -194,7 +195,25 @@ test.describe("Prepaid Request language contract", () => {
     await expect(submit).toBeDisabled();
     await expect(page.getByRole("button", { name: "Скопировать" })).toHaveCount(0);
     await expect(page.locator("#client-update-writer-billing-notes")).toHaveValue(notes);
-    await page.getByLabel("Язык запроса").selectOption("en");
+    const language = page.getByLabel("Язык запроса");
+    await expect(language).toHaveAttribute("aria-invalid", "true");
+    await page.locator('label[for="client-update-writer-tone-warm"]').click();
+    await expect(submit).toBeDisabled();
+    await page.locator('label[for="client-update-writer-tone-neutral"]').click();
+    await page.locator("#client-update-writer-billing-amount").fill("$600");
+    await expect(submit).toBeEnabled();
+    await page.locator("#client-update-writer-billing-amount").fill("$500");
+    await expect(submit).toBeDisabled();
+    await page.locator("#client-update-writer-billing-due-date").fill("Friday");
+    await expect(submit).toBeEnabled();
+    await page.locator("#client-update-writer-billing-due-date").fill("");
+    await expect(submit).toBeDisabled();
+    await page.locator('label:has(input[name="client-update-writer-mode"][value="update"])').click();
+    await page.locator('label:has(input[name="client-update-writer-mode"][value="prepaid_request"])').click();
+    await expect(language).toHaveAttribute("aria-invalid", "true");
+    await expect(submit).toBeDisabled();
+    expect(starts).toHaveLength(1);
+    await language.selectOption("en");
     const post = page.waitForRequest(request => request.method() === "POST" && START_ROUTE_PATTERN.test(request.url()));
     await submit.click();
     expect(((await post).postDataJSON() as { input: unknown }).input).toEqual({

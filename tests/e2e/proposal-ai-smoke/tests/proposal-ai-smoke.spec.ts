@@ -143,6 +143,7 @@ test.describe("ProposalAI web product", () => {
     // real fake provider can't be made to select it by content alone).
     // Preserve the exact short inputs from the prior failure. Auto must not
     // choose a guessed language, but explicitly selecting both targets must work.
+    const starts = trackScenarioStarts(page, START_ROUTE_PATTERN);
     await page.locator("#proposal-ai-task-text").fill("I need a website.");
     await page.locator("#proposal-ai-positioning").fill("I am a freelancer.");
     await page.getByRole("button", { name: "Generate proposal" }).click();
@@ -152,8 +153,30 @@ test.describe("ProposalAI web product", () => {
     await expect(page.getByRole("button", { name: "Copy" })).toHaveCount(0);
     await expect(page.locator("#proposal-ai-task-text")).toHaveValue("I need a website.");
     await expect(page.locator("#proposal-ai-positioning")).toHaveValue("I am a freelancer.");
-    await page.getByLabel("Proposal language").selectOption("en");
-    await page.getByLabel("Language of experience gaps").selectOption("en");
+    const proposalLanguage = page.getByLabel("Proposal language");
+    const profileLanguage = page.getByLabel("Language of experience gaps");
+    const submit = page.getByRole("button", { name: "Generate proposal" });
+    await expect(profileLanguage).toHaveAttribute("aria-invalid", "true");
+    await expect(proposalLanguage).toHaveAttribute("aria-invalid", "false");
+    await proposalLanguage.selectOption("en");
+    await expect(submit).toBeDisabled();
+    await page.locator('label[for="proposal-ai-tone-firm"]').click();
+    await expect(submit).toBeDisabled();
+    await proposalLanguage.selectOption("auto");
+    await expect(submit).toBeDisabled();
+    expect(starts).toHaveLength(1);
+
+    await profileLanguage.selectOption("en");
+    await submit.click();
+    await expect(proposalLanguage).toHaveAttribute("aria-invalid", "true", { timeout: 30_000 });
+    await expect(submit).toBeDisabled();
+    await expect(profileLanguage).toHaveAttribute("aria-invalid", "false");
+    await profileLanguage.selectOption("auto");
+    await expect(profileLanguage).toHaveAttribute("aria-invalid", "true");
+    await proposalLanguage.selectOption("en");
+    await expect(submit).toBeDisabled();
+    expect(starts).toHaveLength(2);
+    await profileLanguage.selectOption("en");
 
     await page.route("**/v1/results/**", async (route) => {
       const response = await route.fetch();

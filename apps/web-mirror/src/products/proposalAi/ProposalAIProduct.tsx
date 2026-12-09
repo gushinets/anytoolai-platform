@@ -264,11 +264,11 @@ function ProposalAIFields({ values, errors, disabled, onChange }: ProductFieldsP
 
       <OutputLanguageField id="proposal-ai-language" label={t("fields.languageLabel")}
         autoLabel={t("fields.languageAuto")} help={t("fields.languageHelp")}
-        value={values.language} disabled={disabled} onChange={value => onChange("language", value)}
+        value={values.language} error={errors.language} errorClassName={styles.error} disabled={disabled} onChange={value => onChange("language", value)}
         className={styles.fieldGroup} helpClassName={styles.help} />
       <OutputLanguageField id="proposal-ai-profile-language" label={t("fields.profileLanguageLabel")}
         autoLabel={t("fields.profileLanguageAuto")} help={t("fields.profileLanguageHelp")}
-        value={values.profileLanguage} disabled={disabled} onChange={value => onChange("profileLanguage", value)}
+        value={values.profileLanguage} error={errors.profileLanguage} errorClassName={styles.error} disabled={disabled} onChange={value => onChange("profileLanguage", value)}
         className={styles.fieldGroup} helpClassName={styles.help} />
 
       <fieldset className={styles.toneGroup} role="radiogroup">
@@ -312,6 +312,10 @@ export const proposalAiDefinition: ProductDefinition<ProposalAIValues, ProposalA
   draft: { parseValues: parseDraftValues },
   validate,
   normalizeValues,
+  languageCorrection: {
+    detect_gaps: { field: "profileLanguage", dependsOn: ["freelancerPositioning", "profileLanguage"] },
+    compose_persuasive_text: { field: "language", dependsOn: ["taskText", "language"] },
+  },
   parseInputValues,
   recoverLegacyInput,
   toInput: (values) => {
