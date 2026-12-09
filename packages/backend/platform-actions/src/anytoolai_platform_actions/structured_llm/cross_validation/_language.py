@@ -158,14 +158,17 @@ def _amount_code(text: str, match: re.Match[str]) -> bool:
     )
 
 
-def _low_information(text: str) -> bool:
+def _neutral_word(text: str, match: re.Match[str]) -> bool:
     # Bare lowercase code-like words (e.g. "all", "try") are not proof of noise.
-    return all(
-        _KEYBOARD_RUN.fullmatch(match.group())
+    return (
+        _KEYBOARD_RUN.fullmatch(match.group()) is not None
         or (_is_currency_code(match.group()) and match.group().isupper())
         or _amount_code(text, match)
-        for match in _WORD.finditer(text)
     )
+
+
+def _low_information(text: str) -> bool:
+    return all(_neutral_word(text, match) for match in _WORD.finditer(text))
 
 
 def _structured_data_value(token: str) -> str | None:
@@ -219,7 +222,10 @@ def _language_evidence(text: str) -> str:
 def _source_language_evidence(text: str) -> str:
     # Keep record boundaries intact. Project each evidence value, not its
     # enclosing field, so identifier-only authored content remains unresolved.
-    return _language_evidence(_without_neutral_identifiers(text, (text,)))
+    cleaned = _without_neutral_identifiers(text, (text,))
+    return _language_evidence(_WORD.sub(
+        lambda match: " " if _neutral_word(cleaned, match) else match.group(), cleaned,
+    ))
 
 
 def _decisive_primary(scores: list[ConfidenceValue], *, short_passage: bool) -> str | None:
@@ -341,6 +347,21 @@ def _without_context_duplicates(text: str, fields: Mapping[str, str]) -> str:
     return text
 
 
+def _unanchored_entry(
+    entry: str, key: str | None, value: str,
+) -> tuple[str, set[str | None]]:
+    # Without a declared record, a colon can introduce a header or continue
+    # prose. An independently identifiable prefix can remain prose, but an
+    # unresolved prefix cannot pad an unresolved value into eligibility.
+    if key is None or _low_information(value):
+        return entry, set()
+    prefix_language = _identify_source(key)
+    return (
+        entry if prefix_language is not None else value,
+        {prefix_language, _identify_source(value)},
+    )
+
+
 def _source_evidence(text: str, fields: Mapping[str, str]) -> _SourceEvidence:
     if _low_information(text):
         return _SourceState.NO_EVIDENCE
@@ -373,11 +394,20 @@ def _source_evidence(text: str, fields: Mapping[str, str]) -> _SourceEvidence:
     ):
         return _SourceState.UNRESOLVED
     evidence = _text_evidence(authored)
-    if isinstance(evidence, str) and len(entries) > 1:
-        # Independent substantive passages can contradict a whole-text vote.
-        # Short, unresolved fragments do not supply an alternative language.
-        votes = {_identify_source(entry) for entry, _, _, _ in entries} - {None}
-        if votes - {evidence}:
+    if isinstance(evidence, str):
+        values = []
+        votes = set()
+        for entry, key, value, _ in entries:
+            projected, independent = _unanchored_entry(entry, key, value)
+            values.append(projected)
+            votes.update(independent)
+            votes.add(_identify_source(entry))
+        # Independently identifiable spans must agree, even when the whole
+        # source would otherwise select a dominant language.
+        if (
+            values != [entry for entry, _, _, _ in entries]
+            and _text_evidence("\n".join(values)) != evidence
+        ) or votes - {None, evidence}:
             return _SourceState.UNRESOLVED
     return evidence
 
@@ -507,6 +537,7 @@ def _record_evidence(
 ) -> _SourceEvidence:
     candidates: list[tuple[int, bool, _SourceEvidence]] = []
     speaker_evidence: list[_SourceEvidence] = []
+    independent_languages: set[str | None] = set()
     unresolved_data = False
     for entry, raw_key, field_value, inner_colon in entries:
         typed = raw_key is not None and _field_key(raw_key) in fields
@@ -518,17 +549,16 @@ def _record_evidence(
         ):
             unresolved_data = True
             continue
-        value = field_value if labelled else entry
+        if labelled:
+            value = field_value
+        else:
+            value, independent = _unanchored_entry(entry, raw_key, field_value)
+            independent_languages.update(independent)
         evidence = _text_evidence(value)
         if evidence is _SourceState.NO_EVIDENCE:
             # A multiword unknown key could itself be prose. In a declared
             # record it cannot vote against a speaker, nor prove absence alone.
             unresolved_data |= labelled and not typed and not raw_key.isidentifier()
-            continue
-        if typed:
-            # The declared data field differs from the structured value and
-            # contains words. It is neither positive absence nor authored prose.
-            unresolved_data = True
             continue
         size = len(_WORD.findall(_source_language_evidence(value)))
         field_match = _CLIENT_OR_NAME_FIELD.match(entry)
@@ -543,14 +573,17 @@ def _record_evidence(
                 if initial_language is None or evidence != initial_language:
                     return _SourceState.UNRESOLVED
             speaker_evidence.append(evidence)
-        candidates.append((size, speaker or not labelled, evidence))
+        # Unconfirmed typed values may contradict authored prose, but cannot
+        # establish the target on their own. Unknown labels do not weaken prose.
+        candidates.append((size, not typed, evidence))
     if not candidates:
         return _SourceState.UNRESOLVED if unresolved_data else _SourceState.NO_EVIDENCE
-    return _select_record_evidence(candidates, speaker_evidence)
+    return _select_record_evidence(candidates, speaker_evidence, independent_languages)
 
 
 def _select_record_evidence(
     candidates: list[tuple[int, bool, _SourceEvidence]], speaker_evidence: list[_SourceEvidence],
+    independent_languages: set[str | None],
 ) -> _SourceEvidence:
     # Every independent speaker value must agree, not merely those whose
     # language happened to be identifiable.
@@ -558,28 +591,21 @@ def _select_record_evidence(
         _SourceState.UNRESOLVED in speaker_evidence or len(set(speaker_evidence)) > 1
     ):
         return _SourceState.UNRESOLVED
-    # Unlabelled continuations are primary prose too, not weaker metadata.
-    primary_languages = {
-        evidence for _, primary, evidence in candidates if primary and isinstance(evidence, str)
-    }
-    if len(primary_languages) > 1:
-        return _SourceState.UNRESOLVED
-    # Use the strongest independently identified content; never promote an
-    # unresolved token by aggregating it with other ambiguous data.
-    longest = max(size for size, _, _ in candidates)
-    strongest = [(primary, evidence) for size, primary, evidence in candidates if size == longest]
-    languages = {evidence for _, evidence in strongest if isinstance(evidence, str)}
+    # Every retained authored value participates, including labelled fields
+    # and unconfirmed typed data. Only positive neutral evidence was excluded.
+    languages = {evidence for _, _, evidence in candidates if isinstance(evidence, str)}
+    languages.update(language for language in independent_languages if language is not None)
     if len(languages) != 1:
         return _SourceState.UNRESOLVED
-    language = next(iter(languages))
-    # A secondary field cannot supply a language contradicted or left unresolved
-    # by primary prose. Require a positive primary vote if one is needed.
-    if (
-        not any(primary and evidence == language for primary, evidence in strongest)
-        and any(primary and evidence != language for _, primary, evidence in candidates)
-    ):
+    eligible = [(size, evidence) for size, can_select, evidence in candidates if can_select]
+    if not eligible:
         return _SourceState.UNRESOLVED
-    return language
+    # Never promote unresolved tokens by aggregating them or letting a
+    # mismatched structured value decide a target.
+    longest = max(size for size, _ in eligible)
+    strongest = {evidence for size, evidence in eligible if size == longest}
+    language = next(iter(languages))
+    return language if language in strongest else _SourceState.UNRESOLVED
 
 
 def _bounded_value_pattern(values: Iterable[str]) -> re.Pattern[str]:

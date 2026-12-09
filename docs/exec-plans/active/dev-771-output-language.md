@@ -570,3 +570,63 @@ Implementation and results:
   contained 43 fake provider calls only; the stack was stopped, retaining
   its volume. No fresh paid live runs or whole-repository full-check were
   performed.
+
+## Twelfth systematic review follow-up — 2026-12-09
+
+All three findings reproduced on 8ab0fd1a using the pinned detectors and
+actual ProposalAI A04/A06 and Prepaid A06 mappings. A noisy short Spanish
+source selected English and accepted English output in all three paths;
+English/Spanish record continuations selected English if the Spanish
+passage had an unknown field label. A schema-valid out-of-taxonomy A04
+category was incorrectly treated as a terminal input error.
+
+Plan: use the same positive neutral-word predicate for low-information
+classification and source evidence projection before counting or detection.
+Within records, keep every unconfirmed authored value in the conflict
+decision, independent of labels or length; exact structured duplicates and
+positive neutral values remain excluded, and unconfirmed typed values
+cannot decide the target alone. Validate all A04 entries, category membership,
+description structure and evidence before classifying the outcome, so only a
+valid ordinary outcome can cause a terminal language-input error. Preserve
+notice-only recovery and retries for repairable model output. No confidence
+or dependency changes. Add metamorphic source/record coverage, all three
+mapped worker paths, invalid-output retry controls, prior regression/corpus
+replay and both complete browser smoke suites.
+
+
+Implementation: the shared neutral-word predicate is used both for positive
+absence and for projection before the source word count and detector. Unknown
+labels in a declared record no longer subordinate authored values; every
+independent positive vote, including a conflicting unconfirmed typed value,
+must agree. A typed mismatch cannot supply the target alone. In a source
+without a declared record, a potentially structural prefix that has no
+independent language evidence cannot pad a short value. The same projection
+is used alongside typed fields. Independently identifiable natural prose
+before a colon remains eligible; this does not attempt arbitrary semantic
+label inference from unanchored long prose. Both true textual continuations
+and neutral amounts, identifiers and links have regression controls.
+A04 completes the output-only validation phase and rejects mixed notice/gap
+categories before asking whether a valid outcome is eligible for Auto.
+
+The final regression sweep passed 4,709 backend/API/schema/product tests,
+including all preceding rounds, a 2,673-case source/output suite, the frozen
+247-case calibration/holdout corpus, 1,440-case short-source breadth matrix
+and new metamorphic controls. Thirty-three real API/worker regression cases
+cover 24 combinations of the three mapped paths (including empty A04), and
+nine invalid-output repair cases. Invalid taxonomy, ungrounded evidence and
+mixed categories are retryable; corrected missing-only notices publish the
+internal field guidance after two A04 calls and one A06 call, while corrected
+ordinary/empty outcomes terminate with no A06 call. Valid unresolved initial
+outcomes still have only one A04 call or zero Prepaid calls. All 33 structured
+executor tests passed with PostgreSQL, as did all eight kernel stored-result
+and composite matrix tests. All 49 saved live texts and 50 gaps replayed.
+Doctor, changed production/corpus Ruff, config, architecture, docs and
+generated-docs checks passed.
+The remaining A04 product consumers (Acceptance Builder, Brief Decoder and
+Send Ready) passed all 147 API/worker tests. Both complete Playwright suites
+passed on the final source version: ProposalAI 12/12 and Client Update Writer
+7/7, with no skipped or flaky cases. The imported validator hashes were
+verified after restarting the isolated fake-provider stack. Its ledger held
+86 fake calls across the two smoke iterations (43 per iteration); no paid
+provider calls. The stack was stopped without deleting the database volume.
+Fresh paid live acceptance and repository-wide full-check were not run.

@@ -76,3 +76,111 @@ def test_same_language_continuation_and_short_fragment_do_not_conflict(labelled)
         "The balance is due when the project is complete. Thank you."
     )
     assert source_language(source, field="notes") == "en"
+
+
+@pytest.mark.parametrize(("source", "expected"), [
+    ("Request deposit", None),
+    ("Crea un sitio web", None),
+    ("Предоплата за презентацию", None),
+    ("Solicite el anticipo", None),
+    ("Please request the deposit before starting the work", "en"),
+    ("Necesito un anticipo para empezar el proyecto", "es"),
+    ("Пожалуйста, запросите предоплату перед началом работы над проектом", "ru"),
+])
+@pytest.mark.parametrize("noise", [
+    "asdf qwerty zxcv asdf",
+    "ФЫВА ЙЦУК ФЫВАПРОЛДЖ ЙЦУКЕНГШЩЗ",
+    "USD 100 EUR 200 rub 300 qwertyuiop",
+])
+@pytest.mark.parametrize("prefix", ["", "Client: ", "Client name: Elena. Notes: "])
+@pytest.mark.parametrize("position", ["before", "after", "middle"])
+def test_positive_neutral_padding_cannot_supply_or_change_language(
+    source, expected, noise, prefix, position,
+):
+    words = source.split(" ", 1)
+    padded = {
+        "before": f"{noise} {source}",
+        "after": f"{source} {noise}",
+        "middle": f"{words[0]} {noise} {words[1]}",
+    }[position]
+    text = prefix + padded
+    if expected is None:
+        with pytest.raises(LanguageSourceUnresolvedError):
+            source_language(text, field="notes")
+    else:
+        assert source_language(text, field="notes") == expected
+
+
+@pytest.mark.parametrize("noise", [
+    "asdf qwerty zxcv", "ФЫВА ЙЦУК ФЫВАПРОЛДЖ", "100 USD 20 Eur",
+])
+@pytest.mark.parametrize("prefix", ["", "Client: ", "Client name: Elena. Notes: "])
+def test_positive_neutral_only_source_still_permits_fallback(noise, prefix):
+    assert source_language(prefix + noise, field="notes") is None
+
+
+@pytest.mark.parametrize("labels", [
+    ("Client: ", "Notes: "),
+    ("Client name: Elena. Notes: ", "Message: "),
+    ("Client name: Elena. Some unknown label: ", "Other label: "),
+    ("Client: ", "Message: "),
+])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("separator", [". ", "; ", "\n"])
+def test_labelled_authored_values_participate_in_conflict_check(labels, reverse, separator):
+    passages = (
+        "Please request the deposit before starting the work",
+        "Necesito un anticipo para empezar el proyecto",
+    )
+    if reverse:
+        passages = passages[::-1]
+    source = labels[0] + passages[0] + separator + labels[1] + passages[1]
+    with pytest.raises(LanguageSourceUnresolvedError):
+        source_language(source, field="notes")
+    assert source_language(source, field="notes", explicit="en") == "en"
+
+
+def test_unconfirmed_typed_text_cannot_hide_a_conflict_or_supply_a_target():
+    english = "Please request the deposit before starting the work."
+    spanish = "Necesito un anticipo para empezar el proyecto"
+    source = f"Client: {english} Due date: {spanish}."
+    with pytest.raises(LanguageSourceUnresolvedError):
+        source_language(source, field="notes", context_fields={"due_date": "Friday"})
+    with pytest.raises(LanguageSourceUnresolvedError):
+        source_language(
+            f"Due date: {spanish}.", field="notes", context_fields={"due_date": "Friday"},
+        )
+    # Only an exact duplicate of structured data may remove independently identified text.
+    assert source_language(source, field="notes", context_fields={"due_date": spanish}) == "en"
+
+
+@pytest.mark.parametrize("header", ["Notes", "Notes for the client", "Description of the project"])
+@pytest.mark.parametrize("anchor", ["", "Amount: 100 EUR. ", "Client name: Elena. "])
+def test_possible_record_header_cannot_pad_short_authored_value(header, anchor):
+    with pytest.raises(LanguageSourceUnresolvedError):
+        source_language(
+            f"{anchor}{header}: Crea un sitio web nuevo", field="notes",
+            context_fields={"amount": "100 EUR"},
+        )
+
+
+@pytest.mark.parametrize("suffix", [
+    "UX/UI", "100 EUR", "user flows", "WordPress", "https://paypal.me/Anna",
+])
+@pytest.mark.parametrize("anchor", ["", "Amount: 100 EUR. ", "Due date: Monday of next week. "])
+def test_substantive_unanchored_prose_before_colon_remains_language_evidence(suffix, anchor):
+    assert source_language(
+        f"{anchor}Please review the site before development: {suffix}.", field="notes",
+        context_fields={"amount": "100 EUR", "due_date": "Friday"},
+    ) == "en"
+
+
+@pytest.mark.parametrize("source", [
+    "Request deposit asdf asdf asdf asdf",
+    "Crea un sitio web asdf qwerty zxcv asdf",
+    "Предоплата за презентацию asdf asdf asdf asdf",
+    "Solicite el anticipo qwerty qwerty qwerty qwerty",
+])
+def test_exact_noise_padded_review_sources_require_explicit_selection(source):
+    with pytest.raises(LanguageSourceUnresolvedError):
+        source_language(source, field="notes")

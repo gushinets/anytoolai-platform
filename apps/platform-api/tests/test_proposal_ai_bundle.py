@@ -619,26 +619,36 @@ def test_wrong_language_is_retried_before_result_publication(
 
 
 @pytest.mark.parametrize("kind", ["gap", "gap_empty", "proposal", "prepaid"])
-@pytest.mark.parametrize("mixed", [False, True])
+@pytest.mark.parametrize("source_case", [
+    "short", "mixed", "noise_padded", "labelled_mixed", "two_labelled_mixed", "header_padded",
+])
 def test_unresolved_auto_inputs_fail_without_generation_retry(
-    app: Any, request_platform_api, session_factory: SessionFactory, kind: str, mixed: bool,
+    app: Any, request_platform_api, session_factory: SessionFactory, kind: str, source_case: str,
 ) -> None:
-    mixed_source = (
-        "Client: Please request the deposit before starting the work. "
-        "Necesito un anticipo para empezar el proyecto."
-    )
+    english = "Please request the deposit before starting the work."
+    spanish = "Necesito un anticipo para empezar el proyecto."
+    sources = {
+        "mixed": f"Client: {english} {spanish}",
+        "noise_padded": "Crea un sitio web asdf qwerty zxcv asdf",
+        "header_padded": "Notes for the client: Crea un sitio web",
+        "labelled_mixed": f"Client: {english} Notes: {spanish}",
+        "two_labelled_mixed": f"Client name: Elena. Notes: {english} Message: {spanish}",
+    }
+    source = sources.get(source_case)
     if kind == "prepaid":
         product, scenario = "client_update_writer", "client_update_writer.prepaid_request_v1"
-        inputs = {"billing_context": {"notes": mixed_source if mixed else "Crea sitio en Shopify",
+        if source_case == "noise_padded":
+            source = "Solicite el anticipo qwerty qwerty qwerty qwerty"
+        inputs = {"billing_context": {"notes": source or "Crea sitio en Shopify",
                                       "amount": "100 EUR"},
                   "tone": "neutral", "ui_locale": "en"}
     else:
         product, scenario = "proposal_ai", "proposal_ai.generate_v1"
         inputs = {
             "result_contract": RESULT_CONTRACT,
-            "task_text": (mixed_source if mixed else "Перенесите сайт на Shopify")
+            "task_text": (source or "Перенесите сайт на Shopify")
                          if kind == "proposal" else "The project requires experience with HubSpot CRM.",
-            "freelancer_positioning": mixed_source if mixed and kind != "proposal"
+            "freelancer_positioning": source if source and kind != "proposal"
                                       else "I use browser devtools.",
             **({"profile_language": "en"} if kind == "proposal" else {}),
         }
@@ -837,3 +847,77 @@ def test_proposal_missing_profile_recovery_reaches_localized_field_result(
     assert response.status_code == HTTPStatus.OK
     assert response.json()["output"] == {"gaps": gaps, "text": request_text}
     assert _provider_call_count(session_factory, job_id=started["job_id"]) == 2
+
+
+@pytest.mark.parametrize("invalid", ["category", "evidence", "mixed"])
+@pytest.mark.parametrize("corrected", ["notice", "ordinary", "empty"])
+def test_a04_repairs_invalid_output_before_classifying_unresolved_profile(
+    app: Any, request_platform_api, session_factory: SessionFactory, invalid: str, corrected: str,
+) -> None:
+    started = _start(app, request_platform_api, input_payload={
+        "task_text": "The project requires experience with HubSpot CRM for a customer integration.",
+        "freelancer_positioning": "website",
+    })
+    gap = {"category": "experience_gap", "severity": "high",
+           "description": "No experience with HubSpot CRM is stated.", "evidence": "HubSpot CRM"}
+    notice = {"category": "missing_profile_information", "severity": "high",
+              "description": "Add information about your skills or experience."}
+    invalid_issue, reason = {
+        "category": ({**gap, "category": "bogus"}, "category_not_in_taxonomy:bogus"),
+        "evidence": ({**gap, "evidence": "unrelated text"}, "issue_evidence_must_be_contiguous_source_excerpt"),
+        "mixed": (notice, "mixed_missing_input_and_ordinary_issues"),
+    }[invalid]
+    corrected_issues = {"notice": [notice], "ordinary": [gap], "empty": []}[corrected]
+    text = "Please add information about your professional experience and skills."
+
+    class RepairAdapter(FakeProviderAdapter):
+        async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:
+            if request.action_type == "text.detect_issues_by_taxonomy":
+                if request.semantic_attempt_index == 1:
+                    # A later invalid entry must be validated even if the first
+                    # ordinary gap encounters an unresolved profile.
+                    output = {"issues": [gap, invalid_issue]}
+                else:
+                    assert reason in str(request.messages)
+                    output = {"issues": corrected_issues}
+            else:
+                assert corrected == "notice", "Only a valid missing-only notice may reach A06"
+                output = {"text": text}
+            return ProviderResponse(
+                provider_policy_ref=request.provider_policy_ref, provider=request.provider,
+                model=request.model, output_text=json.dumps(output),
+            )
+
+    registry = app.state.runtime.config_registry
+    policy = registry.get_provider_policy("default_fake_provider_v1")
+    assert policy is not None
+    retry = policy.retry_policy
+    registry = replace(registry, provider_policies={
+        **registry.provider_policies,
+        policy.provider_policy_ref: replace(policy, retry_policy=replace(
+            retry, validation=replace(retry.validation, max_attempts=2),
+            hard_limits=replace(retry.hard_limits, max_physical_provider_calls_per_action=2),
+        )),
+    })
+    worker = build_worker(
+        session_factory=session_factory, config_registry=registry,
+        provider_adapters={"fake": RepairAdapter()},
+    )
+    try:
+        processed = asyncio.run(worker.process_next_job())
+    finally:
+        worker.dispose()
+    assert processed is not None
+    if corrected == "notice":
+        assert processed.status is JobStatus.succeeded
+        result = asyncio.run(request_platform_api(
+            app, "GET", f"/v1/results/{processed.result_artifact_id}", request_id="req_repaired_result",
+        ))
+        assert result.status_code == HTTPStatus.OK
+        assert result.json()["output"] == {"gaps": [notice], "text": text}
+        assert _provider_call_count(session_factory, job_id=started["job_id"]) == 3
+    else:
+        assert processed.status is JobStatus.failed
+        assert processed.error_code == "language_source_unresolved"
+        assert processed.result_artifact_id is None
+        assert _provider_call_count(session_factory, job_id=started["job_id"]) == 2

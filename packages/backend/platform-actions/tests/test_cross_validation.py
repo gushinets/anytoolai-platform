@@ -2810,10 +2810,12 @@ def test_missing_task_notice_uses_task_language_when_profile_is_unresolved(
     notice = {"category": "missing_task_description", "severity": "high", "description": description}
     validator.validate(input_payload=payload, output={"issues": [notice]})
     other = {**notice, "category": "experience_gap"}
-    for issues in ([other], [notice, other]):
-        with pytest.raises(LanguageSourceUnresolvedError) as exc:
-            validator.validate(input_payload=payload, output={"issues": issues})
-        assert "language_source_unresolved:context" in exc.value.reason
+    with pytest.raises(LanguageSourceUnresolvedError) as exc:
+        validator.validate(input_payload=payload, output={"issues": [other]})
+    assert "language_source_unresolved:context" in exc.value.reason
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        validator.validate(input_payload=payload, output={"issues": [notice, other]})
+    assert exc.value.reason == "mixed_missing_input_and_ordinary_issues"
     with pytest.raises(StructuredOutputValidationError):
         validator.validate(
             input_payload=payload,
@@ -3255,12 +3257,13 @@ def test_unresolved_profile_recovers_for_all_missing_input_notices(task, categor
               for category in categories]
     validator = DetectIssuesByTaxonomyCrossValidator()
     validator.validate(input_payload=payload, output={"issues": issues})
-    with pytest.raises(LanguageSourceUnresolvedError):
+    with pytest.raises(StructuredOutputValidationError) as exc:
         validator.validate(
             input_payload=payload,
             output={"issues": [*issues, {"category": "experience_gap", "severity": "high",
                                         "description": "No experience is described."}]},
         )
+    assert exc.value.reason == "mixed_missing_input_and_ordinary_issues"
     wrong = [{**issue, "description": "Por favor, describe tu experiencia profesional."}
              for issue in issues]
     with pytest.raises(StructuredOutputValidationError):
@@ -3617,7 +3620,7 @@ def test_gap_language_eligibility_is_independent_of_issue_count(profile, resolve
               "description": "Add information about your skills or experience."}
     issues = {"empty": [], "ordinary": [gap], "notice": [notice], "mixed": [gap, notice]}[outcome]
     validator = DetectIssuesByTaxonomyCrossValidator()
-    if outcome != "notice" and not (resolved or explicit):
+    if outcome in ("empty", "ordinary") and not (resolved or explicit):
         with pytest.raises(LanguageSourceUnresolvedError):
             validator.validate(input_payload=payload, output={"issues": issues})
     elif outcome == "mixed":
