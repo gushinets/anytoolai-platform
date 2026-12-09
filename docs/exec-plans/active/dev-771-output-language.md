@@ -798,3 +798,112 @@ Final verification:
   custom A06 callers relying on implicit sibling metadata must declare those
   fields. Repository-wide full-check and fresh credentialed live acceptance
   were not run.
+
+## Fifteenth review follow-up — contextual adjudication (owner approved)
+
+All three issues reproduce at 6f90342b: P02's grounded WCAG reference is
+rejected (also PCI DSS 4.0, B2B, A11Y); both cross-normalization directions
+of François are rejected; an arbitrary generic A04 taxonomy unexpectedly
+inherits Proposal notice exclusivity. A Spanish imperative PAGA 2.2 YA
+shares WCAG's lexical shape. A single additional identifier regex or
+detector agreement rule cannot establish semantic role. The owner chose
+conditional independent contextual verification over the closed quotation-only
+contract, accepting extra provider cost/latency.
+
+Design:
+- Preserve independent target selection, explicit language and three source
+  states. For output, require positive whole-result authored language; check
+  independent passages/clauses. A disputed short, source-grounded literal
+  fragment is a *pending contextual check*, not successful validation.
+  Substantive mismatches, ungrounded conflicts, identifier-only output and
+  all existing schema/grounding errors remain hard failures. Accumulate
+  every pending fragment across the action, without ignoring later errors.
+  Stateless direct validation still fails closed on pending checks.
+- Human text comparison/role extraction uses NFC at its entry (including
+  greeting/signature names and A04 evidence normalization). Opaque URLs,
+  email, and paths must match their exact raw representations. Preserve
+  original payload/output values and do not manufacture neutral roles by
+  masking adjacent spans.
+- Explicit generic notice category group on A04; mixed categories prohibited
+  only when configured, independently of language opt-in. Proposal maps
+  its two notice categories. Generic A06 recovery retains existing
+  single-category behavior; a new explicit alternative group supports
+  notice-only recovery, including unresolved sources. Both real mappings
+  declare the group, no product names in generic validators.
+- In the existing structured executor, product action configs opt in to
+  contextual review. PydanticAI handles local hard errors/retries as today;
+  a schema-valid candidate with pending checks can leave the generation
+  loop provisionally. Before finalization/persistence, make **at most one**
+  independent reviewer request per action, aggregating all disputed
+  literals; no hidden retries, no replay in finalizer. A bounded,
+  structured decision must affirm the neutral-data role for **every**
+  enumerated candidate. Negative/unknown/missing/duplicate/malformed
+  verdicts, over-limit batch or unavailable reviewer fail closed; a rejected
+  independent review ends this action (no extra generation retry/data
+  release). The finalizer re-runs local validation and permits a pending
+  result only if the exact normalized output and all review requirements
+  match the one successful action-local approval. Normal non-opted
+  actions do not change. No new workflow DSL or database state.
+- The reviewer uses a configured backend policy and fixed independent
+  prompt, not frontend or user-supplied model selection. The generation
+  policy names the corresponding fake/live reviewer policy. Use the same
+  action_run_id, last semantic attempt id, explicit fixture key and
+  review-purpose ledger metadata; cap reviewer transport at one with no
+  fallback. Total physical calls cannot exceed original generation hard
+  cap + one review (reviewer's configured cap also applies); no new
+  generation capacity. The existing gateway provides ledger rows and
+  cancellation/error recovery; no direct provider SDK. Production policy
+  is separately configured; model quality comparison requires live eval.
+- Independent contrastive tests from actual fixtures and separately authored
+  foreign/prose controls, all three mapped paths, name/quote NFC/NFD
+  cross-product, raw opaque identity, generic A04 group/language orthogonality,
+  and real worker/executor proof of complete accepted review, rejected or
+  incomplete review, hard-error precedence, call budget and final artifact.
+  Run all historic regression sets, saved live replay and both browser
+  suites. Fresh paid evidence only after authorization.
+
+Independent builder review: SHIP after addressing generator provenance in
+normal/debug artifacts and reconstructed action runs, exact per-item verdict
+coverage/duplicate-key rejection, raw opaque identity, hard-error precedence,
+and failure/cancellation propagation. Verified real worker publication tests
+with affirmative, negative, unknown, partial, and transport-failure decisions.
+
+Implementation:
+- The shared validator collects source-grounded disputed **occurrences**;
+  the remaining authored text and independent spans still need positive
+  language evidence. No identifier list or detector threshold added.
+  A candidate is provisional until the executor independently confirms every
+  literal's neutral-data role. At most one metered review follows the generation
+  loop. Negative/incomplete review is terminal; no second generation or
+  publication. Ordinary deterministic language failures retain semantic retries.
+- The review call has a trusted purpose marker; its physical call counts in
+  the original action ledger, while artifact and recovered action attribution
+  remain the generator's. The live reviewer policy uses the backend-configured
+  Terra alias; the fake fallback deliberately returns uncertain, and targeted
+  worker adapters exercise positive and negative decisions.
+- Canonical human identity and excerpt handling now compare across NFC/NFD
+  directions, without changing raw outputs. Exact raw opaque tokens remain
+  distinct throughout matching, including separate occurrences in one source.
+  A04 and A06 consume explicitly configured notice category groups; the
+  generic language option does not imply a product-specific taxonomy rule.
+
+Verification:
+- 5,380 final scoped backend/product/schema/corpus tests passed. Earlier full
+  combined Atom Lab/backend run: 5,649 passed; final real Atom Lab execution
+  suite: 28 passed, including mixed generic taxonomy with/without language and
+  explicit exclusivity. Final contextual worker matrix: 15 passed, including
+  transport failure. Gateway, executor, recovery and neighboring product
+  suite: 408 passed; additional crash/reconstruction control: two passed.
+- Saved live-output offline replay: 49/49 texts and 50/50 gap descriptions.
+- Both full browser smoke suites passed twice, including the final imported
+  source verification (ProposalAI 12/12; Client Update Writer 7/7). The
+  isolated stack ledger contained only fake calls (88 across both iterations).
+  No database volume deletion.
+- Doctor, config/architecture/docs/generated-docs, generated API-type check
+  and live deployment profile build passed. Production source changes and
+  new focused corpus lint checked. No new dependencies or DSL extensions.
+- Model quality is not established by fake decisions or historical output
+  replay. Fresh paid evaluation of Terra versus Luna/Sol on the contrastive
+  EN/RU/ES corpus, and fresh live acceptance, remain unrun pending current
+  credentialed-evaluation authorization. Local tests cannot assert a model
+  will never mistakenly approve a foreign literal.

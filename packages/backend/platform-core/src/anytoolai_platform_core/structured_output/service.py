@@ -170,7 +170,7 @@ class StructuredOutputFinalizer:
     def _latest_provider_call(self, action_run_id: str) -> ProviderCallRecord | None:
         if self._provider_call_repository is None:
             return None
-        return self._provider_call_repository.get_latest_for_action_run(action_run_id)
+        return self._provider_call_repository.get_latest_generation_for_action_run(action_run_id)
 
 
 def _build_structured_output_artifact_metadata(

@@ -169,3 +169,39 @@ def test_http_worker_terminal_history_and_idempotent_replay(app, success):
         debug, = detail.json()["diagnostics"]["debug_artifacts"]
         assert debug["raw_output_text"] == "invalid final answer"
         assert debug["truncated"] is False
+
+
+@pytest.mark.parametrize("exclusive", [False, True])
+@pytest.mark.parametrize("language", [None, "en"])
+def test_a04_generic_language_selection_does_not_implicitly_exclude_taxonomy_groups(
+    app, exclusive, language,
+):
+    input_payload = {
+        "source_text": "Please create a website for a small local business.",
+        "context": "I develop websites for small local shops.",
+        "taxonomy": ["missing_task_description", "experience_gap"],
+    }
+    if exclusive:
+        input_payload["notice_categories"] = ["missing_task_description"]
+    if language:
+        input_payload["description_language"] = language
+    output = {"issues": [
+        {"category": "missing_task_description", "description": "Please describe the task in more detail.", "severity": "high"},
+        {"category": "experience_gap", "description": "No relevant work experience is described.", "severity": "medium"},
+    ]}
+    response = _post(app, _payload("A04", input=input_payload))
+    assert response.status_code == HTTPStatus.ACCEPTED, response.text
+    adapter = _FinalAnswerAdapter(json.dumps(output))
+    worker = build_worker(
+        session_factory=_factory(app), config_registry=app.state.runtime.config_registry,
+        provider_adapters={"litellm": adapter},
+    )
+    try:
+        asyncio.run(worker.process_next_job())
+    finally:
+        worker.dispose()
+    detail = _get(app, "/" + response.json()["run_id"])
+    assert detail.status_code == HTTPStatus.OK
+    assert detail.json()["status"] == ("failed" if exclusive else "succeeded")
+    assert adapter.requests
+    assert all(request.call_purpose == "generation" for request in adapter.requests)

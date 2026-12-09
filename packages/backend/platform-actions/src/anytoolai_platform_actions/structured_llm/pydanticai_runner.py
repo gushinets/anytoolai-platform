@@ -1,8 +1,23 @@
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
-from typing import Any, Awaitable, Callable, Mapping
+from typing import Any
 
+from anytoolai_platform_core.actions.output_validation import ActionOutputCrossValidator
+from anytoolai_platform_core.providers.models import (
+    ProviderMessage,
+    ProviderRequest,
+    ProviderResponse,
+)
+from anytoolai_platform_core.structured_output.errors import (
+    StructuredOutputError,
+    StructuredOutputValidationError,
+)
+from anytoolai_platform_core.structured_output.validator import (
+    validate_structured_output,
+)
+from jsonschema import ValidationError as JsonSchemaValidationError
 from pydantic_ai import Agent, ModelRetry, UnexpectedModelBehavior
 from pydantic_ai.messages import (
     ModelMessage,
@@ -16,21 +31,8 @@ from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.output import TextOutput
 from pydantic_ai.tools import RunContext
 from pydantic_ai.usage import RequestUsage
-from jsonschema import ValidationError as JsonSchemaValidationError
 
-from anytoolai_platform_core.providers.models import (
-    ProviderMessage,
-    ProviderRequest,
-    ProviderResponse,
-)
-from anytoolai_platform_core.actions.output_validation import ActionOutputCrossValidator
-from anytoolai_platform_core.structured_output.errors import (
-    StructuredOutputError,
-    StructuredOutputValidationError,
-)
-from anytoolai_platform_core.structured_output.validator import (
-    validate_structured_output,
-)
+from .contextual_review import ContextualReviewRequired, DisputedLiteral
 
 
 @dataclass
@@ -41,6 +43,7 @@ class PydanticAIValidationState:
     semantic_attempt_index: int = 0
     pydantic_run_id: str | None = None
     normalized_output: Any = None
+    pending_review: tuple[DisputedLiteral, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -49,6 +52,8 @@ class PydanticAIValidationResult:
     structured_output: Mapping[str, Any] | None
     last_response: ProviderResponse
     pydantic_run_id: str
+    pending_review: tuple[DisputedLiteral, ...] = ()
+    semantic_attempt_index: int = 1
 
 
 class PydanticAIValidationExhaustedError(RuntimeError):
@@ -74,6 +79,7 @@ class PydanticAIStructuredRunner:
         validation_max_attempts: int,
         input_payload: Mapping[str, Any] | None = None,
         cross_validator: ActionOutputCrossValidator | None = None,
+        allow_contextual_review: bool = False,
     ) -> PydanticAIValidationResult:
         state = PydanticAIValidationState(
             request=request,
@@ -161,12 +167,17 @@ class PydanticAIStructuredRunner:
                     raise ModelRetry(_retry_message(exc)) from exc
                 normalized_output = validation_result.normalized_output
                 ctx.deps.normalized_output = normalized_output
+                ctx.deps.pending_review = ()
                 if cross_validator is not None:
                     try:
                         cross_validator.validate(
                             input_payload=input_payload or {},
                             output=normalized_output,
                         )
+                    except ContextualReviewRequired as exc:
+                        if not allow_contextual_review:
+                            raise ModelRetry(exc.reason) from exc
+                        ctx.deps.pending_review = exc.literals
                     except StructuredOutputValidationError as exc:
                         # exc.reason is an internal, field-level correction hint for the model's
                         # next attempt; it is never the user-facing safe error (str(exc)/
@@ -207,6 +218,8 @@ class PydanticAIStructuredRunner:
                 pydantic_run_id=result.run_id,
             ),
             pydantic_run_id=result.run_id,
+            pending_review=state.pending_review,
+            semantic_attempt_index=state.semantic_attempt_index,
         )
 
 

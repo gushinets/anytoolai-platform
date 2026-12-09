@@ -1,0 +1,221 @@
+"""Contrastive contracts for contextual decisions, independent of the detector vocabulary."""
+
+import json
+import unicodedata
+
+import pytest
+from anytoolai_platform_actions.structured_llm.contextual_review import (
+    ContextualReviewRequired,
+    require_affirmative_review,
+)
+from anytoolai_platform_actions.structured_llm.cross_validation import (
+    DetectIssuesByTaxonomyCrossValidator,
+)
+from anytoolai_platform_actions.structured_llm.cross_validation._language import (
+    persuasive_language,
+    require_language,
+)
+from anytoolai_platform_core.actions.input_validation import LanguageSourceUnresolvedError
+from anytoolai_platform_core.structured_output.errors import StructuredOutputValidationError
+
+
+@pytest.mark.parametrize("literal", ["WCAG 2.2 AA", "PCI DSS 4.0", "A11Y", "B2B", "PAGA 2.2 YA"])
+@pytest.mark.parametrize("separator", [": ", "; ", "\n"])
+def test_disputed_grounded_literal_is_not_accepted_without_contextual_confirmation(
+    literal, separator
+):
+    text = (
+        "Please confirm the agreed details and the requested standard" + separator + literal + "."
+    )
+    with pytest.raises(ContextualReviewRequired) as exc:
+        require_language(text, "en", field="text", sources=(f"Use {literal} in the document.",))
+    assert [item.fragment for item in exc.value.literals] == [literal]
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        require_language(
+            text, "en", field="text", sources=("The requested standards are documented.",)
+        )
+    assert not isinstance(exc.value, ContextualReviewRequired)
+
+
+@pytest.mark.parametrize("source_form", ["NFC", "NFD"])
+@pytest.mark.parametrize("output_form", ["NFC", "NFD"])
+@pytest.mark.parametrize("role", ["Client name: {name}.", "{name}, confirm the agreed details."])
+def test_canonical_human_identity_does_not_modify_raw_output(source_form, output_form, role):
+    source = unicodedata.normalize(source_form, role.format(name="François"))
+    text = unicodedata.normalize(
+        output_form, "Hello François,\nPlease confirm the payment currency."
+    )
+    require_language(text, "en", field="text", sources=(source,))
+    with pytest.raises(StructuredOutputValidationError):
+        require_language(
+            text.replace("François", "Françoise").replace("François", "Françoise"),
+            "en",
+            field="text",
+            sources=(source,),
+        )
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "{}",
+        '{"decisions":[]}',
+        '{"decisions":[{"id":0,"role":"uncertain"}]}',
+        '{"decisions":[{"id":0,"role":"authored_text"}]}',
+        '{"decisions":[{"id":0,"role":"authored_text","role":"neutral_data"}]}',
+        '{"decisions":[{"id":true,"role":"neutral_data"}]}',
+        '{"decisions":[{"id":0.0,"role":"neutral_data"}]}',
+        '{"decisions":[{"id":1,"role":"neutral_data"}]}',
+        '{"decisions":[{"id":0,"role":"neutral_data","extra":0}]}',
+        '{"decisions":[{"id":0,"role":"neutral_data"}],"decisions":[]}',
+        '{"decisions":[{"id":0,"role":"neutral_data"},{"id":0,"role":"neutral_data"}]}',
+    ],
+)
+def test_contextual_verdict_requires_strict_complete_positive_proof(raw):
+    with pytest.raises(StructuredOutputValidationError):
+        require_affirmative_review(raw, 1)
+
+
+def test_contextual_verdict_covers_every_id():
+    decision = {"id": 0, "role": "neutral_data"}
+    with pytest.raises(StructuredOutputValidationError):
+        require_affirmative_review(json.dumps({"decisions": [decision]}), 2)
+    require_affirmative_review(json.dumps({"decisions": [decision, {**decision, "id": 1}]}), 2)
+
+
+@pytest.mark.parametrize(
+    "opt_in", [{}, {"description_language": "en"}, {"description_language_from_context": True}]
+)
+@pytest.mark.parametrize("exclusive", [False, True])
+def test_generic_taxonomy_groups_are_independent_of_language_policy(opt_in, exclusive):
+    payload = {
+        "source_text": "Please create a new website for our local business.",
+        "context": "I build websites for local businesses.",
+        "taxonomy": ["missing_task_description", "experience_gap"],
+        **opt_in,
+    }
+    if exclusive:
+        payload["notice_categories"] = ["missing_task_description"]
+    issues = [
+        {
+            "category": "missing_task_description",
+            "description": "Please describe the task in more detail.",
+        },
+        {"category": "experience_gap", "description": "No previous design experience is stated."},
+    ]
+    validator = DetectIssuesByTaxonomyCrossValidator()
+    if exclusive:
+        with pytest.raises(
+            StructuredOutputValidationError, match="Structured output validation failed"
+        ):
+            validator.validate(input_payload=payload, output={"issues": issues})
+    else:
+        validator.validate(input_payload=payload, output={"issues": issues})
+
+
+def test_legacy_a06_category_recovery_does_not_assume_product_notice_semantics():
+    constraints = {
+        "language_source_field": "notes",
+        "language_recovery": {
+            "claim_category": "missing_task_description",
+            "source_field": "profile",
+        },
+        "claims_to_avoid": [{"category": "missing_task_description"}],
+    }
+    with pytest.raises(LanguageSourceUnresolvedError):
+        persuasive_language(
+            {"notes": "website", "profile": "Please contact me about your project."}, constraints
+        )
+    assert (
+        persuasive_language(
+            {"notes": "asdf", "profile": "Please contact me about your project."}, constraints
+        )
+        == "en"
+    )
+
+
+def test_pending_review_does_not_hide_later_hard_error():
+    validator = DetectIssuesByTaxonomyCrossValidator()
+    payload = {
+        "source_text": "Please review the requested standard WCAG 2.2 AA.",
+        "context": "I develop websites for small local businesses.",
+        "description_language": "en",
+    }
+    issues = [
+        {
+            "category": "gap",
+            "description": "No certification is stated for the requested standard: WCAG 2.2 AA.",
+        },
+        {"category": "gap", "description": "No se indica experiencia en diseño de páginas web."},
+    ]
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        validator.validate(input_payload=payload, output={"issues": issues})
+    assert not isinstance(exc.value, ContextualReviewRequired)
+
+
+def test_pending_review_identifies_each_occurrence_and_requires_other_authored_text():
+    text = (
+        "Please confirm the requested details: WCAG 2.2 AA. "
+        "Please review the standard: WCAG 2.2 AA."
+    )
+    with pytest.raises(ContextualReviewRequired) as exc:
+        require_language(text, "en", field="text", sources=("The standard is WCAG 2.2 AA.",))
+    first, second = exc.value.literals
+    assert first.span_start != second.span_start
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        require_language("WCAG 2.2 AA.", "en", field="text", sources=("WCAG 2.2 AA.",))
+    assert not isinstance(exc.value, ContextualReviewRequired)
+
+
+@pytest.mark.parametrize("source_form", ["NFC", "NFD"])
+@pytest.mark.parametrize("evidence_form", ["NFC", "NFD"])
+def test_a04_excerpt_accepts_canonical_human_equivalence_but_not_changed_opaque_id(
+    source_form, evidence_form
+):
+    validator = DetectIssuesByTaxonomyCrossValidator()
+    source = unicodedata.normalize(source_form, "Client name: François.")
+    evidence = unicodedata.normalize(evidence_form, "François")
+    issue = {"category": "gap", "description": "No role described.", "evidence": evidence}
+    validator.validate(input_payload={"source_text": source}, output={"issues": [issue]})
+    url = unicodedata.normalize(source_form, "https://example.com/François")
+    wrong_url = unicodedata.normalize(evidence_form, url)
+    if url != wrong_url:
+        with pytest.raises(StructuredOutputValidationError):
+            validator.validate(
+                input_payload={"source_text": url},
+                output={"issues": [{**issue, "evidence": wrong_url}]},
+            )
+    with pytest.raises(StructuredOutputValidationError):
+        validator.validate(
+            input_payload={"source_text": url + "?version=2"},
+            output={"issues": [{**issue, "evidence": url}]},
+        )
+
+
+def test_later_ungrounded_clause_rejects_a_candidate_instead_of_sending_a_review():
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        require_language(
+            "Please confirm the requested standard: WCAG 2.2 AA. Muchas gracias.",
+            "en",
+            field="text",
+            sources=("The requested standard is WCAG 2.2 AA.",),
+        )
+    assert not isinstance(exc.value, ContextualReviewRequired)
+
+
+def test_opaque_grounding_cannot_combine_context_of_one_occurrence_with_another():
+    first = "https://example.com/François"
+    second = unicodedata.normalize("NFD", first)
+    source = f"First portal: {first}. Second portal: {second}."
+    validator = DetectIssuesByTaxonomyCrossValidator()
+    issue = {
+        "category": "gap",
+        "description": "A portal is not supported.",
+        "evidence": f"First portal: {second}",
+    }
+    with pytest.raises(StructuredOutputValidationError):
+        validator.validate(input_payload={"source_text": source}, output={"issues": [issue]})
+    validator.validate(
+        input_payload={"source_text": source},
+        output={"issues": [{**issue, "evidence": f"First portal: {first}"}]},
+    )

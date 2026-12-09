@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Mapping
 from typing import Any
 
 from anytoolai_platform_core.actions.input_validation import LanguageSourceUnresolvedError
 from anytoolai_platform_core.common.authored_text import has_authored_text
 
+from ..contextual_review import ContextualReviewRequired, DisputedLiteral
 from ._language import (
-    MISSING_INPUT_CATEGORIES,
-    missing_input_only,
+    notice_only,
+    opaque_spans,
+    opaque_values,
     require_language,
     source_language,
 )
@@ -22,8 +25,31 @@ from ._shared import (
 _QUOTE_TRANSLATION = str.maketrans("“”„«»‘’‚‹›", '"' * 5 + "'" * 5)
 
 
-def _normalize_excerpt(text: str) -> str:
-    return " ".join(text.translate(_QUOTE_TRANSLATION).casefold().split())
+def _normalize_excerpt(text: str, opaque: Mapping[str, str]) -> str:
+    parts = []
+    start = 0
+    for left, right, value in opaque_spans(text):
+        parts.append(text[start:left])
+        parts.append(opaque[value])
+        start = right
+    parts.append(text[start:])
+    normalized = unicodedata.normalize("NFC", "".join(parts))
+    return " ".join(normalized.translate(_QUOTE_TRANSLATION).casefold().split())
+
+
+def _grounded_excerpt(evidence: str, source: str) -> bool:
+    # Assign one collision-free comparison character per exact raw data
+    # token; human excerpt matching cannot cross/change an opaque token.
+    values = opaque_values(source) | opaque_values(evidence)
+    used = set(unicodedata.normalize("NFC", source + evidence).casefold())
+    symbols = (chr(code) for code in range(0xF0000, 0xFFFFE) if chr(code) not in used)
+    opaque = {}
+    for value in values:
+        marker = next(symbols, None)
+        if marker is None:
+            return False
+        opaque[value] = marker
+    return _normalize_excerpt(evidence, opaque) in _normalize_excerpt(source, opaque)
 
 
 def _validate_issue_entries(
@@ -49,7 +75,7 @@ def _validate_issue_entries(
             if (
                 not isinstance(evidence, str)
                 or not has_authored_text(evidence)
-                or _normalize_excerpt(evidence) not in source_text
+                or not _grounded_excerpt(evidence, source_text)
             ):
                 raise _cross_validation_error(
                     "issue_evidence_must_be_contiguous_source_excerpt"
@@ -67,7 +93,7 @@ class DetectIssuesByTaxonomyCrossValidator:
     ) -> None:
         output = _require_output(output)
         allowed_categories = _optional_membership_set(input_payload.get("taxonomy"))
-        source_text = _normalize_excerpt(input_payload["source_text"])
+        source_text = input_payload["source_text"]
         issues = output.get("issues")
         if not isinstance(issues, list):
             raise _cross_validation_error("malformed_issue_detection_output")
@@ -79,24 +105,30 @@ class DetectIssuesByTaxonomyCrossValidator:
             issues, allowed_categories, source_text, check_language=bool(check_language),
         )
 
+        notice_categories = input_payload.get("notice_categories", [])
+        recovery = notice_only(issues, notice_categories)
+        if not recovery and any(issue["category"] in notice_categories for issue in issues):
+            raise _cross_validation_error("mixed_missing_input_and_ordinary_issues")
         if not check_language:
             return
-        # Missing-input notices are internal recovery, never ordinary experience gaps.
-        notice_only = missing_input_only(issues)
-        if not notice_only and any(
-            issue["category"] in MISSING_INPUT_CATEGORIES for issue in issues
-        ):
-            raise _cross_validation_error("mixed_missing_input_and_ordinary_issues")
         language = source_language(
-            profile, field="context", allow_unresolved=notice_only,
+            profile, field="context", allow_unresolved=recovery,
             explicit=explicit_language,
         )
         if language is None:
-            if not notice_only:
+            if not recovery:
                 raise LanguageSourceUnresolvedError("context")
             language = source_language(task, field="source_text", allow_unresolved=True) or "en"
+        pending: list[DisputedLiteral] = []
         for index, issue in enumerate(issues):
-            require_language(
-                issue["description"], language,
-                field=f"issues[{index}].description", sources=(task, profile),
+            try:
+                require_language(
+                    issue["description"], language,
+                    field=f"issues[{index}].description", sources=(task, profile),
+                )
+            except ContextualReviewRequired as exc:
+                pending.extend(exc.literals)
+        if pending:
+            raise ContextualReviewRequired(
+                "language_mismatch:issues:contextual_review", tuple(pending),
             )

@@ -2673,7 +2673,7 @@ def test_missing_task_recovers_profile_language() -> None:
                     "profile": "Разрабатываю сайты для малого бизнеса и местных магазинов."},
         "constraints": {
             "language_source_field": "task",
-            "language_recovery": {"claim_category": "missing_task_description", "source_field": "profile"},
+            "language_recovery": {"claim_categories": ["missing_task_description", "missing_profile_information"], "source_field": "profile"},
             "claims_to_avoid": [{"category": "missing_task_description", "description": "Нет задачи."}],
         },
     }
@@ -2742,6 +2742,7 @@ def test_proposal_text_language_is_independent_of_profile(task, profile, overrid
 def test_missing_profile_notice_uses_task_then_english(task, profile, description) -> None:
     DetectIssuesByTaxonomyCrossValidator().validate(
         input_payload={"source_text": task, "context": profile,
+                       "notice_categories": ["missing_task_description", "missing_profile_information"],
                        "description_language_from_context": True},
         output={"issues": [{"category": "missing_profile_information", "severity": "high",
                             "description": description}]},
@@ -2811,7 +2812,8 @@ def test_missing_task_notice_uses_task_language_when_profile_is_unresolved(
     payload = {
         "source_text": task,
         "context": "Python, React, AWS, API",
-        "description_language_from_context": True,
+        "notice_categories": ["missing_task_description", "missing_profile_information"],
+                       "description_language_from_context": True,
     }
     notice = {"category": "missing_task_description", "severity": "high", "description": description}
     validator.validate(input_payload=payload, output={"issues": [notice]})
@@ -2834,7 +2836,7 @@ def test_missing_task_recovery_allows_unresolved_task_only_for_notices() -> None
         "context": {"task": "website", "profile": "Python, React, AWS, API"},
         "constraints": {
             "language_source_field": "task",
-            "language_recovery": {"claim_category": "missing_task_description", "source_field": "profile"},
+            "language_recovery": {"claim_categories": ["missing_task_description", "missing_profile_information"], "source_field": "profile"},
             "claims_to_avoid": [{"category": "missing_task_description", "description": "Describe the task."}],
         },
     }
@@ -3269,7 +3271,8 @@ def test_unresolved_profile_recovers_for_all_missing_input_notices(task, categor
         "missing_task_description": "Please describe the client task in more detail.",
         "missing_profile_information": "Add information about your skills or experience.",
     }
-    payload = {"source_text": task, "context": "website", "description_language_from_context": True}
+    payload = {"source_text": task, "context": "website", "notice_categories": ["missing_task_description", "missing_profile_information"],
+                       "description_language_from_context": True}
     issues = [{"category": category, "severity": "high", "description": messages[category]}
               for category in categories]
     validator = DetectIssuesByTaxonomyCrossValidator()
@@ -3526,7 +3529,8 @@ def test_typed_duplicate_does_not_erase_linguistic_continuation():
 def test_metadata_only_profile_is_not_evidence_for_experience_gaps():
     payload = {"source_text": "Please build a website for our local business.",
                "context": "Name: Elena. Amount: 100 EUR.",
-               "description_language_from_context": True}
+               "notice_categories": ["missing_task_description", "missing_profile_information"],
+                       "description_language_from_context": True}
     validator = DetectIssuesByTaxonomyCrossValidator()
     notice = {"category": "missing_profile_information", "severity": "high",
               "description": "Add information about your skills or experience."}
@@ -3637,7 +3641,8 @@ def test_gap_language_eligibility_is_independent_of_issue_count(profile, resolve
     payload = {
         "source_text": "Please build a website for our local business.",
         "context": profile,
-        "description_language_from_context": True,
+        "notice_categories": ["missing_task_description", "missing_profile_information"],
+                       "description_language_from_context": True,
         **({"description_language": explicit} if explicit else {}),
     }
     gap = {"category": "experience_gap", "severity": "high",

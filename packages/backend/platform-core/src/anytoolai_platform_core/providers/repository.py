@@ -12,7 +12,11 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from anytoolai_platform_core.common.time import utc_now
-from anytoolai_platform_core.providers.models import ProviderCallRecord, ProviderCallStatus
+from anytoolai_platform_core.providers.models import (
+    CONTEXTUAL_REVIEW_PURPOSE,
+    ProviderCallRecord,
+    ProviderCallStatus,
+)
 from anytoolai_platform_core.storage.db import jobs_table, provider_calls_table
 from anytoolai_platform_core.storage.transactions import transaction_boundary
 from anytoolai_platform_core.workflows.models import JobStatus
@@ -138,6 +142,12 @@ class ProviderCallRepository:
             .first()
         )
         return None if row is None else ProviderCallRecord(**dict(row))
+
+    def get_latest_generation_for_action_run(self, action_run_id: str) -> ProviderCallRecord | None:
+        return next((
+            call for call in reversed(self.list_for_action_run(action_run_id))
+            if call.metadata.get("call_purpose") != CONTEXTUAL_REVIEW_PURPOSE
+        ), None)
 
     def list_for_action_run(self, action_run_id: str) -> list[ProviderCallRecord]:
         rows = self._session.execute(

@@ -18,6 +18,7 @@ from langdetect.detector_factory import PROFILES_DIRECTORY, DetectorFactory
 from langdetect.lang_detect_exception import LangDetectException
 from lingua import ConfidenceValue, Language, LanguageDetector, LanguageDetectorBuilder
 
+from ..contextual_review import ContextualReviewRequired, DisputedLiteral
 from ._shared import _cross_validation_error
 
 _WORD = re.compile(r"[^\W\d_]+")
@@ -205,15 +206,24 @@ def _structured_data_value(token: str) -> str | None:
         return None
 
 
+def opaque_spans(text: str) -> Iterable[tuple[int, int, str]]:
+    for match in _STRUCTURED_DATA_TOKEN.finditer(_lexical_marks(text)):
+        value = _structured_data_value(text[match.start():match.end()])
+        if value is not None:
+            yield match.start(), match.start() + len(value), value
+
+
+def opaque_values(text: str) -> set[str]:
+    return {value for _, _, value in opaque_spans(text)}
+
+
 def _language_evidence(
     text: str, sources: tuple[str, ...] = (), *, source: bool = False,
     grounded: str | None = None,
+    normalize: bool = True,
 ) -> str:
     """Project proven neutral roles once; return a canonical analysis copy."""
-    grounded_data = {
-        value for raw in sources for match in _STRUCTURED_DATA_TOKEN.finditer(_lexical_marks(raw))
-        if (value := _structured_data_value(raw[match.start():match.end()])) is not None
-    }
+    grounded_data = set().union(*(opaque_values(raw) for raw in sources))
     evidence = list(text if grounded is None else grounded)
     lexical = _lexical_marks(text)
 
@@ -222,11 +232,9 @@ def _language_evidence(
 
     # Every mask decision uses the original unmasked text, including
     # amount adjacency, so one removal cannot manufacture another role.
-    for match in _STRUCTURED_DATA_TOKEN.finditer(lexical):
-        token = text[match.start():match.end()]
-        value = _structured_data_value(token)
-        if value is not None and value in grounded_data:
-            mask(match.start(), match.start() + len(value))
+    for start, end, value in opaque_spans(text):
+        if value in grounded_data:
+            mask(start, end)
     for match in _ABBREVIATION_TOKEN.finditer(lexical):
         token = text[match.start():match.end()]
         if all(part.upper() in _NEUTRAL_ABBREVIATIONS for part in token.split("/")):
@@ -234,7 +242,8 @@ def _language_evidence(
     for start, end, word in _word_spans(text):
         if _amount_code(text, start, end, word) or (source and _KEYBOARD_RUN.fullmatch(word)):
             mask(start, end)
-    return unicodedata.normalize("NFC", "".join(evidence))
+    raw_evidence = "".join(evidence)
+    return unicodedata.normalize("NFC", raw_evidence) if normalize else raw_evidence
 
 
 def _source_language_evidence(text: str) -> str:
@@ -294,13 +303,11 @@ class _SourceState(Enum):
 
 
 _SourceEvidence = str | _SourceState
-MISSING_INPUT_CATEGORIES = ("missing_task_description", "missing_profile_information")
-
-
-def missing_input_only(issues: Iterable[Any]) -> bool:
+def notice_only(issues: Iterable[Any], categories: Iterable[str]) -> bool:
     items = tuple(issues)
+    allowed = set(categories)
     return bool(items) and all(
-        isinstance(issue, Mapping) and issue.get("category") in MISSING_INPUT_CATEGORIES
+        isinstance(issue, Mapping) and issue.get("category") in allowed
         for issue in items
     )
 
@@ -439,12 +446,7 @@ def persuasive_language(context: Any, constraints: Mapping[str, Any]) -> str:
     if not isinstance(source, str):
         raise ActionInputValidationError("Configured language source must be a string.")
     claims = constraints.get("claims_to_avoid", [])
-    # Missing-input notices are internal field guidance, never ordinary copy-ready
-    # output. Both notice categories share this recovery policy.
-    notice_recovery = bool(
-        recovery and recovery["claim_category"] in MISSING_INPUT_CATEGORIES
-        and missing_input_only(claims)
-    )
+    notice_recovery = bool(recovery and notice_only(claims, recovery.get("claim_categories", [])))
     metadata_fields = constraints.get("language_source_metadata_fields", [])
     metadata = {key: context[key] for key in metadata_fields if key in context}
     language = source_language(
@@ -456,7 +458,7 @@ def persuasive_language(context: Any, constraints: Mapping[str, Any]) -> str:
         and (
             notice_recovery
             or (
-                recovery["claim_category"] not in MISSING_INPUT_CATEGORIES
+                "claim_category" in recovery
                 and any(claim.get("category") == recovery["claim_category"] for claim in claims)
             )
         )
@@ -679,7 +681,7 @@ def _source_address_names(sources: tuple[str, ...]) -> set[str]:
     return names
 
 
-def _without_declared_names(text: str, sources: tuple[str, ...], expected: str) -> str:
+def _canonical_name_mask(text: str, sources: tuple[str, ...], expected: str) -> str:
     # A bare Client field is not identity evidence. Only explicit declarations
     # and source-defined address roles can ground a name.
     explicit_names = {
@@ -721,6 +723,49 @@ def _without_declared_names(text: str, sources: tuple[str, ...], expected: str) 
             allowed = greeting in _ADDRESS_GREETINGS.get(expected, ())
         if allowed:
             evidence[match.start():match.end()] = " " * len(match.group())
+    return "".join(evidence)
+
+
+def _canonical_boundaries(raw: str, canonical: str) -> list[int | None]:
+    if raw == canonical:
+        return list(range(len(raw) + 1))
+    raw_boundaries = {0: 0}
+    offset = 0
+    for index, char in enumerate(raw, 1):
+        offset += len(unicodedata.normalize("NFD", char))
+        raw_boundaries[offset] = index
+    result = [0]
+    offset = 0
+    for char in canonical:
+        offset += len(unicodedata.normalize("NFD", char))
+        result.append(raw_boundaries.get(offset))
+    return result
+
+
+def _without_declared_names(text: str, sources: tuple[str, ...], expected: str) -> str:
+    canonical = unicodedata.normalize("NFC", text)
+    names_mask = _canonical_name_mask(
+        canonical, tuple(unicodedata.normalize("NFC", source) for source in sources), expected,
+    )
+    if canonical == text:
+        return names_mask
+    if names_mask == canonical:
+        return text
+
+    # Map complete canonical lexical spans to raw boundaries via decomposition
+    # lengths. This handles composed letters and Hangul without changing opaque data.
+    boundaries = _canonical_boundaries(text, canonical)
+    evidence = list(text)
+    start = None
+    for index in range(len(canonical) + 1):
+        changed = index < len(canonical) and canonical[index] != names_mask[index]
+        if changed and start is None:
+            start = index
+        elif not changed and start is not None:
+            left, right = boundaries[start], boundaries[index]
+            if left is not None and right is not None:
+                evidence[left:right] = " " * (right - left)
+            start = None
     return "".join(evidence)
 
 
@@ -787,26 +832,70 @@ def require_language(
     grounded = list(_without_declared_names(text, source_texts, expected))
     for match in _QUOTED.finditer(text):
         quote = next(group for group in match.groups() if group is not None)
-        if any(quote in source for source in source_texts):
+        opaque = opaque_values(quote)
+        if any(
+            (quote in source and opaque <= opaque_values(source) if opaque
+             else unicodedata.normalize("NFC", quote) in unicodedata.normalize("NFC", source))
+            for source in source_texts
+        ):
             grounded[match.start():match.end()] = " " * (match.end() - match.start())
 
-    authored = _language_evidence(text, source_texts, grounded="".join(grounded))
+    raw_evidence = _language_evidence(
+        text, source_texts, grounded="".join(grounded), normalize=False,
+    )
+    authored = unicodedata.normalize("NFC", raw_evidence)
+    boundaries = _canonical_boundaries(raw_evidence, authored)
     reason = (
         f"language_mismatch:{field}:expected_{expected}; "
         "restate the full answer preserving source facts"
     )
-    if _low_information(authored) or not _matches_language(_identify(authored), expected):
-        raise _cross_validation_error(reason)
-    for passage in _PASSAGE.split(authored):
-        if _low_information(passage):
-            continue
-        if _span_conflicts(passage, expected):
-            raise _cross_validation_error(reason)
-        clauses = [
-            passage[start:end] for start, end in _clause_spans(passage)
-            if not _low_information(passage[start:end])
-        ]
-        if len(clauses) > 1 and any(
-            _span_conflicts(clause, expected, fragment=True) for clause in clauses
+    pending: list[DisputedLiteral] = []
+    projected = list(authored)
+
+    def check_span(start: int, end: int, *, fragment: bool = False) -> None:
+        span = "".join(projected[start:end])
+        if _low_information(span) or not _span_conflicts(span, expected, fragment=fragment):
+            return
+        literal = span.strip().rstrip(".!?。！？").strip()
+        raw_start, raw_end = boundaries[start], boundaries[end]
+        if (
+            raw_start is None or raw_end is None
+            or not literal
+            or text[raw_start:raw_end].strip().rstrip(".!?。！？").strip() != literal
+            or len(_words(literal)) >= _SUBSTANTIVE_PASSAGE_WORDS
+            or _substantive_unsegmented(literal)
+            or _STRUCTURED_DATA_TOKEN.search(_lexical_marks(literal)) is not None
         ):
             raise _cross_validation_error(reason)
+        # No ungrounded data exemption; do not guess an identifier from its shape.
+        pattern = _bounded_value_pattern((literal,))
+        matches = tuple(source for source in source_texts if pattern.search(source))
+        if not matches:
+            raise _cross_validation_error(reason)
+        pending.append(DisputedLiteral(
+            field, expected, text, literal, matches, authored, start, end,
+        ))
+        projected[start:end] = " " * (end - start)
+
+    # Analyze independent clauses before their containing passage, then require
+    # positive authored-language evidence after excluding *provisional* literals.
+    # Those exclusions become valid only if the executor confirms every item.
+    start = 0
+    passages = [(match.start(), match.end()) for match in _PASSAGE.finditer(authored)]
+    passages.append((len(authored), len(authored)))
+    for end, next_start in passages:
+        passage = authored[start:end]
+        clauses = [
+            (start + left, start + right) for left, right in _clause_spans(passage)
+            if not _low_information(passage[left:right])
+        ]
+        if len(clauses) > 1:
+            for left, right in clauses:
+                check_span(left, right, fragment=True)
+        check_span(start, end)
+        start = next_start
+    remaining = "".join(projected)
+    if _low_information(remaining) or not _matches_language(_identify(remaining), expected):
+        raise _cross_validation_error(reason)
+    if pending:
+        raise ContextualReviewRequired(reason, tuple(pending))

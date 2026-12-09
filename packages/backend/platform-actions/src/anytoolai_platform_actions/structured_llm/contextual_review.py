@@ -1,0 +1,87 @@
+"""A local validation conflict that requires a bounded, independent data-role decision."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass
+from typing import Any
+
+from anytoolai_platform_core.structured_output.errors import StructuredOutputValidationError
+
+
+@dataclass(frozen=True)
+class DisputedLiteral:
+    field: str
+    expected: str
+    text: str
+    fragment: str
+    sources: tuple[str, ...]
+    evidence_text: str
+    span_start: int
+    span_end: int
+
+
+class ContextualReviewRequired(StructuredOutputValidationError):
+    def __init__(self, reason: str, literals: tuple[DisputedLiteral, ...]) -> None:
+        super().__init__(reason=reason, error_type="ContextualReviewRequired")
+        self.literals = literals
+
+
+REVIEW_PROMPT_REF = "kernel_demo.language_literal_review.v1"
+REVIEW_SCHEMA_REF = "kernel.schemas.language_literal_review_output_v1"
+REVIEW_FIXTURE_KEY = "language_literal_review.uncertain"
+MAX_REVIEW_ITEMS = 32
+MAX_REVIEW_CHARS = 100_000
+
+
+def review_input(literals: tuple[DisputedLiteral, ...]) -> str:
+    payload = json.dumps(
+        {"items": [{"id": index, **asdict(item)} for index, item in enumerate(literals)]},
+        ensure_ascii=False,
+    )
+    if not literals or len(literals) > MAX_REVIEW_ITEMS or len(payload) > MAX_REVIEW_CHARS:
+        raise review_rejected()
+    return payload
+
+
+def review_rejected() -> StructuredOutputValidationError:
+    return StructuredOutputValidationError(
+        reason="contextual_language_review_not_confirmed",
+        error_type="ContextualLanguageReviewError",
+    )
+
+
+def require_affirmative_review(raw: str, count: int) -> None:
+    # Never normalize duplicate keys, coerce IDs, or accept partial decisions.
+    def unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("Duplicate reviewer key")
+            result[key] = value
+        return result
+
+    if len(raw) > MAX_REVIEW_CHARS:
+        raise review_rejected()
+    try:
+        result = json.loads(raw, object_pairs_hook=unique_keys)
+    except (ValueError, RecursionError) as exc:
+        raise review_rejected() from exc
+    if not isinstance(result, dict) or set(result) != {"decisions"}:
+        raise review_rejected()
+    decisions = result["decisions"]
+    if not isinstance(decisions, list) or len(decisions) != count:
+        raise review_rejected()
+    ids = set()
+    for decision in decisions:
+        if (
+            not isinstance(decision, dict)
+            or set(decision) != {"id", "role"}
+            or type(decision["id"]) is not int
+            or decision["role"] != "neutral_data"
+            or decision["id"] in ids
+        ):
+            raise review_rejected()
+        ids.add(decision["id"])
+    if ids != set(range(count)):
+        raise review_rejected()

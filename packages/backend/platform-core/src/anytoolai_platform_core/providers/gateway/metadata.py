@@ -77,6 +77,8 @@ def build_provider_call_metadata(
         },
         "request_metadata": sanitize_metadata(request.metadata),
     }
+    if request.call_purpose != "generation":
+        metadata["call_purpose"] = request.call_purpose
     if request.provider == "litellm":
         metadata["litellm"] = {"model_group": request.model}
     if response is not None:

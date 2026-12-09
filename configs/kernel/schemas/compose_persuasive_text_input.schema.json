@@ -87,6 +87,12 @@
               "type": "string",
               "minLength": 1
             },
+            "claim_categories": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {"type": "string", "minLength": 1}
+            },
             "source_field": {
               "type": "string",
               "minLength": 1
@@ -96,7 +102,8 @@
               "pattern": "^[a-z]{2}(-[A-Z]{2})?(?!\\n)$"
             }
           },
-          "required": ["claim_category", "source_field"],
+          "required": ["source_field"],
+          "oneOf": [{"required": ["claim_category"]}, {"required": ["claim_categories"]}],
           "additionalProperties": false
         }
       },

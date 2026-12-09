@@ -1038,3 +1038,100 @@ def test_local_identity_provenance_across_language_workflows(
         assert processed.error_code == "structured_output_validation_failed"
         assert processed.result_artifact_id is None
         assert _provider_call_count(session_factory, job_id=started["job_id"]) == (2 if kind == "proposal" else 1)
+
+
+@pytest.mark.parametrize("kind", ["gap", "proposal", "prepaid"])
+@pytest.mark.parametrize("review_role", ["neutral_data", "authored_text", "uncertain", "partial", "provider_failure"])
+def test_contextual_language_review_is_a_metered_publication_gate(
+    app, request_platform_api, session_factory, kind, review_role,
+):
+    from anytoolai_platform_core.providers.models import CONTEXTUAL_REVIEW_PURPOSE
+    from anytoolai_platform_core.storage.db import artifacts_table
+
+    p02 = next(
+        case for case in json.loads(
+            (REPO_ROOT / "tests/fixtures/proposal_ai_eval/qa_cases.json").read_text()
+        )["orders"] if case["id"] == "P02"
+    )
+    text = "The review will follow the requested standard: WCAG 2.2 AA."
+    gap = {
+        "category": "experience_gap", "severity": "high",
+        "description": "No certification is stated for the requested standard: WCAG 2.2 AA.",
+    }
+    if review_role == "partial":
+        text = text + " Please review the standard: WCAG 2.2 AA."
+        gap["description"] += " Check the requested standard: WCAG 2.2 AA."
+    if kind == "prepaid":
+        response = asyncio.run(request_platform_api(
+            app, "POST",
+            "/v1/products/client_update_writer/scenarios/client_update_writer.prepaid_request_v1/start",
+            json={"frontend_id": "web_mirror", "guest_id": GUEST_ID, "input": {
+                "billing_context": {"notes": p02["task_text"], "amount": "100 EUR"},
+                "tone": "neutral", "ui_locale": "en",
+            }}, request_id="req_review_prepaid",
+        ))
+        assert response.status_code == HTTPStatus.OK, response.text
+        started = response.json()
+    else:
+        started = _start(app, request_platform_api, input_payload={
+            "task_text": p02["task_text"], "freelancer_positioning": p02["freelancer_positioning"],
+        })
+
+    class ReviewAdapter(FakeProviderAdapter):
+        async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:
+            if request.call_purpose == CONTEXTUAL_REVIEW_PURPOSE:
+                payload = json.loads(request.prompt.split("Evidence JSON:\n", 1)[1])
+                assert [item["fragment"] for item in payload["items"]] == ["WCAG 2.2 AA"] * (2 if review_role == "partial" else 1)
+                assert request.physical_call_index == 2
+                if review_role == "provider_failure":
+                    raise RuntimeError("simulated reviewer transport failure")
+                output = {"decisions": [{"id": 0, "role": "neutral_data" if review_role == "partial" else review_role}]}
+            elif request.action_type == "text.detect_issues_by_taxonomy":
+                output = {"issues": [gap] if kind == "gap" else []}
+            else:
+                output = {"text": "I can review the requested website and document accessibility issues."
+                          if kind == "gap" else text}
+            return ProviderResponse(
+                provider_policy_ref=request.provider_policy_ref, provider=request.provider,
+                model=request.model, output_text=json.dumps(output),
+            )
+
+    worker = _build_worker(app, session_factory, provider_adapters={"fake": ReviewAdapter()})
+    try:
+        processed = asyncio.run(worker.process_next_job())
+    finally:
+        worker.dispose()
+    assert processed is not None
+    accepted = review_role == "neutral_data"
+    assert processed.status is (JobStatus.succeeded if accepted else JobStatus.failed)
+    assert (processed.result_artifact_id is not None) == accepted
+    with transaction_boundary(session_factory) as session:
+        calls = session.execute(sa.select(provider_calls_table).where(
+            provider_calls_table.c.job_id == started["job_id"],
+        )).mappings().all()
+        reviews = [row for row in calls if row["metadata"].get("call_purpose") == CONTEXTUAL_REVIEW_PURPOSE]
+        assert len(reviews) == 1
+        review = reviews[0]
+        generating = next(row for row in calls if row["action_run_id"] == review["action_run_id"]
+                          and row["physical_call_index"] == 1)
+        assert review["semantic_attempt_index"] == generating["semantic_attempt_index"]
+        assert review["provider_policy_ref"] == "language_literal_review_fake_v1"
+        assert len(calls) == (2 if kind == "prepaid" or (kind == "gap" and not accepted) else 3)
+        artifacts = session.execute(sa.select(artifacts_table).where(
+            artifacts_table.c.action_run_id == review["action_run_id"],
+        )).mappings().all()
+        correlated = [row for row in artifacts if row["metadata"].get("provider_call_id")]
+        if review_role != "provider_failure":
+            assert correlated
+        assert all(row["metadata"]["provider_call_id"] == generating["id"] for row in correlated)
+        if review_role == "provider_failure":
+            assert review["status"].value == "failed"
+    if accepted:
+        result = asyncio.run(request_platform_api(
+            app, "GET", f"/v1/results/{processed.result_artifact_id}", request_id="req_review_result",
+        ))
+        assert result.status_code == HTTPStatus.OK
+        if kind == "gap":
+            assert result.json()["output"]["gaps"] == [gap]
+        else:
+            assert result.json()["output"]["text"] == text
