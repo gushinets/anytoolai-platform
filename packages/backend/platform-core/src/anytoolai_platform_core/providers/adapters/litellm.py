@@ -33,6 +33,7 @@ _LITELLM_METADATA_URL = (
     "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
 )
 _MAX_CATALOG_RESPONSE_BYTES = 32 * 1024 * 1024
+_RAW_PROMPT_CACHE_USAGE = "anytoolai_raw_prompt_cache_usage"
 
 
 class _OpenAIUsageWithRawPromptDetails(CompletionUsage):
@@ -47,12 +48,12 @@ class _OpenAICompletionWithRawUsage(ChatCompletion):
         data = super().model_dump(*args, **kwargs)
         usage = data.get("usage")
         details = usage.get("prompt_tokens_details") if isinstance(usage, dict) else None
-        if isinstance(details, dict):
-            # LiteLLM mirrors this alias back into cache_write_tokens, including after omission.
-            details.pop("cache_creation_tokens", None)
-            for key in ("cached_tokens", "cache_write_tokens"):
-                if key in details and (type(details[key]) is not int or details[key] < 0):
-                    del details[key]
+        # Preserve pricing inputs; only the separate ledger metadata copy is strictly filtered.
+        data[_RAW_PROMPT_CACHE_USAGE] = {
+            key: details[key]
+            for key in ("cached_tokens", "cache_write_tokens")
+            if isinstance(details, dict) and key in details
+        }
         return data
 
 
@@ -289,7 +290,7 @@ def _router_from(config: dict[str, Any]) -> Router:
         if params["model"].startswith("openai/"):
             # shortcut: SDK-private parse override; revalidate HTTP tests on SDK upgrades.
             params["extra_headers"] = {
-                **params.get("extra_headers", {}),
+                **(params.get("extra_headers") or {}),
                 OVERRIDE_CAST_TO_HEADER: _OpenAICompletionWithRawUsage,
             }
     router_kwargs = {
@@ -361,7 +362,9 @@ def _normalize_litellm_response(
         or input_tokens + output_tokens
     )
     usage_metadata = {"total_tokens": total_tokens}
-    details = _value_from(usage, "prompt_tokens_details")
+    details = _value_from(response, _RAW_PROMPT_CACHE_USAGE)
+    if details is None:
+        details = _value_from(usage, "prompt_tokens_details")
     for key in ("cached_tokens", "cache_write_tokens"):
         value = _value_from(details, key)
         if type(value) is int and value >= 0:

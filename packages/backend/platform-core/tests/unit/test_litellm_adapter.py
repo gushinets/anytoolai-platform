@@ -6,8 +6,10 @@ from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 
 import pytest
+import yaml
 from anytoolai_platform_core.bootstrap.registry import build_config_registry
 from anytoolai_platform_core.common.errors import PlatformError
+from anytoolai_platform_core.providers.adapters import litellm as adapter_module
 from anytoolai_platform_core.providers.adapters.litellm import (
     LiteLLMProviderAdapter,
     build_litellm_router,
@@ -771,9 +773,95 @@ def _wire_adapter(
     return wire_adapter(CONFIG_ROOT, bodies, **options)
 
 
+@pytest.mark.parametrize("header_config", [
+    {}, {"extra_headers": None}, {"extra_headers": {}},
+    {"extra_headers": {"x-trace": "cache-usage-test"}},
+])
+def test_router_preserves_optional_extra_headers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, header_config: dict[str, object]
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    config = load_litellm_router_config(default_litellm_router_config_path(CONFIG_ROOT))
+    config["model_list"][0]["litellm_params"].update(header_config)
+    (tmp_path / "litellm_router.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+
+    router = build_litellm_router(tmp_path)
+
+    headers = router.model_list[0]["litellm_params"]["extra_headers"]
+    assert {
+        key: value for key, value in headers.items() if key != "____stainless_override_cast_to"
+    } == (header_config.get("extra_headers") or {})
+
+
+@pytest.mark.parametrize("addressing", list(ProviderModelAddressing))
+@pytest.mark.parametrize("details", [
+    {"cached_tokens": 5, "cache_creation_tokens": 2},
+    {"cached_tokens": 5, "cache_write_tokens": 2},
+    {"cached_tokens": 5, "cache_write_tokens": 2, "cache_creation_tokens": 3},
+    {"cached_tokens": 0, "cache_creation_tokens": 0},
+    {"cached_tokens": "0", "cache_write_tokens": True, "cache_creation_tokens": 3},
+    {"cached_tokens": 0.0, "cache_write_tokens": 2.0, "cache_creation_tokens": 3},
+    {"cached_tokens": None, "cache_write_tokens": None},
+    {},
+])
+def test_litellm_wire_cache_metadata_does_not_change_pricing(
+    monkeypatch: pytest.MonkeyPatch,
+    addressing: ProviderModelAddressing,
+    details: dict[str, object],
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    bodies: list[dict[str, object]] = []
+    usage = {
+        "prompt_tokens": 12, "completion_tokens": 4, "total_tokens": 16,
+        "prompt_tokens_details": details,
+    }
+    model = (
+        "anytoolai.default_text"
+        if addressing is ProviderModelAddressing.policy_alias else "openai/gpt-5.4"
+    )
+    request = make_request(model=model, model_addressing=addressing)
+    with monkeypatch.context() as standard_sdk:
+        standard_sdk.setattr(
+            adapter_module, "_OpenAICompletionWithRawUsage", adapter_module.ChatCompletion
+        )
+        baseline = asyncio.run(wire_adapter(CONFIG_ROOT, bodies, usage=usage).complete(request))
+    response = asyncio.run(wire_adapter(CONFIG_ROOT, bodies, usage=usage).complete(request))
+
+    assert len(bodies) == 2
+    assert baseline.estimated_cost > 0
+    assert response.estimated_cost == baseline.estimated_cost
+    assert response.usage == baseline.usage
+    assert response.output_text == baseline.output_text
+
+
+@pytest.mark.parametrize("addressing", list(ProviderModelAddressing))
+@pytest.mark.parametrize("key", ["cached_tokens", "cache_write_tokens"])
+def test_litellm_wire_preserves_sdk_rejection_of_fractional_cache_counts(
+    monkeypatch: pytest.MonkeyPatch, addressing: ProviderModelAddressing, key: str
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    bodies: list[dict[str, object]] = []
+    model = (
+        "anytoolai.default_text"
+        if addressing is ProviderModelAddressing.policy_alias else "openai/gpt-5.4"
+    )
+    for response_type in (
+        adapter_module.ChatCompletion, adapter_module._OpenAICompletionWithRawUsage
+    ):
+        with monkeypatch.context() as parser:
+            parser.setattr(adapter_module, "_OpenAICompletionWithRawUsage", response_type)
+            adapter = wire_adapter(CONFIG_ROOT, bodies, usage={
+                "prompt_tokens": 12, "completion_tokens": 4, "total_tokens": 16,
+                "prompt_tokens_details": {key: 2.5},
+            })
+            with pytest.raises(adapter_module.litellm.InternalServerError, match="fractional part"):
+                asyncio.run(adapter.complete(make_request(model=model, model_addressing=addressing)))
+    assert len(bodies) == 2
+
+
 @pytest.mark.parametrize("addressing", list(ProviderModelAddressing))
 @pytest.mark.parametrize("invalid_key", ["cached_tokens", "cache_write_tokens"])
-@pytest.mark.parametrize("invalid_count", [None, -1, True, False, 0.0, 2.5, "0"])
+@pytest.mark.parametrize("invalid_count", [None, -1, True, False, 0.0, "0"])
 def test_litellm_wire_omits_invalid_prompt_cache_counts(
     monkeypatch: pytest.MonkeyPatch,
     addressing: ProviderModelAddressing,

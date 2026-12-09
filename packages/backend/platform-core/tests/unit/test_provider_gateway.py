@@ -579,10 +579,11 @@ def test_gateway_transport_retry_creates_multiple_rows_with_transport_indexes(
         ({"cached_tokens": "0", "cache_write_tokens": True, "cache_creation_tokens": 3}, {}),
         ({"cached_tokens": "0", "cache_write_tokens": 0}, {"cache_write_tokens": 0}),
         ({"cached_tokens": 0, "cache_write_tokens": True}, {"cached_tokens": 0}),
+        ({"cached_tokens": 5, "cache_creation_tokens": 2}, {"cached_tokens": 5}),
     ],
     ids=[
         "both", "zero", "read-only", "write-only", "empty", "missing",
-        "invalid-both", "invalid-read", "invalid-write",
+        "invalid-both", "invalid-read", "invalid-write", "pricing-alias",
     ],
 )
 def test_gateway_persists_prompt_cache_usage(
@@ -613,7 +614,7 @@ def test_gateway_persists_prompt_cache_usage(
     )
     scenario_session, job, action_run = seed_committed_running_runtime_chain(session_factory)
     with transaction_boundary(session_factory) as session:
-        asyncio.run(
+        response = asyncio.run(
             gateway.request(
                 build_request(
                     scenario_session,
@@ -638,6 +639,8 @@ def test_gateway_persists_prompt_cache_usage(
     assert row.physical_call_index == 1
     assert row.metadata["model_addressing"] == addressing.value
     assert (row.input_tokens, row.output_tokens, row.total_tokens) == (12, 4, 16)
+    assert row.estimated_cost == response.estimated_cost
+    assert row.estimated_cost > 0
     stored_usage = row.metadata["response_metadata"]["usage"]
     assert stored_usage["total_tokens"] == 16
     for key in ("cached_tokens", "cache_write_tokens"):

@@ -5,7 +5,7 @@
 - State: active
 - Owner: agent
 - Created: 2026-12-04
-- Last updated: 2026-12-08
+- Last updated: 2026-12-09
 - Review date: 2026-12-18
 - Next action: code review and CI validation.
 - Blocker: local quick-check has three deployment-runner environment failures (see validation).
@@ -62,3 +62,25 @@ Validation for review correction:
   re-ran all 89 adapter tests and all 18 durable cache cases successfully.
 - Quick-check: 4611 passed, 12 skipped, 3 unchanged deployment-runner environment failures
   (local production env file affects the two compose mocks; passwordless sudo is unavailable).
+
+## Review correction #2 (2026-12-09)
+
+The first correction incorrectly filtered pricing inputs and rejected explicit null headers.
+Replace destructive usage filtering with a separate raw-counter capture consumed only by
+ledger metadata normalization. Add paired HTTP comparisons against the standard SDK parser
+for both routes and all header configuration states, and verify persisted costs. The earlier
+claim of unchanged cost accounting was not supported by the tests and is superseded here.
+
+Validation for review correction #2:
+- Reproduced the pricing difference and null-header initialization failure before the fix.
+- 109 adapter tests passed, including 16 paired pricing comparisons, four header states,
+  four paired SDK fractional-count rejection checks and strict metadata omission cases.
+- 58 gateway tests passed on PostgreSQL 18.4, including 20 cache cases with persisted cost
+  equality and inclusive token accounting assertions.
+- Configuration, architecture and documentation validators passed; diff whitespace check passed.
+- Full quick-check and live provider calls were not repeated for this correction.
+
+The original SDK rejects fractional counts such as 2.5. The first correction inadvertently
+turned those errors into successful responses by deleting pricing inputs; the new tests
+explicitly preserve the SDK's failure behavior. Accepted responses keep their original price,
+while invalid raw counter types are omitted only from ledger metadata.
