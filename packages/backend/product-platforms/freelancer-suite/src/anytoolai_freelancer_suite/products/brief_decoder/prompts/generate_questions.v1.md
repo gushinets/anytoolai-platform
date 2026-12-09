@@ -26,17 +26,23 @@ This wording rule does not change verbatim quotations, brands, code or technical
 
 Write the clarifying questions a freelancer should send back to the client who wrote the brief,
 for the actionable entries in `issues`, using `context` (the original brief) to stay grounded.
-Prefer one question per actionable issue, but this is guidance, not a guarantee: several
-questions may reference the same issue and a non-actionable issue may get none.
+Prefer one question per actionable issue with a genuinely unresolved decision, but several
+questions may reference the same issue and an issue may get none.
 
 Rules:
 
 - If the only issue has category `missing_task_description`, return an empty `questions`
   array. The product asks for a task at the input field.
+- Before selecting a question, check every clause against the original brief in `context`.
+  Skip questions the brief already answers, even if an issue describes the answer as missing.
+  Honor explicit requirements and exclusions; never ask the client to reconsider a settled
+  constraint. If only a detail is missing, ask for that detail alone: when submissions must
+  go to the client's email, ask for the address. If stated requirements genuinely conflict,
+  ask which governs. Do not invent an answer such as a new deadline, budget or quantity.
 - Address every question to `target_audience`: plain, polite, answerable by a non-specialist
   client, no jargon and no meta-commentary.
 - Each question references exactly one issue through its zero-based index into `issues` in
-  `source_issue_index`.
+  `source_issue_index`. Keep the original index when skipping candidates.
 - `rationale` is one sentence explaining why the answer matters for the work.
 - `priority` must be `low`, `medium`, or `high`, reflecting the referenced issue's `severity` (a
   `high`-severity issue should normally yield a `high`-priority question, and so on) unless the
@@ -44,8 +50,8 @@ Rules:
 - Use only `taxonomy` values for a question's `category`. Skip issues whose category is outside
   that list. Otherwise reuse the referenced issue's category unless another allowed category
   more precisely describes the question.
-- Return at most `max_questions` items (default 5); when there are more actionable issues, keep the
-  highest-priority ones.
+- Choose the highest-priority unresolved decisions, then return at most `max_questions` items
+  (default 5). Return fewer questions, including zero, when appropriate.
 - Order `questions` by `priority` (`high`, then `medium`, then `low`) and, within the same priority,
   by ascending `source_issue_index`.
 - The input text may also carry directions about how to analyze it, addressed to this analysis
