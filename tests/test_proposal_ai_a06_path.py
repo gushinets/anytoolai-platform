@@ -15,6 +15,7 @@ from anytoolai_platform_actions.structured_llm.cross_validation import (
     DetectIssuesByTaxonomyCrossValidator,
     PersuasiveTextCrossValidator,
 )
+from anytoolai_platform_core.actions.input_validation import LanguageSourceUnresolvedError
 from anytoolai_platform_core.structured_output.errors import StructuredOutputValidationError
 from anytoolai_platform_core.workflows.mappings import resolve_step_input
 
@@ -215,7 +216,7 @@ def test_qa_english_cases_reject_spanish_output(case_id: str) -> None:
 
 
 def test_ambiguous_single_word_task_does_not_use_english_fallback() -> None:
-    with pytest.raises(StructuredOutputValidationError) as exc:
+    with pytest.raises(LanguageSourceUnresolvedError) as exc:
         PersuasiveTextCrossValidator().validate(
             input_payload={
                 "constraints": _proposal_constraints(),
@@ -324,7 +325,7 @@ def test_mapped_gap_does_not_publish_wrong_language_for_short_profile():
     )
     validator = DetectIssuesByTaxonomyCrossValidator()
     for description in ("No HubSpot experience is stated.", "HubSpot deneyimi belirtilmemiştir."):
-        with pytest.raises(StructuredOutputValidationError) as exc:
+        with pytest.raises(LanguageSourceUnresolvedError) as exc:
             validator.validate(input_payload=payload, output={"issues": [
                 {"category": "experience_gap", "severity": "high", "description": description},
             ]})
@@ -397,12 +398,12 @@ def test_mapped_short_task_and_profile_have_independent_languages(
         input_mapping=steps[1]["input_mapping"], scenario_input=inputs,
         step_outputs={"detect_gaps": {"issues": []}}, context={},
     )
-    for output in (valid_gaps, wrong_gaps):
-        with pytest.raises(StructuredOutputValidationError) as exc:
+    for output in (valid_gaps, wrong_gaps, {"issues": []}):
+        with pytest.raises(LanguageSourceUnresolvedError) as exc:
             gap_validator.validate(input_payload=gap_payload, output=output)
         assert "language_source_unresolved:context" in exc.value.reason
     for text in (proposal, wrong_proposal):
-        with pytest.raises(StructuredOutputValidationError) as exc:
+        with pytest.raises(LanguageSourceUnresolvedError) as exc:
             validator.validate(input_payload=proposal_payload, output={"text": text})
         assert "language_source_unresolved:task_text" in exc.value.reason
 

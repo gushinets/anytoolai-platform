@@ -494,3 +494,79 @@ No runtime dependencies were added, no fresh paid live acceptance was run,
 and the complete repository-wide gate was not run. The bounded automatic
 language contract deliberately abstains instead of promising arbitrary short
 source inference; no additional confidence tuning is recommended.
+
+## Eleventh systematic review follow-up — 2026-12-09
+
+All four findings were independently reproduced through current mappings and
+nine controlled API/worker runs. Scope: retain explicit/Auto source contract
+and neutral evidence; repair outcome classification and the input lifecycle.
+Do not tune detector scores.
+
+- Classify A04 notice-only versus ordinary results before recovery. Ordinary
+  outcomes require a resolved profile language even when the issue list is
+  empty; contradictory missing/ordinary categories are not a notice-only result.
+  Confirmed missing-input notices may recover an unresolved task/profile for
+  noncopyable field guidance; ordinary output never gains that exception.
+- Check conflicting identified authored passages in both plain prose and
+  record continuations, independently of length; retain metadata exclusions.
+- Treat unresolved language as a user-correctable input failure, not a model
+  retry. Resolve A06 before calling the provider; A04 may first determine
+  missing-input semantics but cannot retry away unresolved ordinary outcomes.
+  Expose only a closed, safe input-error code in terminal session snapshots
+  and localize actionable guidance through the existing web run-error state.
+- Prove all four cases with actual API/worker calls and ledgers, old corpus,
+  previous regressions, frozen live-output replay, generated API contract,
+  frontend tests and both product browser smoke suites.
+
+
+Implementation and results:
+
+- A04 resolves the profile language for every ordinary outcome, including an
+  empty issue list. A nonempty list containing only missing-input notices is
+  the sole recovery exception. Mixed notice/experience-gap outcomes are
+  rejected. A06 uses the same notice-only classification: task language
+  when identifiable, otherwise explicit profile selection, identifiable
+  profile language, then English. Proposal-language selection still wins.
+- The Auto selector checks independent positive primary-language votes in
+  plain prose and record continuations before accepting a target; a longer
+  passage cannot overrule another identifiable authored language. Existing
+  neutral metadata and short unresolved fragment rules stay intact. This
+  does not claim to detect every unidentifiable fragment or all intra-sentence
+  code-switching.
+- A06 validates the mapped language source before invoking a provider. A04
+  terminates an unresolved ordinary result after classification, rather than
+  asking the model to regenerate it. The optional session response
+  `input_error` exposes only the allowlisted `language_source_unresolved`
+  code on a failed session, not provider details. CE-kit accepts older
+  responses without the field. The shared web host localizes guidance in
+  all seven UI locales, retains the form, hides generic retry and blocks
+  an identical form submission while that failure is displayed.
+- Eight controlled worker cases (short or mixed source, ordinary A04 with
+  a gap or empty gaps, ordinary A06 proposal, A06 Prepaid) used a provider
+  policy allowing two semantic attempts. All failed without a result
+  artifact, ordinary A04 and A06 proposal made exactly one A04 call,
+  and Prepaid made zero provider calls. The A04 fake was prepared to return
+  an empty list on a second attempt; it was never called again. Confirmed
+  missing-task and missing-profile notices successfully completed both
+  workflow steps, including greeting-only tasks and explicit profile
+  selection. Wrong generated-language output still uses genuine semantic
+  retry and exhaustion.
+- Scoped backend/API/schema/product suite: 4,434 passed; the 41 PostgreSQL
+  fixture skips were subsequently covered by a 55/55 run of the scenario
+  runtime and scenario API PostgreSQL tests. Six executor retry/exhaustion
+  checks passed. An additional 11 focused missing-input regressions passed
+  against the final version. The additional 24-case A04 state/outcome/explicit
+  selection matrix passed. The unchanged 247-case source corpus and
+  1,440-case breadth matrix ran in the scoped suite. All 49 originally
+  accepted live texts and 50 gap descriptions replayed successfully.
+- CE-kit: 427/427 (41 suites); web-mirror: 1,262/1,262 (42 suites).
+  Both typechecks, linters, browser-package typechecks and generated API
+  contract checks passed. Config, architecture, docs and generated-docs
+  validation passed.
+- Full browser smoke: ProposalAI 12/12, Client Update Writer 7/7, with
+  no failed, skipped or flaky tests. The isolated PostgreSQL/API/worker
+  stack used the unchanged locked dependency images and read-only source
+  mounts. Hashes of imported changed modules matched the host. The ledger
+  contained 43 fake provider calls only; the stack was stopped, retaining
+  its volume. No fresh paid live runs or whole-repository full-check were
+  performed.

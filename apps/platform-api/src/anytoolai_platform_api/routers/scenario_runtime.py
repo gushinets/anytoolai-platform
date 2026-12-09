@@ -455,6 +455,7 @@ def _session_response_payload(snapshot: ScenarioSessionSnapshot) -> dict[str, ob
     payload = _start_response_payload(snapshot)
     payload["current_checkpoint_id"] = snapshot.current_checkpoint_id
     payload["scenario_id"] = snapshot.scenario_id
+    payload["input_error"] = snapshot.input_error
     return payload
 
 

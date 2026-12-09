@@ -5,7 +5,7 @@ from itertools import product
 import pytest
 from anytoolai_platform_actions.structured_llm.cross_validation import _language
 from anytoolai_platform_actions.structured_llm.cross_validation._language import source_language
-from anytoolai_platform_core.structured_output.errors import StructuredOutputValidationError
+from anytoolai_platform_core.actions.input_validation import LanguageSourceUnresolvedError
 
 CALIBRATION = {
     "en": (
@@ -256,7 +256,7 @@ CHALLENGE = {
 def _identified(text: str) -> str | None:
     try:
         language = source_language(text, field="sample")
-    except StructuredOutputValidationError as exc:
+    except LanguageSourceUnresolvedError as exc:
         assert "language_source_unresolved:sample" in exc.reason
         return None
     # Authored text must not turn into a metadata-only fallback.

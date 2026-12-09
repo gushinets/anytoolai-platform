@@ -492,6 +492,9 @@ class ScenarioSessionResponse(BaseModel):
     current_checkpoint_id: str | None = None
     allowed_next_actions: list[str] = Field(default_factory=list)
     result_artifact_id: str | None = None
+    input_error: Literal["language_source_unresolved"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class ResultArtifactResponse(BaseModel):

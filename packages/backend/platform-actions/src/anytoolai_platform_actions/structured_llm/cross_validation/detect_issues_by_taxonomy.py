@@ -3,9 +3,15 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from anytoolai_platform_core.actions.input_validation import LanguageSourceUnresolvedError
 from anytoolai_platform_core.common.authored_text import has_authored_text
 
-from ._language import require_language, source_language
+from ._language import (
+    MISSING_INPUT_CATEGORIES,
+    missing_input_only,
+    require_language,
+    source_language,
+)
 from ._shared import (
     _cross_validation_error,
     _optional_membership_set,
@@ -13,7 +19,6 @@ from ._shared import (
     _truncated_repr,
 )
 
-_MISSING_INPUT_CATEGORIES = ("missing_task_description", "missing_profile_information")
 _QUOTE_TRANSLATION = str.maketrans("“”„«»‘’‚‹›", '"' * 5 + "'" * 5)
 
 
@@ -37,23 +42,26 @@ class DetectIssuesByTaxonomyCrossValidator:
         if not isinstance(issues, list):
             raise _cross_validation_error("malformed_issue_detection_output")
         explicit_language = input_payload.get("description_language")
-        check_language = bool(issues) and (
-            input_payload.get("description_language_from_context") or explicit_language
-        )
+        check_language = input_payload.get("description_language_from_context") or explicit_language
         profile = input_payload.get("context", "")
-        # Missing-input notices are internal recovery, never ordinary experience gaps.
-        missing_input_only = check_language and all(
-            isinstance(issue, Mapping) and issue.get("category") in _MISSING_INPUT_CATEGORIES
-            for issue in issues
-        )
-        profile_language = (
-            source_language(
-                profile, field="context", allow_unresolved=missing_input_only,
+        task = input_payload["source_text"]
+        language = None
+        if check_language:
+            # Missing-input notices are internal recovery, never ordinary experience gaps.
+            notice_only = missing_input_only(issues)
+            language = source_language(
+                profile, field="context", allow_unresolved=notice_only,
                 explicit=explicit_language,
             )
-            if check_language
-            else None
-        )
+            if not notice_only and language is None:
+                raise LanguageSourceUnresolvedError("context")
+            if not notice_only and any(
+                isinstance(issue, Mapping) and issue.get("category") in MISSING_INPUT_CATEGORIES
+                for issue in issues
+            ):
+                raise _cross_validation_error("mixed_missing_input_and_ordinary_issues")
+            if language is None:
+                language = source_language(task, field="source_text", allow_unresolved=True) or "en"
         for index, issue in enumerate(issues):
             if not isinstance(issue, Mapping):
                 raise _cross_validation_error("malformed_issue_entry")
@@ -62,16 +70,10 @@ class DetectIssuesByTaxonomyCrossValidator:
                 raise _cross_validation_error(
                     f"category_not_in_taxonomy:{_truncated_repr(category)}"
                 )
-            if check_language:
+            if language is not None:
                 description = issue.get("description")
                 if not isinstance(description, str):
                     raise _cross_validation_error("malformed_issue_description")
-                task = input_payload["source_text"]
-                language = profile_language
-                if language is None and category in _MISSING_INPUT_CATEGORIES:
-                    language = source_language(task, field="source_text") or "en"
-                if language is None:
-                    raise _cross_validation_error("language_source_unresolved:context")
                 require_language(
                     description, language,
                     field=f"issues[{index}].description", sources=(task, profile),

@@ -179,6 +179,11 @@ class PersuasiveTextInputValidator:
                     raise ActionInputValidationError(
                         "constraints.language_recovery.language: unsupported language"
                     )
+            context = input_payload.get("context")
+            if not isinstance(context, Mapping):
+                raise ActionInputValidationError("Language source requires an object context.")
+            # Target resolution depends only on the mapped input, not model output.
+            persuasive_language(context, constraints)
         patterns = constraints.get("forbidden_patterns")
         if not isinstance(patterns, list):
             return

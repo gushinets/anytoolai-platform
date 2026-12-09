@@ -190,7 +190,8 @@ test.describe("Prepaid Request language contract", () => {
     await page.locator("#client-update-writer-billing-notes").fill(notes);
     await page.locator("#client-update-writer-billing-amount").fill("$500");
     await submit.click();
-    await expect(page.getByText("При написании запроса что-то пошло не так. Пожалуйста, попробуйте ещё раз.")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText("Не удалось определить язык. Выберите язык результата или добавьте больше контекста, затем отправьте запрос снова.")).toBeVisible({ timeout: 30_000 });
+    await expect(submit).toBeDisabled();
     await expect(page.getByRole("button", { name: "Скопировать" })).toHaveCount(0);
     await expect(page.locator("#client-update-writer-billing-notes")).toHaveValue(notes);
     await page.getByLabel("Язык запроса").selectOption("en");

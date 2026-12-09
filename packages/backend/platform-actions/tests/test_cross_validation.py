@@ -25,6 +25,7 @@ from anytoolai_platform_actions.structured_llm.cross_validation import (
     ScoreMatchByRubricInputValidator,
     SynthesizeAngleCrossValidator,
 )
+from anytoolai_platform_core.actions.input_validation import LanguageSourceUnresolvedError
 from anytoolai_platform_core.actions.runner import ActionInputValidationError
 from anytoolai_platform_core.structured_output.errors import StructuredOutputValidationError
 
@@ -2609,7 +2610,7 @@ def test_language_source_precedence(notes: str, constraints: dict, expected: str
 
 
 def test_unresolved_source_does_not_use_fallback() -> None:
-    with pytest.raises(StructuredOutputValidationError) as exc:
+    with pytest.raises(LanguageSourceUnresolvedError) as exc:
         PersuasiveTextCrossValidator().validate(
             input_payload={
                 "context": {"notes": "Python, React, AWS, API"},
@@ -2810,7 +2811,7 @@ def test_missing_task_notice_uses_task_language_when_profile_is_unresolved(
     validator.validate(input_payload=payload, output={"issues": [notice]})
     other = {**notice, "category": "experience_gap"}
     for issues in ([other], [notice, other]):
-        with pytest.raises(StructuredOutputValidationError) as exc:
+        with pytest.raises(LanguageSourceUnresolvedError) as exc:
             validator.validate(input_payload=payload, output={"issues": issues})
         assert "language_source_unresolved:context" in exc.value.reason
     with pytest.raises(StructuredOutputValidationError):
@@ -2820,7 +2821,7 @@ def test_missing_task_notice_uses_task_language_when_profile_is_unresolved(
         )
 
 
-def test_missing_task_recovery_does_not_allow_ambiguous_task_fallback() -> None:
+def test_missing_task_recovery_allows_unresolved_task_only_for_notices() -> None:
     payload = {
         "context": {"task": "website", "profile": "Python, React, AWS, API"},
         "constraints": {
@@ -2829,11 +2830,19 @@ def test_missing_task_recovery_does_not_allow_ambiguous_task_fallback() -> None:
             "claims_to_avoid": [{"category": "missing_task_description", "description": "Describe the task."}],
         },
     }
-    with pytest.raises(StructuredOutputValidationError) as exc:
-        PersuasiveTextCrossValidator().validate(
-            input_payload=payload, output={"text": "Please describe the client task in more detail."},
-        )
-    assert "language_source_unresolved:task" in exc.value.reason
+    validator = PersuasiveTextCrossValidator()
+    output = {"text": "Please describe the client task in more detail."}
+    validator.validate(input_payload=payload, output=output)
+    for claims in ([], [{"category": "experience_gap"}], [
+        *payload["constraints"]["claims_to_avoid"], {"category": "experience_gap"},
+    ]):
+        with pytest.raises(LanguageSourceUnresolvedError, match="Choose a language"):
+            validator.validate(
+                input_payload={**payload, "constraints": {
+                    **payload["constraints"], "claims_to_avoid": claims,
+                }},
+                output=output,
+            )
 
 
 @pytest.mark.parametrize("currency", [
@@ -3014,7 +3023,7 @@ def test_grounded_prose_is_not_treated_as_a_name_without_quotation(foreign_text:
 
 @pytest.mark.parametrize("notes", ["try", "all", "eur", "rub", "Mad"])
 def test_bare_case_ambiguous_currency_codes_do_not_enable_fallback(notes: str) -> None:
-    with pytest.raises(StructuredOutputValidationError) as exc:
+    with pytest.raises(LanguageSourceUnresolvedError) as exc:
         PersuasiveTextCrossValidator().validate(
             input_payload={
                 "context": {"notes": notes},
@@ -3143,7 +3152,7 @@ def test_speaker_language_survives_structured_metadata(
     if metadata_first:
         fields.reverse()
     if language is None:
-        with pytest.raises(StructuredOutputValidationError) as exc:
+        with pytest.raises(LanguageSourceUnresolvedError) as exc:
             source_language(separator.join(fields) + ".", field="notes")
         assert "language_source_unresolved:notes" in exc.value.reason
     else:
@@ -3165,7 +3174,7 @@ def test_complete_speaker_value_remains_language_evidence(message: str) -> None:
 def test_ambiguous_speaker_value_does_not_inherit_metadata_language() -> None:
     from anytoolai_platform_actions.structured_llm.cross_validation._language import source_language
 
-    with pytest.raises(StructuredOutputValidationError) as exc:
+    with pytest.raises(LanguageSourceUnresolvedError) as exc:
         source_language("Client: website. Amount: 100 EUR.", field="notes")
     assert "language_source_unresolved:notes" in exc.value.reason
 
@@ -3173,7 +3182,7 @@ def test_ambiguous_speaker_value_does_not_inherit_metadata_language() -> None:
 def test_unresolved_speaker_value_cannot_be_overridden_by_another_speaker() -> None:
     from anytoolai_platform_actions.structured_llm.cross_validation._language import source_language
 
-    with pytest.raises(StructuredOutputValidationError) as exc:
+    with pytest.raises(LanguageSourceUnresolvedError) as exc:
         source_language("Client: Quiero empezar. Client: Need deposit.", field="notes")
     assert "language_source_unresolved:notes" in exc.value.reason
 
@@ -3182,7 +3191,7 @@ def test_unresolved_speaker_value_cannot_be_overridden_by_another_speaker() -> N
 def test_conflicting_textual_metadata_cannot_reverse_speaker_language() -> None:
     from anytoolai_platform_actions.structured_llm.cross_validation._language import source_language
 
-    with pytest.raises(StructuredOutputValidationError) as exc:
+    with pytest.raises(LanguageSourceUnresolvedError) as exc:
         source_language("Client: Quiero empezar. Date: Monday of next week.", field="notes")
     assert "language_source_unresolved:notes" in exc.value.reason
 
@@ -3191,7 +3200,7 @@ def test_conflicting_textual_metadata_cannot_reverse_speaker_language() -> None:
 def test_ambiguous_inline_metadata_cannot_reverse_speaker_language() -> None:
     from anytoolai_platform_actions.structured_llm.cross_validation._language import source_language
 
-    with pytest.raises(StructuredOutputValidationError) as exc:
+    with pytest.raises(LanguageSourceUnresolvedError) as exc:
         source_language(
             "Client: Necesito un anticipo, Total agreed payment amount: 100 EUR.",
             field="notes",
@@ -3216,7 +3225,7 @@ def test_opted_in_language_validator_rejects_unsupported_locale_before_generatio
 @pytest.mark.parametrize("separator", [". ", "; ", "\n", ", ", "；", "，"])
 def test_independently_identified_speakers_must_agree(messages, separator):
     from anytoolai_platform_actions.structured_llm.cross_validation._language import source_language
-    with pytest.raises(StructuredOutputValidationError) as exc:
+    with pytest.raises(LanguageSourceUnresolvedError) as exc:
         source_language(separator.join(f"Client: {message}" for message in messages), field="notes")
     assert "language_source_unresolved:notes" in exc.value.reason
 
@@ -3246,7 +3255,7 @@ def test_unresolved_profile_recovers_for_all_missing_input_notices(task, categor
               for category in categories]
     validator = DetectIssuesByTaxonomyCrossValidator()
     validator.validate(input_payload=payload, output={"issues": issues})
-    with pytest.raises(StructuredOutputValidationError):
+    with pytest.raises(LanguageSourceUnresolvedError):
         validator.validate(
             input_payload=payload,
             output={"issues": [*issues, {"category": "experience_gap", "severity": "high",
@@ -3297,6 +3306,7 @@ def test_locale_preflight_does_not_narrow_non_opted_in_actions(field):
 @pytest.mark.parametrize("field", ["language", "fallback_language"])
 def test_locale_preflight_admits_supported_locales(locale, field):
     PersuasiveTextInputValidator().validate(input_payload={
+        "context": {"notes": "asdf"},
         "constraints": {"language_source_field": "notes", field: locale},
     })
 
@@ -3334,7 +3344,7 @@ def test_agreeing_speakers_remain_valid(messages, expected, separator):
     from anytoolai_platform_actions.structured_llm.cross_validation._language import source_language
     source = separator.join(f"Client: {message}" for message in messages)
     if expected is None:
-        with pytest.raises(StructuredOutputValidationError) as exc:
+        with pytest.raises(LanguageSourceUnresolvedError) as exc:
             source_language(source + ". Amount: 100 EUR.", field="notes")
         assert "language_source_unresolved:notes" in exc.value.reason
     else:
@@ -3418,7 +3428,7 @@ def test_confirmed_metadata_only_notes_use_fallback(notes):
 ])
 def test_ambiguous_source_never_inherits_metadata_or_fallback_language(notes):
     from anytoolai_platform_actions.structured_llm.cross_validation._language import persuasive_language
-    with pytest.raises(StructuredOutputValidationError) as exc:
+    with pytest.raises(LanguageSourceUnresolvedError) as exc:
         persuasive_language({"notes": notes, "amount": "100 EUR"}, {
             "language_source_field": "notes", "fallback_language": "ru",
         })
@@ -3494,7 +3504,7 @@ def test_metadata_only_profile_is_not_evidence_for_experience_gaps():
     notice = {"category": "missing_profile_information", "severity": "high",
               "description": "Add information about your skills or experience."}
     validator.validate(input_payload=payload, output={"issues": [notice]})
-    with pytest.raises(StructuredOutputValidationError) as exc:
+    with pytest.raises(LanguageSourceUnresolvedError) as exc:
         validator.validate(input_payload=payload, output={"issues": [
             {**notice, "category": "experience_gap"},
         ]})
@@ -3509,7 +3519,7 @@ def test_metadata_only_profile_is_not_evidence_for_experience_gaps():
 ])
 def test_unconfirmed_typed_text_data_cannot_supply_or_fallback_language(notes):
     from anytoolai_platform_actions.structured_llm.cross_validation._language import persuasive_language
-    with pytest.raises(StructuredOutputValidationError) as exc:
+    with pytest.raises(LanguageSourceUnresolvedError) as exc:
         persuasive_language(
             {"notes": notes, "due_date": "Friday", "amount": "100 EUR"},
             {"language_source_field": "notes", "fallback_language": "ru"},
@@ -3539,7 +3549,7 @@ def test_unconfirmed_typed_data_does_not_override_independent_authored_prose():
 ])
 def test_wrong_short_source_votes_never_choose_a_target(text):
     from anytoolai_platform_actions.structured_llm.cross_validation._language import source_language
-    with pytest.raises(StructuredOutputValidationError) as exc:
+    with pytest.raises(LanguageSourceUnresolvedError) as exc:
         source_language(text, field="notes")
     assert "language_source_unresolved:notes" in exc.value.reason
 
@@ -3585,3 +3595,34 @@ def test_signature_role_does_not_exempt_standalone_foreign_prose():
             "Muchas Gracias. Please confirm the payment currency.",
             "en", field="text", sources=("Please confirm the currency. Signature: Muchas Gracias.",),
         )
+
+
+@pytest.mark.parametrize(("profile", "resolved"), [
+    ("I build websites for small local businesses.", True),
+    ("I use browser devtools.", False),
+    ("Name: Elena. Amount: 100 EUR.", False),
+])
+@pytest.mark.parametrize("explicit", [None, "en"])
+@pytest.mark.parametrize("outcome", ["empty", "ordinary", "notice", "mixed"])
+def test_gap_language_eligibility_is_independent_of_issue_count(profile, resolved, explicit, outcome):
+    payload = {
+        "source_text": "Please build a website for our local business.",
+        "context": profile,
+        "description_language_from_context": True,
+        **({"description_language": explicit} if explicit else {}),
+    }
+    gap = {"category": "experience_gap", "severity": "high",
+           "description": "No experience building websites is stated."}
+    notice = {"category": "missing_profile_information", "severity": "high",
+              "description": "Add information about your skills or experience."}
+    issues = {"empty": [], "ordinary": [gap], "notice": [notice], "mixed": [gap, notice]}[outcome]
+    validator = DetectIssuesByTaxonomyCrossValidator()
+    if outcome != "notice" and not (resolved or explicit):
+        with pytest.raises(LanguageSourceUnresolvedError):
+            validator.validate(input_payload=payload, output={"issues": issues})
+    elif outcome == "mixed":
+        with pytest.raises(StructuredOutputValidationError) as exc:
+            validator.validate(input_payload=payload, output={"issues": issues})
+        assert exc.value.reason == "mixed_missing_input_and_ordinary_issues"
+    else:
+        validator.validate(input_payload=payload, output={"issues": issues})

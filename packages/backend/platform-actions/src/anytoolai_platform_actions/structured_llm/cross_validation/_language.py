@@ -10,6 +10,7 @@ from functools import lru_cache
 from typing import Any
 from urllib.parse import urlsplit
 
+from anytoolai_platform_core.actions.input_validation import LanguageSourceUnresolvedError
 from langdetect.detector_factory import PROFILES_DIRECTORY, DetectorFactory
 from langdetect.lang_detect_exception import LangDetectException
 from lingua import ConfidenceValue, Language, LanguageDetector, LanguageDetectorBuilder
@@ -274,6 +275,15 @@ class _SourceState(Enum):
 
 
 _SourceEvidence = str | _SourceState
+MISSING_INPUT_CATEGORIES = ("missing_task_description", "missing_profile_information")
+
+
+def missing_input_only(issues: Iterable[Any]) -> bool:
+    items = tuple(issues)
+    return bool(items) and all(
+        isinstance(issue, Mapping) and issue.get("category") in MISSING_INPUT_CATEGORIES
+        for issue in items
+    )
 
 
 def _identify_source(text: str) -> str | None:
@@ -362,7 +372,14 @@ def _source_evidence(text: str, fields: Mapping[str, str]) -> _SourceEvidence:
         for _, key, value, _ in entries
     ):
         return _SourceState.UNRESOLVED
-    return _text_evidence(authored)
+    evidence = _text_evidence(authored)
+    if isinstance(evidence, str) and len(entries) > 1:
+        # Independent substantive passages can contradict a whole-text vote.
+        # Short, unresolved fragments do not supply an alternative language.
+        votes = {_identify_source(entry) for entry, _, _, _ in entries} - {None}
+        if votes - {evidence}:
+            return _SourceState.UNRESOLVED
+    return evidence
 
 
 def source_language(
@@ -383,7 +400,7 @@ def source_language(
     if isinstance(evidence, str):
         return evidence
     if evidence is _SourceState.UNRESOLVED and not allow_unresolved:
-        raise _cross_validation_error(f"language_source_unresolved:{field}")
+        raise LanguageSourceUnresolvedError(field)
     return None
 
 
@@ -406,14 +423,26 @@ def persuasive_language(context: Mapping[str, Any], constraints: Mapping[str, An
     source = context.get(field)
     if not isinstance(source, str):
         raise _cross_validation_error("language_source_not_string")
-    language = source_language(source, field=field, context_fields=context)
     recovery = constraints.get("language_recovery")
+    claims = constraints.get("claims_to_avoid", [])
+    # Missing-input notices are internal field guidance, never ordinary copy-ready
+    # output. Both notice categories share this recovery policy.
+    notice_recovery = bool(
+        recovery and recovery["claim_category"] in MISSING_INPUT_CATEGORIES
+        and missing_input_only(claims)
+    )
+    language = source_language(
+        source, field=field, context_fields=context, allow_unresolved=notice_recovery,
+    )
     if (
         language is None
         and recovery
-        and any(
-            claim.get("category") == recovery["claim_category"]
-            for claim in constraints.get("claims_to_avoid", [])
+        and (
+            notice_recovery
+            or (
+                recovery["claim_category"] not in MISSING_INPUT_CATEGORIES
+                and any(claim.get("category") == recovery["claim_category"] for claim in claims)
+            )
         )
     ):
         recovery_field = recovery["source_field"]
@@ -528,6 +557,12 @@ def _select_record_evidence(
     if len(speaker_evidence) > 1 and (
         _SourceState.UNRESOLVED in speaker_evidence or len(set(speaker_evidence)) > 1
     ):
+        return _SourceState.UNRESOLVED
+    # Unlabelled continuations are primary prose too, not weaker metadata.
+    primary_languages = {
+        evidence for _, primary, evidence in candidates if primary and isinstance(evidence, str)
+    }
+    if len(primary_languages) > 1:
         return _SourceState.UNRESOLVED
     # Use the strongest independently identified content; never promote an
     # unresolved token by aggregating it with other ambiguous data.

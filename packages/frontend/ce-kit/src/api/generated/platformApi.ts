@@ -1411,6 +1411,8 @@ export interface components {
             allowed_next_actions?: string[];
             /** Current Checkpoint Id */
             current_checkpoint_id?: string | null;
+            /** Input Error */
+            input_error?: "language_source_unresolved" | null;
             /** Job Id */
             job_id: string | null;
             /** Result Artifact Id */

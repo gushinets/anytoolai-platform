@@ -13,8 +13,8 @@ If `constraints.claims_to_avoid` contains `missing_task_description` or
 information. This takes precedence over the proposal structure, greeting, tone and persuasion
 rules below. Do not compose a proposal, offer to do the work, or invent experience. This internal
 text is not a copy-ready result; the web form displays localized field hints from those categories.
-Use `constraints.language` when present, otherwise the task language. If the task is missing and
-has no authored language evidence, use `constraints.language_recovery.language` when provided,
+Use `constraints.language` when present, otherwise the task language. For missing-input-only notices, if the task language
+cannot be identified, use `constraints.language_recovery.language` when provided,
 otherwise the identifiable profile language; if neither has a language, use English.
 For sufficient inputs, only `experience_gap` entries constrain the proposal's claims.
 
@@ -100,9 +100,9 @@ Closing:
 Language:
 
 - Write in `constraints.language` when it is provided (for example `en` or `en-US`). Otherwise write
-  in the language of `context.task_text`. Except for the missing-task recovery above, the language
-  of `context.freelancer_positioning` never decides the language of the text. For a missing task
-  with no authored language evidence, use the explicit recovery language or profile language
+  in the language of `context.task_text`. Except for the missing-input-only recovery above, the language
+  of `context.freelancer_positioning` never decides the language of the text. For missing-input-only
+  notices with no identifiable task language, use the explicit recovery language or profile language
   before falling back to English.
   Without an explicit override: A Russian positioning does not make an English order a Russian one.
   For other requests, fall back to English only when the order contains no authored language

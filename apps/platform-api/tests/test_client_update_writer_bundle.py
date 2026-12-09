@@ -32,7 +32,7 @@ import pytest
 import sqlalchemy as sa
 from anytoolai_platform_api.bootstrap import build_runtime
 from anytoolai_platform_actions.structured_llm.cross_validation import PersuasiveTextCrossValidator
-from anytoolai_platform_core.structured_output.errors import StructuredOutputValidationError
+from anytoolai_platform_core.actions.input_validation import LanguageSourceUnresolvedError
 from anytoolai_platform_core.providers.adapters.fake import FakeProviderAdapter
 from anytoolai_platform_core.providers.models import ProviderResponse, ResolvedProviderRequest
 from anytoolai_platform_core.scenarios.checkpoints import RESULT_READY_CHECKPOINT_ID
@@ -43,6 +43,7 @@ from anytoolai_platform_core.storage.db import (
     scenario_sessions_table,
 )
 from anytoolai_platform_core.storage.transactions import SessionFactory, transaction_boundary
+from anytoolai_platform_core.structured_output.errors import StructuredOutputValidationError
 from anytoolai_platform_core.structured_output.schemas import normalize_schema_mapping
 from anytoolai_platform_core.workflows.mappings import resolve_step_input
 from anytoolai_platform_core.workflows.models import JobStatus
@@ -881,7 +882,7 @@ def test_prepaid_mapped_speaker_conflict_never_selects_longest_language(separato
     )
     validator = PersuasiveTextCrossValidator()
     for text in ("Please confirm the payment currency.", "Por favor, confirma la moneda del pago."):
-        with pytest.raises(StructuredOutputValidationError) as exc:
+        with pytest.raises(LanguageSourceUnresolvedError) as exc:
             validator.validate(input_payload=payload, output={"text": text})
         assert "language_source_unresolved:notes" in exc.value.reason
     # An explicit user-selected output language resolves ambiguity as before.
@@ -937,7 +938,7 @@ def test_prepaid_mapped_ambiguous_source_does_not_use_fallback(notes):
                         "tone": "neutral", "ui_locale": "ru"},
         step_outputs={}, context={},
     )
-    with pytest.raises(StructuredOutputValidationError) as exc:
+    with pytest.raises(LanguageSourceUnresolvedError) as exc:
         PersuasiveTextCrossValidator().validate(
             input_payload=payload, output={"text": "Пожалуйста, внесите предоплату."},
         )
@@ -1024,7 +1025,7 @@ def test_prepaid_uncertain_short_source_never_publishes_wrong_language(
     )
     validator = PersuasiveTextCrossValidator()
     for text in (correct, wrong):
-        with pytest.raises(StructuredOutputValidationError) as exc:
+        with pytest.raises(LanguageSourceUnresolvedError) as exc:
             validator.validate(input_payload=payload, output={"text": text})
         assert "language_source_unresolved:notes" in exc.value.reason
     payload["constraints"]["language"] = language

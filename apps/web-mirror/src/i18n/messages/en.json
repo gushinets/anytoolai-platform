@@ -47,6 +47,7 @@
     "startFailed": "Could not start {product}. Please try again.",
     "timeout": "This is taking longer than expected. Please try again.",
     "connectionLost": "Lost connection while waiting for your result. Please try again.",
+    "languageSourceUnresolved": "Could not determine the language. Choose the output language or add more context, then submit again.",
     "tryAgain": "Please try again.",
     "savedOperationPending": "An unfinished operation is saved. Choose Try again to reload and continue it.",
     "storageUnavailable": "Browser storage is unavailable. Enable it and retry the same request."

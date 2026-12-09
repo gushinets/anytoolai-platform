@@ -29,6 +29,7 @@ import {
   type PlatformApiClient,
   type PreparedScenarioStart,
   type RuntimeQuotaSummary,
+  type ScenarioSession,
 } from "@anytoolai/ce-kit";
 import { ErrorState } from "../../components/ErrorState";
 import { DataProcessingNotice, DATA_NOTICE_ID } from "../../components/DataProcessingNotice";
@@ -282,7 +283,7 @@ type Phase<R> =
    * same artifact, it never starts a new scenario run (see `fetchResult`/`handleRetryResult`).
    */
   | { kind: "result-fetch-error"; scenarioSessionId: string; resultArtifactId: string; checkpointId: string | null }
-  | { kind: "unknown-error" };
+  | { kind: "unknown-error"; inputError?: ScenarioSession["inputError"] };
 
 /**
  * The shared, product-neutral web product runtime: guest identity + runtime config + advisory
@@ -501,6 +502,9 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // Declared before `busy` below, which reads it.
   const [pendingStart, setPendingStart] = useState<{ prepared: PreparedScenarioStart; input: V } | null>(null);
   const reusesStart = pendingStart !== null && shallowEqualValues(pendingStart.input, values);
+  const unchangedLanguageInput = phase.kind === "unknown-error" &&
+    phase.inputError === "language_source_unresolved" && activeInputRef.current !== null &&
+    shallowEqualValues(activeInputRef.current, values);
   const activePreparedRef = useRef<PreparedScenarioStart | null>(null);
   // A later rejection settles only that attempt. Earlier unresolved sends of the same key may
   // still accept, so keep their lock and recovery handle across automatic and manual retries.
@@ -980,7 +984,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       // post-completion activation" shape (see `ProductDefinition`'s docstring) -- a mid-flow
       // checkpoint needing a product-chosen next action isn't handled yet, deliberately, until a
       // real product needs it.
-      enterUnknownError(scenarioSessionId);
+      enterUnknownError(scenarioSessionId, session.inputError);
       return;
     }
     if (!session.resultArtifactId) {
@@ -999,7 +1003,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // form-showing phases below (its retry isn't the only path back to the submit button), so
   // invalidating the stale start only inside one specific "Try again" handler previously left the
   // ordinary form Submit button able to silently replay it too.
-  function enterUnknownError(scenarioSessionId: string) {
+  function enterUnknownError(scenarioSessionId: string, inputError?: ScenarioSession["inputError"]) {
     retireDraftRun(scenarioSessionId);
     resumedRunRef.current = null;
     setPendingStart(null);
@@ -1010,7 +1014,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       attachActiveRef.current = false;
       callSafely(onAttachEndRef.current);
     }
-    setPhase({ kind: "unknown-error" });
+    setPhase({ kind: "unknown-error", inputError });
   }
 
   // Shared by runPoll and handleRetryResult: the session already completed server-side (we have
@@ -1214,7 +1218,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       phase.kind === "running" ||
       (!paid && guestId === undefined) ||
       isHandoffLocked() ||
-      attachBooting
+      attachBooting || unchangedLanguageInput
     ) {
       return;
     }
@@ -1538,7 +1542,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
             type="submit"
             aria-describedby={DATA_NOTICE_ID}
             loading={phase.kind === "submitting" || phase.kind === "running"}
-            disabled={identityUnavailable || locked || recoveryOnly || quotaBlocksSubmit()}
+            disabled={identityUnavailable || locked || recoveryOnly || unchangedLanguageInput || quotaBlocksSubmit()}
           >
             {phase.kind === "submitting"
               ? th("starting")
@@ -1611,7 +1615,9 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       error = <ErrorState message={th(`errors.${phase.reason}`, { product: title })} onRetry={identityUnavailable && !attachActiveRef.current ? undefined : handleRetry} embedded />;
       break;
     case "unknown-error":
-      error = <ErrorState message={tp(`${definition.messageScope}.runFailed`)} onRetry={() => setPhase({ kind: "idle" })} embedded />;
+      error = phase.inputError === "language_source_unresolved"
+        ? <ErrorState message={th("errors.languageSourceUnresolved")} embedded />
+        : <ErrorState message={tp(`${definition.messageScope}.runFailed`)} onRetry={() => setPhase({ kind: "idle" })} embedded />;
       break;
     default:
       return assertNever(phase);

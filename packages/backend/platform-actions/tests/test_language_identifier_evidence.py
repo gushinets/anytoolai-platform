@@ -5,6 +5,7 @@ from anytoolai_platform_actions.structured_llm.cross_validation._language import
     require_language,
     source_language,
 )
+from anytoolai_platform_core.actions.input_validation import LanguageSourceUnresolvedError
 from anytoolai_platform_core.structured_output.errors import StructuredOutputValidationError
 
 
@@ -49,6 +50,29 @@ def test_neutral_projection_does_not_hide_grounded_foreign_prose(foreign, identi
     "Client: https://paypal.me/Anna. Amount: 100 EUR.",
 ])
 def test_identifier_only_source_is_not_an_inferred_language(source):
-    with pytest.raises(StructuredOutputValidationError) as exc:
+    with pytest.raises(LanguageSourceUnresolvedError) as exc:
         source_language(source, field="notes")
     assert "language_source_unresolved:notes" in exc.value.reason
+
+
+@pytest.mark.parametrize("labelled", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("separator", [". ", "; ", "\n"])
+def test_conflicting_primary_passages_cannot_vote_by_length(labelled, reverse, separator):
+    english = "Please request the deposit before starting the work"
+    spanish = "Necesito un anticipo para empezar el proyecto"
+    passages = (spanish, english) if reverse else (english, spanish)
+    source = ("Client: " if labelled else "") + separator.join(passages)
+    with pytest.raises(LanguageSourceUnresolvedError):
+        source_language(source, field="notes")
+    assert source_language(source, field="notes", explicit="en") == "en"
+    assert source_language(source, field="notes", explicit="es") == "es"
+
+
+@pytest.mark.parametrize("labelled", [False, True])
+def test_same_language_continuation_and_short_fragment_do_not_conflict(labelled):
+    source = ("Client: " if labelled else "") + (
+        "Please request the deposit before starting the work. "
+        "The balance is due when the project is complete. Thank you."
+    )
+    assert source_language(source, field="notes") == "en"

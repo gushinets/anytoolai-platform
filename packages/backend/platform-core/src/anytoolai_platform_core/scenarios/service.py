@@ -12,6 +12,7 @@ from jsonschema import validate as validate_json_schema
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from anytoolai_platform_core.actions.input_validation import LANGUAGE_SOURCE_UNRESOLVED
 from anytoolai_platform_core.common.errors import PlatformError
 from anytoolai_platform_core.common.hashing import digest_parts
 from anytoolai_platform_core.common.ids import new_id
@@ -731,11 +732,17 @@ class ScenarioRuntimeService:
             session=session,
             job=job,
         )
+        status = resolve_effective_status(session=session, job=job)
         return ScenarioSessionSnapshot(
             scenario_session_id=session.id,
             scenario_id=session.scenario_id,
             job_id=None if job is None else job.id,
-            status=resolve_effective_status(session=session, job=job),
+            status=status,
+            input_error=(
+                LANGUAGE_SOURCE_UNRESOLVED
+                if status is ScenarioSessionStatus.failed and job is not None
+                and job.error_code == LANGUAGE_SOURCE_UNRESOLVED else None
+            ),
             allowed_next_actions=checkpoint_state.allowed_next_actions,
             result_artifact_id=None if job is None else job.result_artifact_id,
             current_checkpoint_id=checkpoint_state.checkpoint_id,

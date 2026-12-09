@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from anytoolai_platform_core.common.ids import new_id
 from anytoolai_platform_core.common.time import utc_now
@@ -71,6 +71,7 @@ class ScenarioSessionSnapshot:
     allowed_next_actions: tuple[str, ...] = field(default_factory=tuple)
     result_artifact_id: str | None = None
     current_checkpoint_id: str | None = None
+    input_error: Literal["language_source_unresolved"] | None = None
 
 
 @dataclass(frozen=True)

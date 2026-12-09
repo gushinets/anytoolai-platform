@@ -301,6 +301,7 @@ def test_proposal_ai_weak_but_non_empty_input_still_passes_schema_and_completes(
         input_payload={
             "task_text": "Need some help with a website.",
             "freelancer_positioning": "I build websites.",
+            "profile_language": "en",
         },
         request_id="req_start_weak",
     )
@@ -336,6 +337,7 @@ def test_proposal_ai_weak_input_end_to_end_produces_the_checked_in_weak_fixture_
         input_payload={
             "task_text": "Need some help with a website.",
             "freelancer_positioning": "I build websites.",
+            "profile_language": "en",
         },
         request_id="req_start_weak_pinned",
     )
@@ -616,55 +618,79 @@ def test_wrong_language_is_retried_before_result_publication(
         assert output["text"] == right["text"]
 
 
-@pytest.mark.parametrize("kind", ["gap", "proposal", "prepaid"])
-def test_short_auto_sources_cannot_publish_previous_wrong_detector_votes(
-    app: Any, request_platform_api, session_factory: SessionFactory, tmp_path: Path, kind: str,
+@pytest.mark.parametrize("kind", ["gap", "gap_empty", "proposal", "prepaid"])
+@pytest.mark.parametrize("mixed", [False, True])
+def test_unresolved_auto_inputs_fail_without_generation_retry(
+    app: Any, request_platform_api, session_factory: SessionFactory, kind: str, mixed: bool,
 ) -> None:
+    mixed_source = (
+        "Client: Please request the deposit before starting the work. "
+        "Necesito un anticipo para empezar el proyecto."
+    )
     if kind == "prepaid":
         product, scenario = "client_update_writer", "client_update_writer.prepaid_request_v1"
-        inputs = {"billing_context": {"notes": "Crea sitio en Shopify", "amount": "100 EUR"},
+        inputs = {"billing_context": {"notes": mixed_source if mixed else "Crea sitio en Shopify",
+                                      "amount": "100 EUR"},
                   "tone": "neutral", "ui_locale": "en"}
-        outputs = {"client_update_writer.prepaid_request_compose_persuasive_text_v1":
-                   {"text": "Please pay the deposit before we create the site."}}
     else:
         product, scenario = "proposal_ai", "proposal_ai.generate_v1"
         inputs = {
             "result_contract": RESULT_CONTRACT,
-            "task_text": "Перенесите сайт на Shopify" if kind == "proposal"
-                         else "The project requires experience with HubSpot CRM.",
-            "freelancer_positioning": "Designing stores for mobile",
+            "task_text": (mixed_source if mixed else "Перенесите сайт на Shopify")
+                         if kind == "proposal" else "The project requires experience with HubSpot CRM.",
+            "freelancer_positioning": mixed_source if mixed and kind != "proposal"
+                                      else "I use browser devtools.",
+            **({"profile_language": "en"} if kind == "proposal" else {}),
         }
-        issues = [] if kind == "proposal" else [{
-            "category": "experience_gap", "severity": "high",
-            "description": "Der er ikke angivet erfaring med HubSpot CRM.",
-        }]
-        outputs = {
-            "proposal_ai.detect_experience_gaps_v1": {"issues": issues},
-            "proposal_ai.compose_persuasive_text_v1":
-                {"text": "Мога да прехвърля вашия сайт към Shopify "
-                         "и да запазя неговата структура."},
-        }
-    for action, output in outputs.items():
-        (tmp_path / f"{action}.json").write_text(
-            json.dumps({"response_json": output, "input_tokens": 20, "output_tokens": 20,
-                        "latency_ms": 1, "estimated_cost": 0}), encoding="utf-8",
-        )
+    issue = {"category": "experience_gap", "severity": "high",
+             "description": "No experience with HubSpot CRM is stated.", "evidence": "HubSpot CRM"}
+
+    class EmptyOnRetryAdapter(FakeProviderAdapter):
+        async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:
+            assert request.action_type == "text.detect_issues_by_taxonomy", "A06 must fail before calling the provider"
+            issues = [issue] if kind == "gap" and request.semantic_attempt_index == 1 else []
+            return ProviderResponse(
+                provider_policy_ref=request.provider_policy_ref, provider=request.provider,
+                model=request.model, output_text=json.dumps({"issues": issues}),
+            )
+
     response = asyncio.run(request_platform_api(
         app, "POST", f"/v1/products/{product}/scenarios/{scenario}/start",
         json={"frontend_id": "web_mirror", "guest_id": GUEST_ID, "input": inputs},
-        request_id="req_short_auto",
+        request_id="req_unresolved_auto",
     ))
     assert response.status_code == HTTPStatus.OK, response.text
-    worker = _build_worker(
-        app, session_factory, provider_adapters={"fake": FakeProviderAdapter(tmp_path)}
+    registry = app.state.runtime.config_registry
+    policy = registry.get_provider_policy("default_fake_provider_v1")
+    assert policy is not None
+    retry = policy.retry_policy
+    registry = replace(registry, provider_policies={
+        **registry.provider_policies,
+        policy.provider_policy_ref: replace(policy, retry_policy=replace(
+            retry, validation=replace(retry.validation, max_attempts=2),
+            hard_limits=replace(retry.hard_limits, max_physical_provider_calls_per_action=2),
+        )),
+    })
+    worker = build_worker(
+        session_factory=session_factory, config_registry=registry,
+        provider_adapters={"fake": EmptyOnRetryAdapter()},
     )
     try:
         processed = asyncio.run(worker.process_next_job())
     finally:
         worker.dispose()
     assert processed is not None and processed.status is JobStatus.failed
-    assert processed.error_code == "structured_output_validation_failed"
+    assert processed.error_code == "language_source_unresolved"
     assert processed.result_artifact_id is None
+    started = response.json()
+    assert _provider_call_count(session_factory, job_id=started["job_id"]) == (0 if kind == "prepaid" else 1)
+    session = asyncio.run(request_platform_api(
+        app, "GET", f"/v1/scenario-sessions/{started['scenario_session_id']}",
+        request_id="req_unresolved_auto_session",
+    ))
+    assert session.status_code == HTTPStatus.OK
+    assert session.json()["input_error"] == "language_source_unresolved"
+    assert session.json()["result_artifact_id"] is None
 
 
 def test_proposal_neutral_identifiers_survive_both_worker_steps(
@@ -724,6 +750,7 @@ def test_proposal_neutral_identifiers_survive_both_worker_steps(
 )
 @pytest.mark.parametrize("task", [
     "asdf ;;;; 12345 !!!",
+    "Hello there!",
     "Client name: Elena. Amount: 100 EUR.",
     "Client name: Elena. Budget: 100 EUR.",
     "Client name: Elena. 100 EUR.",
@@ -769,6 +796,7 @@ def test_proposal_missing_task_recovery_keeps_categories_and_profile_language(
 @pytest.mark.parametrize(("task", "categories"), [
     ("Please build a website for our local business.", ["missing_profile_information"]),
     ("asdf", ["missing_task_description", "missing_profile_information"]),
+    ("Hello there!", ["missing_task_description", "missing_profile_information"]),
     ("Client name: Elena. Budget: 100 EUR.", ["missing_task_description", "missing_profile_information"]),
 ])
 @pytest.mark.parametrize("profile", ["website", "Name: Elena. Amount: 100 EUR."])
