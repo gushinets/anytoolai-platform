@@ -49,6 +49,8 @@ export type AcceptanceBuilderResult = {
     summary: string;
     // Neutral wording has no declared human language.
     wordingLanguage?: WordingLanguage;
+    // Mixed authored summaries inherit the UI language; neutral fixed text is explicitly unknown.
+    summaryLanguage?: WordingLanguage | "";
     check?: { findings: string[]; evidence: string[]; rationale?: string };
   };
   // Present only for `check_v1`.

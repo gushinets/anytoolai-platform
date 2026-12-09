@@ -53,6 +53,50 @@ for (const [language, expected] of [["RU", "В брифе указаны все 
   });
 }
 
+const missingFormat = {
+  category: "missing_information", severity: "medium",
+  description: "Формат файла не согласован.", evidence: "The file format is undecided.",
+};
+const formatQuestion = {
+  category: "missing_information", priority: "medium", source_issue_index: 0,
+  question: "Какой формат файла нужен?", rationale: "Формат нужно согласовать.",
+};
+const authoredGap = "- Не хватает сведений: Формат файла не согласован.\n  Из брифа: The file format is undecided.";
+const structuredGaps = "- критерии приёмки: клиенту следует подтвердить.\n- допущения: клиенту следует подтвердить.\n- результаты работы: клиенту следует подтвердить.";
+
+it.each([
+  { name: "no gaps", issues: [], questions: [], expected: "Каждый из трёх списков содержит хотя бы один пункт из брифа.", lang: "ru" },
+  { name: "authored evidence", issues: [missingFormat], questions: [], expected: authoredGap, lang: null },
+  { name: "structured and authored gaps", fixture: "weak", issues: [missingFormat], questions: [], expected: `${structuredGaps}\n${authoredGap}`, lang: null },
+  { name: "authored description without evidence", issues: [{ ...missingFormat, description: "The file format is undecided.", evidence: undefined }], questions: [], expected: "- Не хватает сведений: The file format is undecided.", lang: null },
+  { name: "question count overrides authored gaps", issues: [missingFormat], questions: [formatQuestion], expected: "Вопросы клиенту: 1", expectedGap: authoredGap, lang: "ru" },
+  { name: "risk count overrides authored gaps", issues: [missingFormat, { category: "scope_risk", severity: "medium", description: "Scope is unclear." }], questions: [], expected: "Риски и противоречия: 1", expectedGap: authoredGap, lang: "ru" },
+  { name: "historical missing evidence overrides authored gaps", issues: [{ ...missingFormat, evidence: "\ufeff" }], questions: [], expected: "Сохранённый черновик неполон", expectedGap: authoredGap.replace("The file format is undecided.", "Текст отсутствует в сохранённом черновике."), lang: "ru" },
+])("Draft summary language follows its source: $name", async ({ issues, questions, expected, lang, fixture = "basic", expectedGap = expected }) => {
+  window.localStorage.setItem(LOCALE_STORAGE_KEY, "en");
+  const result = extractDraftResult({ ...fixtures[`ANY761-AB-D-RU-${fixture}`], issues, questions })!;
+  expect(result.document.summary).toBe(expected);
+  const onCopy = vi.fn<(text: string) => Promise<boolean>>().mockResolvedValue(true);
+  render(<><LanguageSwitcher /><AcceptanceBuilderResultView result={result} onCopy={onCopy} /></>);
+  const recap = screen.getByText("Structured recap");
+  fireEvent.click(recap);
+  const details = within(recap.closest("details")!);
+  const paragraph = details.getByText((_text, node) => node?.textContent === expected, { selector: "p" });
+  expect(paragraph.textContent).toBe(expected);
+  expect(paragraph.getAttribute("lang")).toBe(lang);
+  expect(paragraph.closest("[lang]")?.getAttribute("lang")).toBe(lang ?? "en");
+  expect(details.getByText("Открытые вопросы").getAttribute("lang")).toBe("ru");
+  expect(result.document.sections.at(-1)?.content).toBe(expectedGap);
+  expect(details.getByText((_text, node) => node?.textContent === expectedGap, { selector: "div" }).textContent).toBe(expectedGap);
+  fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+  await waitFor(() => expect(onCopy).toHaveBeenCalledWith(composeCopyText(result)));
+  expect(onCopy.mock.calls[0]![0]).toContain(`Открытые вопросы\n${expectedGap}`);
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "es" } });
+  expect(paragraph.getAttribute("lang")).toBe(lang);
+  expect(paragraph.closest("[lang]")?.getAttribute("lang")).toBe(lang ?? "es");
+  expect(details.getByText("Открытые вопросы").getAttribute("lang")).toBe("ru");
+});
+
 it("uses the declared analysis override and regional tag, independently of UI", () => {
   const output = structuredClone(fixtures["ANY761-AB-C-RU-basic"]!) as { extracted: { values: { analysis_language: string } } };
   output.extracted.values.analysis_language = "es-MX";
@@ -75,6 +119,7 @@ it("preserves unknown-language prose without English fallback sentences", () => 
     expect(details.getByText(title).getAttribute("lang")).toBe("");
   }
   expect(details.getByText("報告書", { exact: false }).getAttribute("lang")).toBeNull();
+  expect(details.getByText((_text, node) => node?.textContent === result.document.summary, { selector: "p" }).getAttribute("lang")).toBe("");
 });
 
 it("shows neutral Check labels with the original finding when analysis wording is unavailable", () => {
@@ -124,7 +169,7 @@ for (const [language, tag] of [["RU", "RU-ru"], ["EN", "En-us"], ["ES", "eS-mX"]
           expect(details.getByText(title).getAttribute("lang")).toBe(language.toLowerCase());
         }
         expect(recap.getAttribute("lang")).toBeNull();
-        if (mode === "D") expect(details.getByText(result.document.summary, { selector: "p" }).getAttribute("lang")).toBe(language.toLowerCase());
+        if (mode === "D") expect(details.getByText((_text, node) => node?.textContent === result.document.summary, { selector: "p" }).getAttribute("lang")).toBe(language.toLowerCase());
         else expect(screen.getByText(result.document.summary).getAttribute("lang")).toBe(language.toLowerCase());
         fireEvent.click(screen.getByRole("button", { name: { ru: "Скопировать", en: "Copy", es: "Copiar" }[locale] }));
         await waitFor(() => expect(onCopy).toHaveBeenCalledWith(composeCopyText(baseline)));
@@ -240,6 +285,7 @@ it.each([
   fireEvent.click(screen.getByText(recap));
   expect(within(details).getAllByText((text) => titles.includes(text)).map((node) => node.textContent)).toEqual(titles);
   expect(within(details).getAllByText(missing)).toHaveLength(3);
+  expect(within(details).getByText((_text, node) => node?.textContent === result.document.summary, { selector: "p" }).getAttribute("lang")).toBe(language.toLowerCase());
   for (const line of empty) expect(within(details).getByText(line)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: copy }));
   await waitFor(() => expect(onCopy).toHaveBeenCalledTimes(1));
