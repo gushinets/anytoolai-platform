@@ -3,6 +3,10 @@
   "lead": "De petits outils pour freelances. Décrivez la mission, obtenez un texte prêt à envoyer au client.",
   "open": "Ouvrir",
   "cards": {
+    "send_ready": {
+      "blurb": "Vérifiez la clarté, le ton et la prochaine étape de votre message.",
+      "sample": "Obtenez une analyse et trois variantes pour l’amélioration choisie."
+    },
     "task_finder": {
       "blurb": "Comparez une mission à votre profil : points forts, lacunes et score d’adéquation.",
       "sample": "Score : 64/100. Faible adéquation : l’application mobile dépasse vos services."

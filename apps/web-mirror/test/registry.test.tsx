@@ -27,6 +27,20 @@ describe("getRegisteredProduct", () => {
     expect(getRegisteredProduct("acceptance_builder")?.productId).toBe("acceptance_builder");
   });
 
+  it("registers both Send-Ready scenarios", () => {
+    expect(getRegisteredProduct("send_ready")?.scenarioIds).toEqual([
+      "send_ready.diagnose_v1", "send_ready.rewrite_v1",
+    ]);
+  });
+
+  it("allows explicitly enabled Send-Ready", async () => {
+    vi.stubEnv("NEXT_PUBLIC_ANYTOOLAI_ENABLED_PRODUCT_IDS", "send_ready");
+    vi.resetModules();
+    const registry = await import("../src/products/registry");
+    expect(registry.getRegisteredProduct("send_ready")?.enabled).toBe(true);
+    expect(registry.getRegisteredProduct("proposal_ai")).toBeNull();
+  });
+
   it("returns null for an unknown product id", () => {
     expect(getRegisteredProduct("does_not_exist")).toBeNull();
   });
@@ -51,6 +65,7 @@ describe("getRegisteredProduct", () => {
     );
     expect(registry.getRegisteredProduct("proposal_ai")?.enabled).toBe(true);
     expect(registry.getRegisteredProduct("client_update_writer")).toBeNull();
+    expect(registry.getRegisteredProduct("send_ready")).toBeNull();
   });
 
   it("rejects a live product without a web page", async () => {

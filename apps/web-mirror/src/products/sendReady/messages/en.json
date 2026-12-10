@@ -1,0 +1,56 @@
+{
+  "title": "Send-Ready",
+  "quotaRemaining": "{remaining} of {limit} runs remaining.",
+  "description": "Review your draft before sending it, then improve a specific gap.",
+  "fields": {
+    "source": "Your draft",
+    "placeholder": "Paste your draft message.",
+    "help": "Keep the original text, up to 4,000 characters.",
+    "gap": "Selected improvement",
+    "reattachHint": "The original draft is unavailable for this restored result. Return to diagnosis to start another draft."
+  },
+  "diagnose": {
+    "submit": "Check draft",
+    "running": "Checking your draft…",
+    "runFailed": "Could not check the draft. Please try again.",
+    "resultTitle": "Draft diagnosis",
+    "placeholder": "Your draft assessment will appear here.",
+    "regenerate": "Check again"
+  },
+  "rewrite": {
+    "backToDiagnosis": "Back to diagnosis",
+    "submit": "Generate rewrites",
+    "running": "Generating rewrites…",
+    "runFailed": "Could not generate rewrites. Please try again.",
+    "resultTitle": "Rewrites",
+    "placeholder": "Your rewrite options will appear here.",
+    "regenerate": "Generate again"
+  },
+  "result": {
+    "verdict": "Verdict",
+    "ready": "Ready to send",
+    "review": "Review before sending",
+    "issues": "Issues",
+    "noIssues": "No concrete issues detected.",
+    "evidence": "Evidence",
+    "assessment": "Assessment",
+    "dominant": "Strongest axes",
+    "weakest": "Weakest axes",
+    "chooseGap": "Choose an improvement",
+    "confirm": "Confirm improvement",
+    "variant": "Variant {number}",
+    "recommended": "Recommended",
+    "explanation": "Explanation",
+    "change": "Change made"
+  },
+  "axes": {
+    "clarity": "Clarity",
+    "tone": "Tone",
+    "actionability": "Actionability"
+  },
+  "severity": {
+    "low": "Low",
+    "medium": "Medium",
+    "high": "High"
+  }
+}

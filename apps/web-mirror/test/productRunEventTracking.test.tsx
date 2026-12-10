@@ -205,3 +205,20 @@ describe("createProductRunEventTracker", () => {
     expect(body.guest_id).toBeUndefined();
   });
 });
+
+it("tracks a confirmed gap against its diagnosis session with identifiers only", async () => {
+  const { client, calls } = makeClientCapturingRequests({
+    [CLIENT_EVENTS_ROUTE]: [jsonResponse(200, { event_id: "gap_1", event_type: "web.gap_selected" })],
+  });
+  const track = createProductRunEventTracker(client, "send_ready", createInMemoryAsyncStorage());
+  track({ type: "result_action_acknowledged", nextActionId: "other", scenarioSessionId: "session_1", guestId: "guest_1" });
+  track({ type: "result_action_acknowledged", nextActionId: "select_gap", scenarioSessionId: "session_1", guestId: "guest_1" });
+  await vi.waitFor(() => expect(clientEventCalls(calls)).toHaveLength(1));
+  const { event_id, web_session_id, ...body } = parseBody(calls[0]);
+  expect(typeof event_id).toBe("string");
+  expect(typeof web_session_id).toBe("string");
+  expect(body).toEqual({
+    event_type: "web.gap_selected", product_id: "send_ready",
+    frontend_id: "web_mirror", guest_id: "guest_1", scenario_session_id: "session_1",
+  });
+});

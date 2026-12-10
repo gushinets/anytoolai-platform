@@ -9,8 +9,8 @@ const FRONTEND_ID = "web_mirror";
  * future new `ProductRunEvent` variant fails typecheck here instead of silently never reaching the
  * backend.
  */
-function webEventTypeForRunEvent(eventType: ProductRunEvent["type"]): WebClientEventType | undefined {
-  switch (eventType) {
+function webEventTypeForRunEvent(event: ProductRunEvent): WebClientEventType | undefined {
+  switch (event.type) {
     case "product_viewed":
       return "web.product_viewed";
     case "form_started":
@@ -19,11 +19,13 @@ function webEventTypeForRunEvent(eventType: ProductRunEvent["type"]): WebClientE
       return "web.form_submitted";
     case "scenario_completed":
       return "web.result_viewed";
+    case "result_action_acknowledged":
+      return event.nextActionId === "select_gap" ? "web.gap_selected" : undefined;
     case "copy_activated":
       // No web.* counterpart on purpose -- see this function's caller docstring below.
       return undefined;
     default:
-      return assertNever(eventType);
+      return assertNever(event);
   }
 }
 
@@ -101,7 +103,7 @@ export function createProductRunEventTracker(
 ): (event: ProductRunEvent) => void {
   return (event) => {
     if (client.portalIdentity && !client.portalIdentity.isCurrent()) return;
-    const eventType = webEventTypeForRunEvent(event.type);
+    const eventType = webEventTypeForRunEvent(event);
     // A completed run the product does not count as "viewed" (ProductDefinition.emitsResultViewed).
     if (eventType === undefined || (event.type === "scenario_completed" && !event.resultViewed)) {
       return;

@@ -1,0 +1,56 @@
+{
+  "title": "Send-Ready",
+  "quotaRemaining": "Quedan {remaining} de {limit} ejecuciones.",
+  "description": "Revisa tu borrador antes de enviarlo y mejora un aspecto concreto.",
+  "fields": {
+    "source": "Tu borrador",
+    "placeholder": "Pega el borrador del mensaje.",
+    "help": "Conserva el texto original, hasta 4000 caracteres.",
+    "gap": "Mejora seleccionada",
+    "reattachHint": "El borrador original no está disponible para este resultado restaurado. Vuelve al diagnóstico para revisar otro borrador."
+  },
+  "diagnose": {
+    "submit": "Revisar borrador",
+    "running": "Revisando el borrador…",
+    "runFailed": "No se pudo revisar el borrador. Inténtalo de nuevo.",
+    "resultTitle": "Diagnóstico del borrador",
+    "placeholder": "La evaluación aparecerá aquí.",
+    "regenerate": "Revisar de nuevo"
+  },
+  "rewrite": {
+    "backToDiagnosis": "Volver al diagnóstico",
+    "submit": "Generar versiones",
+    "running": "Generando versiones…",
+    "runFailed": "No se pudieron generar las versiones. Inténtalo de nuevo.",
+    "resultTitle": "Versiones",
+    "placeholder": "Tus versiones aparecerán aquí.",
+    "regenerate": "Generar de nuevo"
+  },
+  "result": {
+    "verdict": "Veredicto",
+    "ready": "Listo para enviar",
+    "review": "Revisar antes de enviar",
+    "issues": "Problemas",
+    "noIssues": "No se detectaron problemas concretos.",
+    "evidence": "Evidencia",
+    "assessment": "Evaluación",
+    "dominant": "Aspectos más fuertes",
+    "weakest": "Aspectos más débiles",
+    "chooseGap": "Elige una mejora",
+    "confirm": "Confirmar mejora",
+    "variant": "Versión {number}",
+    "recommended": "Recomendada",
+    "explanation": "Explicación",
+    "change": "Cambio realizado"
+  },
+  "axes": {
+    "clarity": "Claridad",
+    "tone": "Tono",
+    "actionability": "Orientación a la acción"
+  },
+  "severity": {
+    "low": "Baja",
+    "medium": "Media",
+    "high": "Alta"
+  }
+}

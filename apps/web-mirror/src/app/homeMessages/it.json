@@ -3,6 +3,10 @@
   "lead": "Piccoli strumenti per freelance. Descriva il lavoro e ottenga un testo pronto da inviare al cliente.",
   "open": "Apri",
   "cards": {
+    "send_ready": {
+      "blurb": "Controlla chiarezza, tono e prossimo passo della tua bozza.",
+      "sample": "Ottieni un’analisi e tre varianti per il miglioramento scelto."
+    },
     "task_finder": {
       "blurb": "Confronta un incarico con il tuo profilo: punti di forza, lacune e compatibilità.",
       "sample": "Punteggio: 64/100. Bassa compatibilità: l’app mobile non rientra nei tuoi servizi."

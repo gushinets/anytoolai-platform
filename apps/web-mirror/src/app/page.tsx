@@ -13,6 +13,7 @@ import styles from "./page.module.css";
 const CARD_TAGS: Record<string, readonly string[]> = {
   proposal_ai: [],
   task_finder: [],
+  send_ready: [],
   client_update_writer: ["update", "replyDraft", "prepaidRequest"],
   brief_decoder: [],
   acceptance_builder: ["draft", "check"],

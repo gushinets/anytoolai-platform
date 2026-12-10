@@ -2513,3 +2513,67 @@ it("hides stale positive quota after START exhaustion even when the refresh fail
   submit();
   expect(calls.filter(call => call.key === ROUTES.START)).toHaveLength(1);
 });
+
+describe("completed result acknowledgement", () => {
+  const actionId = "confirm_test";
+  const ackRoute = `POST /v1/scenario-sessions/session_1/next-actions/${actionId}`;
+  const confirmed = vi.fn();
+  const definition = {
+    ...testProductDefinition,
+    Result: ({ result, checkpointActions, secondaryAction }: import("../src/products/runtime/productDefinition").ProductResultProps<string>) => <>
+      <p>{result}</p>
+      {checkpointActions?.allowed.includes(actionId) ? <button onClick={() => void checkpointActions.acknowledge(actionId, confirmed)}>Confirm test</button> : null}
+      {secondaryAction}
+    </>,
+  };
+  const snapshot = () => sessionResponse({ allowed_next_actions: [actionId], current_checkpoint_id: "actual_checkpoint" });
+  beforeEach(() => confirmed.mockClear());
+  it("retains the checkpoint and action after a failed artifact GET, rejects a duplicate in flight", async () => {
+    const made = makeClientWithDeferredCalls({
+      ...happyPathRoutes(),
+      [ROUTES.SESSION]: [snapshot()],
+      [ROUTES.RESULT]: [errorResponse(503, "unavailable"), resultResponse(TEST_PRODUCT_IDS)],
+    }, { [ackRoute]: 1 });
+    render(<ProductRunPage definition={definition} client={made.client} />);
+    await waitForForm(); fillValidForm(); submit();
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    await waitForResult();
+    const button = screen.getByRole("button", { name: "Confirm test" });
+    fireEvent.click(button); fireEvent.click(button);
+    await waitFor(() => expect(made.calls.filter((c) => c.key === ackRoute)).toHaveLength(1));
+    expect(JSON.parse(made.calls.find((c) => c.key === ackRoute)!.init.body as string)).toEqual({ checkpoint_id: "actual_checkpoint" });
+    await act(async () => made.resolveCall(ackRoute, 0, snapshot()));
+    expect(confirmed).toHaveBeenCalledTimes(1);
+    expect(made.calls.filter((c) => c.key === ROUTES.RESULT)).toHaveLength(2);
+    expect(made.calls.filter((c) => c.key === ROUTES.START)).toHaveLength(1);
+  });
+  it("does not expose or acknowledge copy_result through the non-copy checkpoint contract", async () => {
+    const maliciousAck = vi.fn();
+    const made = makeClientCapturingRequests({ ...happyPathRoutes(), [ROUTES.SESSION]: [
+      sessionResponse({ allowed_next_actions: ["copy_result", actionId] }),
+    ] });
+    const guarded = { ...definition, Result: ({ checkpointActions }: import("../src/products/runtime/productDefinition").ProductResultProps<string>) => <>
+      <p>{checkpointActions?.allowed.join(",")}</p>
+      <button onClick={() => void checkpointActions?.acknowledge("copy_result", maliciousAck)}>Attempt generic copy acknowledgement</button>
+    </> };
+    render(<ProductRunPage definition={guarded} client={made.client} />);
+    await waitForForm(); fillValidForm(); submit();
+    await screen.findByText(actionId, { exact: true });
+    fireEvent.click(screen.getByRole("button", { name: "Attempt generic copy acknowledgement" }));
+    expect(maliciousAck).not.toHaveBeenCalled();
+    expect(made.calls.some((c) => c.key === ROUTES.NEXT_ACTION)).toBe(false);
+  });
+  it("cannot complete an acknowledgement against an old result while a new run is starting", async () => {
+    const made = makeClientWithDeferredCalls({
+      ...happyPathRoutes(), [ROUTES.SESSION]: [snapshot()],
+    }, { [ackRoute]: 1 });
+    render(<ProductRunPage definition={definition} client={made.client} />);
+    await waitForForm(); fillValidForm(); submit(); await waitForResult();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm test" }));
+    fireEvent.change(screen.getByLabelText("Text"), { target: { value: "Replacement input" } });
+    fireEvent.click(screen.getByRole("button", { name: "Run again" }));
+    await act(async () => made.resolveCall(ackRoute, 0, snapshot()));
+    expect(confirmed).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Confirm test" })).toBeNull();
+  });
+});

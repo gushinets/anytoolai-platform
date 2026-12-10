@@ -1,0 +1,56 @@
+{
+  "title": "Send-Ready",
+  "quotaRemaining": "{remaining} exécutions sur {limit} restantes.",
+  "description": "Vérifiez votre brouillon avant de l’envoyer, puis améliorez un point précis.",
+  "fields": {
+    "source": "Votre brouillon",
+    "placeholder": "Collez votre message.",
+    "help": "Conservez le texte original, jusqu’à 4 000 caractères.",
+    "gap": "Amélioration choisie",
+    "reattachHint": "Le brouillon original est indisponible pour ce résultat restauré. Revenez à l’analyse pour vérifier un nouveau brouillon."
+  },
+  "diagnose": {
+    "submit": "Vérifier le brouillon",
+    "running": "Vérification en cours…",
+    "runFailed": "Impossible de vérifier le brouillon. Réessayez.",
+    "resultTitle": "Analyse du brouillon",
+    "placeholder": "Votre analyse apparaîtra ici.",
+    "regenerate": "Vérifier à nouveau"
+  },
+  "rewrite": {
+    "backToDiagnosis": "Retour à l’analyse",
+    "submit": "Générer des variantes",
+    "running": "Génération en cours…",
+    "runFailed": "Impossible de générer les variantes. Réessayez.",
+    "resultTitle": "Variantes",
+    "placeholder": "Vos variantes apparaîtront ici.",
+    "regenerate": "Générer à nouveau"
+  },
+  "result": {
+    "verdict": "Verdict",
+    "ready": "Prêt à envoyer",
+    "review": "À revoir avant l’envoi",
+    "issues": "Problèmes",
+    "noIssues": "Aucun problème concret détecté.",
+    "evidence": "Extrait",
+    "assessment": "Évaluation",
+    "dominant": "Points forts",
+    "weakest": "Points faibles",
+    "chooseGap": "Choisir une amélioration",
+    "confirm": "Confirmer l’amélioration",
+    "variant": "Variante {number}",
+    "recommended": "Recommandée",
+    "explanation": "Explication",
+    "change": "Modification"
+  },
+  "axes": {
+    "clarity": "Clarté",
+    "tone": "Ton",
+    "actionability": "Capacité à inciter à agir"
+  },
+  "severity": {
+    "low": "Faible",
+    "medium": "Moyenne",
+    "high": "Élevée"
+  }
+}

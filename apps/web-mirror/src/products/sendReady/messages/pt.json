@@ -1,0 +1,56 @@
+{
+  "title": "Send-Ready",
+  "quotaRemaining": "Restam {remaining} de {limit} execuções.",
+  "description": "Revise o rascunho antes de enviar e melhore um ponto específico.",
+  "fields": {
+    "source": "Seu rascunho",
+    "placeholder": "Cole o rascunho da mensagem.",
+    "help": "Mantenha o texto original, até 4000 caracteres.",
+    "gap": "Melhoria selecionada",
+    "reattachHint": "O rascunho original não está disponível para este resultado restaurado. Volte ao diagnóstico para revisar outro rascunho."
+  },
+  "diagnose": {
+    "submit": "Revisar rascunho",
+    "running": "Revisando seu rascunho…",
+    "runFailed": "Não foi possível revisar o rascunho. Tente novamente.",
+    "resultTitle": "Diagnóstico do rascunho",
+    "placeholder": "Sua avaliação aparecerá aqui.",
+    "regenerate": "Revisar novamente"
+  },
+  "rewrite": {
+    "backToDiagnosis": "Voltar ao diagnóstico",
+    "submit": "Gerar versões",
+    "running": "Gerando versões…",
+    "runFailed": "Não foi possível gerar versões. Tente novamente.",
+    "resultTitle": "Versões",
+    "placeholder": "Suas versões aparecerão aqui.",
+    "regenerate": "Gerar novamente"
+  },
+  "result": {
+    "verdict": "Veredito",
+    "ready": "Pronto para enviar",
+    "review": "Revisar antes de enviar",
+    "issues": "Problemas",
+    "noIssues": "Nenhum problema concreto detectado.",
+    "evidence": "Evidência",
+    "assessment": "Avaliação",
+    "dominant": "Pontos mais fortes",
+    "weakest": "Pontos mais fracos",
+    "chooseGap": "Escolha uma melhoria",
+    "confirm": "Confirmar melhoria",
+    "variant": "Versão {number}",
+    "recommended": "Recomendada",
+    "explanation": "Explicação",
+    "change": "Alteração realizada"
+  },
+  "axes": {
+    "clarity": "Clareza",
+    "tone": "Tom",
+    "actionability": "Orientação para ação"
+  },
+  "severity": {
+    "low": "Baixa",
+    "medium": "Média",
+    "high": "Alta"
+  }
+}

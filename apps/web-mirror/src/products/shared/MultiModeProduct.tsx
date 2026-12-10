@@ -74,7 +74,7 @@ export function MultiModeProduct<Id extends string, R>({
         }} />
       {state.kind !== "ready" ? <ProductSelectionStatus selection={{ ...selection, discard: () => {
         focusFreshFormRef.current = true;
-        selection.discard();
+        selection.discard(false);
       } }} /> : <ResolvedProductRunPage
         key={mode.id}
         definition={mode.definition}

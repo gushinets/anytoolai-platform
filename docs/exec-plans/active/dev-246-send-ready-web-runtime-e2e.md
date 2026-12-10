@@ -1,0 +1,208 @@
+# Execution Plan: DEV-246 — Send-Ready web journey and runtime QA
+
+## Status
+
+- State: active
+- Owner: agent
+- Created: 2026-12-10
+- Last updated: 2026-12-10
+- Review date: 2026-12-10
+- Blocker: three unrelated local-environment runner tests prevent full-check from passing.
+- Next action: owner review of the local baseline failures and explicit push authorization.
+
+## Goal
+
+Expose the existing diagnosis and rewrite scenarios through the web registry. A confirmed gap
+acknowledges the completed diagnosis; an explicit second submit starts rewriting. Keep the
+canonical draft and gap unchanged, and copy individual variants through the shared runtime.
+
+## Scope
+
+- In scope: two web definitions, product-neutral completed result acknowledgement, product UI,
+  localized text, tests and browser smoke registration.
+- Out of scope: prompts, providers, workflow/DSL, new routes and cross-product handoffs.
+
+## Relevant docs
+
+- `docs/product-specs/mvp-a2-client-surfaces.md`
+- `docs/architecture/frontend-boundaries.md`
+- `docs/architecture/event-taxonomy.md`
+
+## Contracts touched
+
+- Frontend: both Send-Ready v1 input and output schemas; explicit checkpoint acknowledgement.
+- Events: diagnosis-correlated `web.gap_selected`; existing clipboard activation.
+- Backend: no new routes, DB, or config. Existing session and artifact contracts are reused.
+
+## Implementation steps
+
+- Prove registration and parse both canonical artifacts; validate original authored input.
+- Add a product-neutral completed-result acknowledgement bound to the current artifact/checkpoint.
+- Use the existing workspace and shared UI tokens: source and diagnosis first, native labelled
+  radio choices, then a read-only confirmed draft/gap and explicit rewrite submit.
+- Localize all UI strings; verify unit and browser journeys, including error and quota behavior.
+- Register the smoke in the Python runner and CI, run repository gates, and record evidence.
+
+## Progress log
+
+- Baseline revision: b528197fa9e91c142ea7d57ebb26cd9c1ba5e07a (task analysis); working branch feature/DEV-246.
+- Doctor passed with repository Python 3.12 virtual environment; system Python lacks pytest/pydantic.
+- Existing backend bundle owns workflow, validation and provider selection. No backend changes planned.
+
+## Validation
+
+- Registry test reproduced the missing registration (two failures before implementation).
+- Focused frontend tests: 228 passed across seven suites; baseline typecheck and production build passed.
+- First Compose attempt failed migration because the existing PostgreSQL volume had incompatible credentials.
+  Stopped it without deleting the volume; started a fresh isolated Compose project on the runner's ports.
+- Browser smoke: four passed against real API/worker/PostgreSQL, including two canonical correlated runs
+  and two different clipboard copies (one distinct activated rewrite session). Weak and terminal cases
+  intercept only the artifact/session response. Real API rejects invisible input with 422.
+- Final keyboard-driven smoke after attachment recovery changes: 4 passed (15.2 s).
+  The correlated-runs report attachment records the following session/job/artifact IDs,
+  and the activation query returned one distinct session:
+  - Diagnosis: `scenario_session_01796888764959136573_0000000002_2263f1259237432fa2a75f5d9035556e`;
+    `job_01796888764973813676_0000000004_5c48e44b7584461a9d1bbff23d3722cc`;
+    `artifact_01796888765418264238_0000000021_9dca386ae9b645cca6db35c02df0249e`.
+  - Rewrite: `scenario_session_01796888767898498602_0000000006_f70aa1c1101449c2b0c4b0d40d2a4e9d`;
+    `job_01796888767910253354_0000000008_567cf944dd104868afb9d6cbdee0c78e`;
+    `artifact_01796888768521993863_0000000037_c59724938bf84e7184f44ec382a01997`.
+- Focused Python tests: 52 passed (19 bundle, 27 product contract, 6 runner configuration).
+  A sandboxed LiteLLM import failed during remote model map startup; the local-cost-map retry
+  outside the sandbox passed using the unchanged fake-provider behavior.
+- Final focused Send-Ready product/parser: 30 passed, including exact Unicode length, schema
+  drift, prepared rewrite retry and attachment recovery. The rewrite retry test initially
+  omitted the shared automatic retry and was corrected to exhaust both ambiguous attempts.
+- Standalone frontend-check: workspace lint and typecheck passed; recursive tests stopped on
+  the unchanged CE-kit ESLint fixture's 5-second timeout. An isolated unchanged-timeout retry
+  reproduced it. No unrelated code or test timeouts were changed.
+- Entire web-mirror suite (final): 1,287 passed across 44 files.
+- Full-check baseline: 4,574 passed, 12 skipped, 782 deselected; three failures in unchanged
+  runner deployment tests. The two production-stack tests intercept the Compose ps call but
+  this checkout has a local production environment file, so an earlier environment-resolution
+  call reaches their mock; the activation-marker test requires passwordless sudo as nobody.
+  No production configuration, credentials, permissions or unrelated tests were changed.
+- Standalone frontend-check retry passed end to end with workspace concurrency set to one:
+  frozen install, all lint/typechecks, tests (including 426 CE-kit, 55 shared-ui, 349 Atom Lab
+  browser and 1,287 web-mirror), generated API contract drift, and builds.
+- Full-check downstream product suite run independently: 1,789 passed.
+- Both smoke stacks were stopped without deleting their volumes. No deployment was performed.
+
+### Acceptance evidence
+
+| Acceptance | Evidence |
+|---|---|
+| Route and both scenario IDs | Registry and home tests; real smoke runtime-config and route. |
+| Canonical diagnosis, exact input, verdict and selection | Parser and SendReadyProduct tests; real happy diagnosis and intercepted weak canonical fixture. |
+| Checkpoint acknowledgement and no automatic rewrite | Shared test proves retry/duplicate/stale gating; real smoke asserts acknowledgement and one start before explicit submit. |
+| Explicit rewrite with same strings and idempotency | Real happy smoke and prepared-retry product test. |
+| Copy and activation | Real clipboard for two variants, database properties and distinct-session activation; controlled clipboard and event failures. |
+| Input/error/recovery | Real API 422, local validation; product tests for 409, injected 429, unusable artifact, attachment, reset and locale; intercepted failed session. |
+| Real unmetered backend path | Runtime-config null quota, no advisory quota calls in real smoke. |
+
+## Decision log
+
+| Date | Decision | Why |
+|---|---|---|
+| 2026-12-10 | Retain action capability and checkpoint on displayed artifact, and invalidate on replacement/reset | Acknowledgement must not advance a different result. |
+| 2026-12-10 | Explicit form submit after a successful acknowledgement | Acknowledgement records selection without starting A08. |
+
+## Open questions
+
+None.
+
+## Follow-up debt
+
+None required by this ticket.
+
+## Review round 1 — lifecycle remediation
+
+The owner approved Back to a prefilled source without an automatic diagnosis. Implement the
+reviewed three-lifetime design: displayed-artifact copy, current-operation checkpoint and
+safe-exit protection (including selected pending recovery before replay), and visit-owned
+destination focus. Keep direct attached/reloaded recovery without a current-visit confirmed
+source blank; preserve execution recovery. Add deterministic regression coverage and strengthen
+actual browser keyboard transition evidence. No backend, provider or workflow changes.
+
+- Red reproduction: all three new product regressions failed before source changes
+  (retained Copy, Back/forward focus, New task focus).
+- Implementation separates displayed copy from live, non-copy checkpoint acknowledgement,
+  uses the shared navigation lock including selected pending replay boot, and carries a
+  one-shot focus request through the visit's selection controller. Product Back retains
+  exact confirmed source only within the current visit, with blank fallback for attachment
+  or reload recovery. Same-mode reset clears the prefill snapshot.
+- Focused shared/product/recovery/i18n suites: 231 passed. Final product suite: 33 passed,
+  including snapshot reset and remount. Package lint/typecheck and production smoke build
+  verified; a first build exposed a nested-callback TypeScript narrowing issue, corrected
+  before the final run.
+- Final Send-Ready smoke: 5 passed (21.9 s), real backend/worker/PostgreSQL. Assertions use
+  actual browser focus before keyboard submit and verify Back before submit produces no
+  new start and retains canonical source, even after editing the draft.
+  Real two-run correlation:
+  - Diagnosis: `scenario_session_01796894796697215058_0000000002_d36aeec037704dd89f890b8bb2e31a86`;
+    `job_01796894796706306174_0000000004_940e92e6362642fb83c47652bd865e09`;
+    `artifact_01796894797391221717_0000000021_8e1bb49c55534b7abd3b453b5b8c21d6`.
+  - Rewrite: `scenario_session_01796894799287605940_0000000006_793f3b784b224953bd44e89c76f44a9e`;
+    `job_01796894799293072276_0000000008_c7d2fe2fc324435dba106a23d5faaf3b`;
+    `artifact_01796894799508385716_0000000037_91896f30c6784f2f81bb33b7137f3a79`.
+  - Two clipboard copies, one distinct activated rewrite session. Weak/terminal fixture
+    intercepts remain clearly labelled. Isolated smoke stack stopped without deleting data.
+- Final sequential frontend-check passed: frozen dependencies, all lint/typechecks,
+  426 CE-kit tests, 55 shared-ui tests, 349 Atom Lab browser tests, 1,310 web-mirror
+  tests across 44 suites (23 more than the original implementation), generated API
+  drift check and builds. The final 26 paid recovery continuity cases are green,
+  including retained multi-mode radio focus.
+- Full-check baseline: 4,574 passed, 3 failed, 12 skipped, 782 deselected. The same
+  three unchanged local deployment tests failed as before (both prod-stack tests
+  encountering an existing production environment file and activation marker requiring
+  passwordless sudo). Config, architecture, docs and generated-doc checks passed.
+  Independent downstream Python product suite: 1,789 passed. No production files,
+  credentials, permissions or unrelated tests were changed.
+- All review-specific acceptance and real browser checks passed; await owner push approval.
+
+## Review round 2 — failed confirmation focus
+
+The focused confirmation button is temporarily disabled while acknowledgement is pending.
+On failure, restore its focus after re-enabling only if it originally had focus and the
+user has not moved focus to another control. Success still uses the destination-focus
+intent from round 1. No shared runtime or backend change.
+
+- The lost-focus regression failed before the fix; the moved-focus case passed.
+- Focused product, ResultView, shared runtime, paid recovery and i18n suites: 244 passed.
+- Full web-mirror suite: 44 files, 1,311 passed. Changed package lint/typechecks passed.
+- Real Chromium smoke: 6 passed, including a delayed controlled 409 with actual focus
+  loss to body, focus restoration, then a real acknowledgement by keyboard without
+  an extra start. The original real two-run and Back/New task cases remain green.
+  Isolated smoke stack stopped without removing its volumes.
+- Production web build passed through smoke. Full backend check was not rerun for this
+  UI-only P3; prior full-check environment failures remain documented.
+
+## Review round 3 — new submission versus recovery
+
+A direct session attachment can display a rewrite without supplying the original immutable
+source and confirmed gap. A new start requires both; continuing an existing execution or
+reading/copying its result does not. Use the same product-owned input predicate for the
+read-only field presentation and the shared submit guard, including direct form submission.
+Resolve Retry from the existing recovery operation first, then from the ability to submit
+new values. The default for editable products is unchanged: ordinary field validation
+still applies to a fresh form. No new recovery mechanism or backend change.
+
+| State | New submission | Recovery / exit |
+|---|---|---|
+| Fresh or attached editable diagnosis | Available with ordinary validation | Existing attachment rules |
+| Confirmed rewrite with valid source and gap | Available subject to the existing operation lock and quota | Back preserves current-visit source; New task clears it |
+| Attached or recovered rewrite without the input pair | Not offered; direct form submission ignored | Copy valid result; Back to blank diagnosis once unlocked |
+| Unresolved saved start without the input pair | Not offered | Replay exact frozen request/key; Back locked while unresolved |
+| Attached or accepted session with transient poll/artifact failure | Not offered without the input pair | Retry same session/artifact; Back locked until safe |
+| Terminal failure or missing/unusable artifact without the input pair | Not offered; no fresh Retry | Error remains visible; Back once safe |
+| Recovery-only boot (runtime config unavailable) | Not offered for missing input | Existing recovery remains usable without new admission |
+
+- Eight regressions failed on the original code; the editable diagnosis case stayed green.
+- Final focused suites: 256 passed. Full web-mirror suite: 44 files, 1,321 passed.
+  Web-mirror and Send-Ready smoke lint/typechecks passed.
+- Production web build and all six Chromium smoke tests passed (34.1 s). The real two-run
+  case now reopens the rewrite via `?session=`, verifies no generation control, copies the
+  canonical variant, and returns to the focused blank diagnosis without a third start.
+  Controlled recovery failures also verify identical request/key, session and artifact IDs.
+- Full backend check not rerun for this frontend-only change; no provider, workflow,
+  dependency or production configuration changes. Isolated smoke stack stopped, volumes kept.
