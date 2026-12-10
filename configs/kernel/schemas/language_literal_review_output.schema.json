@@ -9,7 +9,7 @@
         "type": "object",
         "properties": {
           "id": {"type": "integer", "minimum": 0, "maximum": 31},
-          "role": {"type": "string", "enum": ["neutral_data", "authored_text", "uncertain"]}
+          "role": {"type": "string", "enum": ["neutral_data", "expected_language", "authored_text", "uncertain"]}
         },
         "required": ["id", "role"],
         "additionalProperties": false

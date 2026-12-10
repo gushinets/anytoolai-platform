@@ -60,7 +60,8 @@ _STRUCTURAL_PROPERTIES = frozenset({
     "accent-color", "align-content", "align-items", "align-self", "all",
     "animation", "animation-composition", "animation-delay", "animation-direction",
     "animation-duration", "animation-fill-mode", "animation-iteration-count",
-    "animation-play-state", "animation-timing-function", "appearance", "aspect-ratio",
+    "animation-name", "animation-play-state", "animation-timing-function",
+    "-webkit-animation", "-webkit-animation-name", "appearance", "aspect-ratio",
     "backdrop-filter", "backface-visibility", "background", "background-attachment",
     "background-blend-mode", "background-clip", "background-color", "background-image",
     "background-origin", "background-position", "background-position-x",
@@ -368,11 +369,28 @@ _CSS_PSEUDOS = frozenset({
     "user-invalid", "user-valid", "valid", "visited", "where",
 })
 
-_STRUCTURAL_BLOCK_AT_RULES = frozenset({
-    "media", "supports", "container", "layer", "scope",
+_QUERY_BLOCK_AT_RULES = frozenset({"media", "supports"})
+_ANIMATION_NAME_PROPERTIES = frozenset({
+    "animation", "animation-name", "-webkit-animation", "-webkit-animation-name",
 })
+_COUNTER_PROPERTIES = frozenset({"counter-reset", "counter-increment", "counter-set"})
+_CONTAINER_TYPE_KEYWORDS = frozenset({"normal", "size", "inline-size"})
+_FORBIDDEN_CONTAINER_NAMES = frozenset({"none", "and", "not", "or"})
+_CSS_WIDE_KEYWORDS = frozenset({"initial", "inherit", "unset", "revert", "revert-layer"})
+_INT_TOKEN = re.compile(r"^[+-]?\d+$")
 
 _MetadataCheck = Callable[[str, str], bool]
+
+
+@dataclass(frozen=True)
+class _CssDeclaredSymbols:
+    keyframes: frozenset[str] = frozenset()
+    font_families: frozenset[str] = frozenset()
+    containers: frozenset[str] = frozenset()
+    counters: frozenset[str] = frozenset()
+
+
+_EMPTY_SYMBOLS = _CssDeclaredSymbols()
 
 
 @dataclass(frozen=True)
@@ -381,6 +399,7 @@ class _CssToken:
     value: str
     start: int
     end: int
+    unit: str = ""
 
 
 @dataclass(frozen=True)
@@ -617,7 +636,7 @@ def _consume_numeric_token(text: str, start: int) -> tuple[_CssToken, int]:
     length = len(text)
     if _would_start_ident(text, pos):
         unit, pos = _consume_ident(text, pos)
-        return _CssToken("dimension", unit, start, pos), pos
+        return _CssToken("dimension", f"{num}{unit}", start, pos, unit=unit), pos
     if pos < length and text[pos] == "%":
         return _CssToken("percentage", num, start, pos + 1), pos + 1
     return _CssToken("number", num, start, pos), pos
@@ -811,7 +830,7 @@ def _strip_important(nodes: Sequence[_CssNode]) -> tuple[tuple[_CssNode, ...], b
     return trimmed, False
 
 
-def _is_valid_font_var(node: _CssFunction) -> bool:
+def _is_valid_font_var(node: _CssFunction, *, symbols: _CssDeclaredSymbols) -> bool:
     groups = _split_top_level(node.items, ",")
     name_nodes = _trim_ws(groups[0]) if groups else ()
     valid_name = (
@@ -822,39 +841,66 @@ def _is_valid_font_var(node: _CssFunction) -> bool:
     )
     if not valid_name:
         return False
-    return len(groups) == 1 or all(_is_known_font_family_item(group) for group in groups[1:])
+    return len(groups) == 1 or all(
+        _is_known_font_family_item(group, symbols=symbols) for group in groups[1:]
+    )
 
 
-def _is_known_font_family_item(nodes: Sequence[_CssNode]) -> bool:
+def _is_known_font_family_item(
+    nodes: Sequence[_CssNode], *, symbols: _CssDeclaredSymbols = _EMPTY_SYMBOLS
+) -> bool:
     trimmed = _trim_ws(nodes)
     if not trimmed:
         return False
     first = trimmed[0]
     if len(trimmed) == 1 and isinstance(first, _CssFunction) and first.name.lower() == "var":
-        return _is_valid_font_var(first)
+        return _is_valid_font_var(first, symbols=symbols)
     if len(trimmed) == 1 and isinstance(first, _CssToken) and first.kind == "string":
-        return first.value.strip().lower() in _KNOWN_FONT_FAMILIES
+        lowered = first.value.strip().lower()
+        return lowered in _KNOWN_FONT_FAMILIES or lowered in symbols.font_families
     if all(isinstance(node, _CssToken) and node.kind in ("ident", "ws") for node in trimmed):
         joined = " ".join(
             node.value.lower()
             for node in trimmed
             if isinstance(node, _CssToken) and node.kind == "ident"
         )
-        return joined in _KNOWN_FONT_FAMILIES
+        return joined in _KNOWN_FONT_FAMILIES or joined in symbols.font_families
     return False
 
 
-def _is_structural_font_family_value(nodes: Sequence[_CssNode]) -> bool:
+def _is_structural_font_family_value(
+    nodes: Sequence[_CssNode], *, symbols: _CssDeclaredSymbols = _EMPTY_SYMBOLS
+) -> bool:
     groups = _split_top_level(nodes, ",")
-    return bool(groups) and all(_is_known_font_family_item(group) for group in groups)
+    return bool(groups) and all(
+        _is_known_font_family_item(group, symbols=symbols) for group in groups
+    )
 
 
-def _is_structural_font_shorthand(nodes: Sequence[_CssNode]) -> bool:
+def _declared_font_face_family(nodes: Sequence[_CssNode]) -> str | None:
+    """Return a single safe ASCII identifier declared by `@font-face { font-family: ... }`."""
+    trimmed = _trim_ws(nodes)
+    if len(trimmed) != 1 or not isinstance(trimmed[0], _CssToken):
+        return None
+    token = trimmed[0]
+    if token.kind not in ("ident", "string"):
+        return None
+    if _ASCII_IDENT.fullmatch(token.value) is None:
+        return None
+    lowered = token.value.lower()
+    return None if lowered in _CSS_WIDE_KEYWORDS else lowered
+
+
+def _is_structural_font_shorthand(
+    nodes: Sequence[_CssNode], *, symbols: _CssDeclaredSymbols = _EMPTY_SYMBOLS
+) -> bool:
     """Validate `font:` shorthand: optional size/style/weight prefix + known font-family list."""
     groups = _split_top_level(nodes, ",")
     if not groups:
         return False
-    if len(groups) > 1 and not all(_is_known_font_family_item(g) for g in groups[1:]):
+    if len(groups) > 1 and not all(
+        _is_known_font_family_item(g, symbols=symbols) for g in groups[1:]
+    ):
         return False
     first = _trim_ws(groups[0])
     if not first:
@@ -865,8 +911,9 @@ def _is_structural_font_shorthand(nodes: Sequence[_CssNode]) -> bool:
     for split_at in range(len(first)):
         family_part = _trim_ws(first[split_at:])
         prefix_part = _trim_ws(first[:split_at])
-        if _is_known_font_family_item(family_part) and (
-            not prefix_part or _is_structural_value_nodes(prefix_part, prop="font-size")
+        if _is_known_font_family_item(family_part, symbols=symbols) and (
+            not prefix_part
+            or _is_structural_value_nodes(prefix_part, prop="font-size", symbols=symbols)
         ):
             return True
     return False
@@ -887,7 +934,7 @@ def _is_structural_unicode_range(nodes: Sequence[_CssNode]) -> bool:
     return True
 
 
-def _is_structural_src_function(node: _CssFunction) -> bool:
+def _is_structural_src_function(node: _CssFunction, *, symbols: _CssDeclaredSymbols) -> bool:
     func = node.name.lower()
     inner = _trim_ws(node.items)
     if len(inner) != 1 or not isinstance(inner[0], _CssToken):
@@ -896,8 +943,9 @@ def _is_structural_src_function(node: _CssFunction) -> bool:
     if func == "url":
         return token.kind == "string" and _is_valid_css_url(token.value)
     if func == "local":
+        lowered = token.value.strip().lower()
         return token.kind in ("string", "ident") and (
-            token.value.strip().lower() in _KNOWN_FONT_FAMILIES
+            lowered in _KNOWN_FONT_FAMILIES or lowered in symbols.font_families
         )
     if func == "format":
         return token.kind in ("string", "ident") and token.value.lower() in _FONT_FORMATS
@@ -906,7 +954,9 @@ def _is_structural_src_function(node: _CssFunction) -> bool:
     return False
 
 
-def _is_structural_font_face_src(nodes: Sequence[_CssNode]) -> bool:
+def _is_structural_font_face_src(
+    nodes: Sequence[_CssNode], *, symbols: _CssDeclaredSymbols
+) -> bool:
     groups = _split_top_level(nodes, ",")
     if not groups:
         return False
@@ -919,7 +969,7 @@ def _is_structural_font_face_src(nodes: Sequence[_CssNode]) -> bool:
                 if not _is_valid_css_url(item.value):
                     return False
             elif isinstance(item, _CssFunction):
-                if not _is_structural_src_function(item):
+                if not _is_structural_src_function(item, symbols=symbols):
                     return False
             else:
                 return False
@@ -937,7 +987,11 @@ def _is_structural_url_function(node: _CssFunction) -> bool:
 
 
 def _is_structural_var_function(
-    node: _CssFunction, *, prop: str | None, primitive_only: bool
+    node: _CssFunction,
+    *,
+    prop: str | None,
+    primitive_only: bool,
+    symbols: _CssDeclaredSymbols = _EMPTY_SYMBOLS,
 ) -> bool:
     groups = _split_top_level(node.items, ",")
     if not groups:
@@ -957,13 +1011,13 @@ def _is_structural_var_function(
         return False
     if primitive_only:
         return _is_primitive_value_nodes(fallback)
-    return _is_structural_value_nodes(fallback, prop=prop)
+    return _is_structural_value_nodes(fallback, prop=prop, symbols=symbols)
 
 
 def _is_primitive_token(token: _CssToken) -> bool:
     return (
         token.kind in ("ws", "number", "percentage")
-        or (token.kind == "dimension" and _is_valid_css_dimension(token.value))
+        or (token.kind == "dimension" and _is_valid_css_dimension(token.unit))
         or (token.kind == "hash" and _is_valid_hex_color(token.value))
         or (token.kind == "url" and _is_valid_css_url(token.value))
         or (token.kind == "delim" and token.value in _PRIMITIVE_DELIMS)
@@ -988,12 +1042,21 @@ def _is_primitive_value_nodes(nodes: Sequence[_CssNode]) -> bool:
     return bool(_trim_ws(nodes)) and all(_is_primitive_value_node(node) for node in nodes)
 
 
-def _is_structural_token(token: _CssToken, *, prop: str | None) -> bool:
+def _is_structural_token(
+    token: _CssToken,
+    *,
+    prop: str | None,
+    symbols: _CssDeclaredSymbols = _EMPTY_SYMBOLS,
+) -> bool:
     if token.kind == "ident":
         lowered = token.value.lower()
-        return lowered in _CSS_KEYWORDS or (
-            prop in ("transition", "transition-property", "will-change")
-            and lowered in _STRUCTURAL_PROPERTIES
+        return (
+            lowered in _CSS_KEYWORDS
+            or (
+                prop in ("transition", "transition-property", "will-change")
+                and lowered in _STRUCTURAL_PROPERTIES
+            )
+            or (prop in _ANIMATION_NAME_PROPERTIES and token.value in symbols.keyframes)
         )
     return (
         _is_primitive_token(token)
@@ -1001,16 +1064,25 @@ def _is_structural_token(token: _CssToken, *, prop: str | None) -> bool:
     )
 
 
-def _is_structural_value_node(node: _CssNode, *, prop: str | None) -> bool:
+def _is_structural_value_node(
+    node: _CssNode,
+    *,
+    prop: str | None,
+    symbols: _CssDeclaredSymbols = _EMPTY_SYMBOLS,
+) -> bool:
     if isinstance(node, _CssToken):
-        return _is_structural_token(node, prop=prop)
+        return _is_structural_token(node, prop=prop, symbols=symbols)
     if isinstance(node, _CssBlock):
-        return node.open_char == "(" and _is_structural_value_nodes(node.items, prop=prop)
+        return node.open_char == "(" and _is_structural_value_nodes(
+            node.items, prop=prop, symbols=symbols
+        )
     func = node.name.lower()
     if func == "url":
         return _is_structural_url_function(node)
     if func == "var":
-        return _is_structural_var_function(node, prop=prop, primitive_only=False)
+        return _is_structural_var_function(
+            node, prop=prop, primitive_only=False, symbols=symbols
+        )
     if func == "env":
         inner = _trim_ws(node.items)
         return (
@@ -1019,13 +1091,125 @@ def _is_structural_value_node(node: _CssNode, *, prop: str | None) -> bool:
             and inner[0].kind == "ident"
             and _ASCII_IDENT.fullmatch(inner[0].value) is not None
         )
-    return func in _STRUCTURAL_FUNCTIONS and _is_structural_value_nodes(node.items, prop=None)
-
-
-def _is_structural_value_nodes(nodes: Sequence[_CssNode], *, prop: str | None) -> bool:
-    return bool(_trim_ws(nodes)) and all(
-        _is_structural_value_node(node, prop=prop) for node in nodes
+    return func in _STRUCTURAL_FUNCTIONS and _is_structural_value_nodes(
+        node.items, prop=None, symbols=symbols
     )
+
+
+def _is_structural_value_nodes(
+    nodes: Sequence[_CssNode],
+    *,
+    prop: str | None,
+    symbols: _CssDeclaredSymbols = _EMPTY_SYMBOLS,
+) -> bool:
+    return bool(_trim_ws(nodes)) and all(
+        _is_structural_value_node(node, prop=prop, symbols=symbols) for node in nodes
+    )
+
+
+def _declared_container_name(nodes: Sequence[_CssNode]) -> str | None:
+    """Parse a single structural container name (`container-name: card`)."""
+    trimmed = _trim_ws(nodes)
+    if len(trimmed) != 1 or not isinstance(trimmed[0], _CssToken):
+        return None
+    token = trimmed[0]
+    if token.kind != "ident" or _ASCII_IDENT.fullmatch(token.value) is None:
+        return None
+    lowered = token.value.lower()
+    if lowered in _FORBIDDEN_CONTAINER_NAMES or lowered in _CSS_WIDE_KEYWORDS:
+        return None
+    return token.value
+
+
+def _is_structural_container_declaration(prop: str, cleaned: Sequence[_CssNode]) -> bool:
+    if prop == "container-name":
+        if (
+            len(cleaned) == 1
+            and isinstance(cleaned[0], _CssToken)
+            and cleaned[0].kind == "ident"
+            and cleaned[0].value.lower() in ("none", *_CSS_WIDE_KEYWORDS)
+        ):
+            return True
+        return _declared_container_name(cleaned) is not None
+    # `container: <name> [ / <type> ]`
+    parts = _split_top_level(cleaned, "/")
+    if len(parts) not in (1, 2):
+        return False
+    name_ok = _is_structural_container_declaration("container-name", _trim_ws(parts[0]))
+    if not name_ok:
+        return False
+    if len(parts) == 1:
+        return True
+    type_nodes = _trim_ws(parts[1])
+    return (
+        len(type_nodes) == 1
+        and isinstance(type_nodes[0], _CssToken)
+        and type_nodes[0].kind == "ident"
+        and type_nodes[0].value.lower() in _CONTAINER_TYPE_KEYWORDS
+    )
+
+
+_COUNTER_RESET_MAX_TOKENS = 2
+
+
+def _declared_counter_reset_name(nodes: Sequence[_CssNode]) -> str | None:
+    """Parse a single `counter-reset: <ident> [<integer>]` declaration."""
+    items = [node for node in nodes if not _is_token(node, "ws")]
+    if not items or len(items) > _COUNTER_RESET_MAX_TOKENS:
+        return None
+    first = items[0]
+    if (
+        not isinstance(first, _CssToken)
+        or first.kind != "ident"
+        or _ASCII_IDENT.fullmatch(first.value) is None
+    ):
+        return None
+    lowered = first.value.lower()
+    if lowered == "none" or lowered in _CSS_WIDE_KEYWORDS:
+        return None
+    if len(items) == _COUNTER_RESET_MAX_TOKENS and (
+        not isinstance(items[1], _CssToken)
+        or items[1].kind != "number"
+        or _INT_TOKEN.fullmatch(items[1].value) is None
+    ):
+        return None
+    return first.value
+
+
+def _is_structural_counter_declaration(
+    prop: str, cleaned: Sequence[_CssNode], *, symbols: _CssDeclaredSymbols
+) -> bool:
+    items = [node for node in cleaned if not _is_token(node, "ws")]
+    if not items:
+        return False
+    if (
+        len(items) == 1
+        and isinstance(items[0], _CssToken)
+        and items[0].kind == "ident"
+        and items[0].value.lower() in ("none", *_CSS_WIDE_KEYWORDS)
+    ):
+        return True
+    if prop == "counter-reset":
+        return _declared_counter_reset_name(items) is not None
+    # `counter-increment` / `counter-set`: only declared counter names (+ optional integers).
+    idx = 0
+    while idx < len(items):
+        cur = items[idx]
+        if (
+            not isinstance(cur, _CssToken)
+            or cur.kind != "ident"
+            or cur.value not in symbols.counters
+        ):
+            return False
+        idx += 1
+        if (
+            idx < len(items)
+            and isinstance(items[idx], _CssToken)
+            and items[idx].kind == "number"
+            and _INT_TOKEN.fullmatch(items[idx].value) is not None
+        ):
+            idx += 1
+    return True
 
 
 def _is_structural_property_descriptor(prop: str, cleaned: Sequence[_CssNode]) -> bool:
@@ -1050,20 +1234,54 @@ def _is_structural_property_descriptor(prop: str, cleaned: Sequence[_CssNode]) -
     return False
 
 
-def _is_structural_font_face_descriptor(prop: str, cleaned: Sequence[_CssNode]) -> bool:
+def _is_structural_font_face_descriptor(
+    prop: str, cleaned: Sequence[_CssNode], *, symbols: _CssDeclaredSymbols
+) -> bool:
     if prop not in _FONT_FACE_DESCRIPTORS:
         return False
     if prop == "font-family":
-        return _is_structural_font_family_value(cleaned)
+        return (
+            _is_structural_font_family_value(cleaned, symbols=symbols)
+            or _declared_font_face_family(cleaned) is not None
+        )
     if prop == "src":
-        return _is_structural_font_face_src(cleaned)
+        return _is_structural_font_face_src(cleaned, symbols=symbols)
     if prop == "unicode-range":
         return _is_structural_unicode_range(cleaned)
-    return _is_structural_value_nodes(cleaned, prop=prop)
+    return _is_structural_value_nodes(cleaned, prop=prop, symbols=symbols)
+
+
+def _is_structural_regular_property(
+    prop: str, cleaned: Sequence[_CssNode], *, symbols: _CssDeclaredSymbols
+) -> bool:
+    if prop in _FONT_FAMILY_PROPERTIES:
+        return (
+            _is_structural_font_family_value(cleaned, symbols=symbols)
+            if prop == "font-family"
+            else _is_structural_font_shorthand(cleaned, symbols=symbols)
+        )
+    if prop in ("container", "container-name"):
+        return _is_structural_container_declaration(prop, cleaned)
+    if prop in _COUNTER_PROPERTIES:
+        return _is_structural_counter_declaration(prop, cleaned, symbols=symbols)
+    return (
+        prop == "content"
+        and len(cleaned) == 1
+        and isinstance(cleaned[0], _CssToken)
+        and cleaned[0].kind == "ident"
+        and cleaned[0].value.lower() in ("none", "normal")
+    ) or (
+        prop in _STRUCTURAL_PROPERTIES
+        and _is_structural_value_nodes(cleaned, prop=prop, symbols=symbols)
+    )
 
 
 def _is_structural_declaration_value(
-    prop_raw: str, value_nodes: Sequence[_CssNode], *, at_rule: str | None
+    prop_raw: str,
+    value_nodes: Sequence[_CssNode],
+    *,
+    at_rule: str | None,
+    symbols: _CssDeclaredSymbols = _EMPTY_SYMBOLS,
 ) -> bool:
     cleaned, _ = _strip_important(value_nodes)
     if not cleaned:
@@ -1074,20 +1292,8 @@ def _is_structural_declaration_value(
     if at_rule == "property":
         return _is_structural_property_descriptor(prop, cleaned)
     if at_rule == "font-face":
-        return _is_structural_font_face_descriptor(prop, cleaned)
-    if prop in _FONT_FAMILY_PROPERTIES:
-        return (
-            _is_structural_font_family_value(cleaned)
-            if prop == "font-family"
-            else _is_structural_font_shorthand(cleaned)
-        )
-    return (
-        prop == "content"
-        and len(cleaned) == 1
-        and isinstance(cleaned[0], _CssToken)
-        and cleaned[0].kind == "ident"
-        and cleaned[0].value.lower() in ("none", "normal")
-    ) or (prop in _STRUCTURAL_PROPERTIES and _is_structural_value_nodes(cleaned, prop=prop))
+        return _is_structural_font_face_descriptor(prop, cleaned, symbols=symbols)
+    return _is_structural_regular_property(prop, cleaned, symbols=symbols)
 
 
 def _inspect_declaration_list(
@@ -1097,6 +1303,7 @@ def _inspect_declaration_list(
     at_rule: str | None,
     authored: list[str],
     allow_structural: bool = True,
+    symbols: _CssDeclaredSymbols = _EMPTY_SYMBOLS,
 ) -> None:
     for part in _split_top_level(nodes, ";"):
         trimmed = _trim_ws(part)
@@ -1123,7 +1330,7 @@ def _inspect_declaration_list(
             continue
         prop_raw = name_nodes[0].value
         if allow_structural and _is_structural_declaration_value(
-            prop_raw, val_nodes, at_rule=at_rule
+            prop_raw, val_nodes, at_rule=at_rule, symbols=symbols
         ):
             continue
         decoded = _nodes_decoded_text(val_nodes)
@@ -1303,7 +1510,9 @@ def _inspect_selector(
         authored.append(decoded)
 
 
-def _is_structural_query_block(node: _CssBlock) -> bool:
+def _is_structural_query_block(
+    node: _CssBlock, *, symbols: _CssDeclaredSymbols = _EMPTY_SYMBOLS
+) -> bool:
     if node.open_char != "(":
         return False
     trimmed = _trim_ws(node.items)
@@ -1324,16 +1533,18 @@ def _is_structural_query_block(node: _CssBlock) -> bool:
             return False
         prop = name_nodes[0].value.lower()
         if prop in _MEDIA_FEATURES:
-            return _is_structural_value_nodes(val_nodes, prop=prop)
-        return _is_structural_declaration_value(name_nodes[0].value, val_nodes, at_rule=None)
+            return _is_structural_value_nodes(val_nodes, prop=prop, symbols=symbols)
+        return _is_structural_declaration_value(
+            name_nodes[0].value, val_nodes, at_rule=None, symbols=symbols
+        )
     return all(
-        _is_structural_query_block(item)
+        _is_structural_query_block(item, symbols=symbols)
         if isinstance(item, _CssBlock)
         else (
             isinstance(item, _CssToken)
             and (
                 item.kind in ("ws", "number", "percentage")
-                or (item.kind == "dimension" and _is_valid_css_dimension(item.value))
+                or (item.kind == "dimension" and _is_valid_css_dimension(item.unit))
                 or (
                     item.kind == "ident"
                     and (
@@ -1348,12 +1559,14 @@ def _is_structural_query_block(node: _CssBlock) -> bool:
     )
 
 
-def _is_structural_query_prelude(prelude: Sequence[_CssNode]) -> bool:
+def _is_structural_query_prelude(
+    prelude: Sequence[_CssNode], *, symbols: _CssDeclaredSymbols = _EMPTY_SYMBOLS
+) -> bool:
     for node in prelude:
         if _is_token(node, "ws"):
             continue
         if isinstance(node, _CssBlock):
-            if not _is_structural_query_block(node):
+            if not _is_structural_query_block(node, symbols=symbols):
                 return False
             continue
         if isinstance(node, _CssToken) and node.kind == "ident":
@@ -1364,6 +1577,69 @@ def _is_structural_query_prelude(prelude: Sequence[_CssNode]) -> bool:
             continue
         return False
     return True
+
+
+def _is_valid_layer_name(nodes: Sequence[_CssNode]) -> bool:
+    """Validate `<layer-name> = <ident> ('.' <ident>)*` with no inner whitespace."""
+    trimmed = _trim_ws(nodes)
+    if not trimmed:
+        return False
+    for idx, node in enumerate(trimmed):
+        if idx % 2 == 0:
+            if (
+                not isinstance(node, _CssToken)
+                or node.kind != "ident"
+                or _ASCII_IDENT.fullmatch(node.value) is None
+                or node.value.lower() in _CSS_WIDE_KEYWORDS
+            ):
+                return False
+        elif not _is_token(node, "delim", "."):
+            return False
+    return len(trimmed) % 2 == 1
+
+
+def _is_valid_container_prelude(
+    prelude: Sequence[_CssNode], *, symbols: _CssDeclaredSymbols
+) -> bool:
+    trimmed = _trim_ws(prelude)
+    if not trimmed:
+        return False
+    first = trimmed[0]
+    if (
+        isinstance(first, _CssToken)
+        and first.kind == "ident"
+        and first.value in symbols.containers
+    ):
+        rest = _trim_ws(trimmed[1:])
+        return bool(rest) and _is_structural_query_prelude(rest, symbols=symbols)
+    return _is_structural_query_prelude(trimmed, symbols=symbols)
+
+
+def _is_valid_scope_prelude(
+    prelude: Sequence[_CssNode],
+    is_markup_metadata: _MetadataCheck,
+    authored: list[str],
+) -> bool:
+    items = [node for node in prelude if not _is_token(node, "ws")]
+    if not items:
+        return True
+    idx = 0
+    if isinstance(items[idx], _CssBlock) and items[idx].open_char == "(":
+        if not _is_structural_selector_nodes(items[idx].items, is_markup_metadata, authored):
+            return False
+        idx += 1
+    if idx == len(items):
+        return True
+    if (
+        idx + 1 == len(items) - 1
+        and isinstance(items[idx], _CssToken)
+        and items[idx].kind == "ident"
+        and items[idx].value.lower() == "to"
+        and isinstance(items[idx + 1], _CssBlock)
+        and items[idx + 1].open_char == "("
+    ):
+        return _is_structural_selector_nodes(items[idx + 1].items, is_markup_metadata, authored)
+    return False
 
 
 def _is_keyframe_selector(prelude: Sequence[_CssNode]) -> bool:
@@ -1383,7 +1659,13 @@ def _is_keyframe_selector(prelude: Sequence[_CssNode]) -> bool:
     return True
 
 
-def _inspect_keyframes_body(nodes: Sequence[_CssNode], raw: str, authored: list[str]) -> None:
+def _inspect_keyframes_body(
+    nodes: Sequence[_CssNode],
+    raw: str,
+    authored: list[str],
+    *,
+    symbols: _CssDeclaredSymbols = _EMPTY_SYMBOLS,
+) -> None:
     index = 0
     length = len(nodes)
     while index < length:
@@ -1408,7 +1690,9 @@ def _inspect_keyframes_body(nodes: Sequence[_CssNode], raw: str, authored: list[
             decoded = _nodes_decoded_text(prelude)
             if decoded:
                 authored.append(decoded)
-        _inspect_declaration_list(block.items, raw, at_rule="keyframes", authored=authored)
+        _inspect_declaration_list(
+            block.items, raw, at_rule="keyframes", authored=authored, symbols=symbols
+        )
 
 
 def _is_valid_import_target(node: _CssNode) -> bool:
@@ -1420,7 +1704,11 @@ def _is_valid_import_target(node: _CssNode) -> bool:
 
 
 def _inspect_statement_at_rule(
-    at_name: str, prelude: Sequence[_CssNode], authored: list[str]
+    at_name: str,
+    prelude: Sequence[_CssNode],
+    authored: list[str],
+    *,
+    symbols: _CssDeclaredSymbols = _EMPTY_SYMBOLS,
 ) -> None:
     trimmed = _trim_ws(prelude)
     if at_name == "charset":
@@ -1432,21 +1720,42 @@ def _inspect_statement_at_rule(
         ):
             return
     elif at_name == "import" and trimmed:
-        if _is_valid_import_target(trimmed[0]) and _is_structural_query_prelude(trimmed[1:]):
+        if _is_valid_import_target(trimmed[0]) and _is_structural_query_prelude(
+            trimmed[1:], symbols=symbols
+        ):
             return
-    elif at_name == "layer" and all(
-        _is_token(node, "ws")
-        or _is_token(node, "delim", ",")
-        or _is_token(node, "delim", ".")
-        or (
-            isinstance(node, _CssToken)
-            and node.kind == "ident"
-            and _ASCII_IDENT.fullmatch(node.value) is not None
-        )
-        for node in trimmed
-    ):
-        return
+    elif at_name == "layer" and trimmed:
+        groups = _split_top_level(trimmed, ",")
+        if groups and all(_is_valid_layer_name(group) for group in groups):
+            return
     decoded = _nodes_decoded_text(trimmed)
+    if decoded:
+        authored.append(decoded)
+
+
+def _valid_nested_at_rule_prelude(
+    at_name: str,
+    trimmed_prelude: Sequence[_CssNode],
+    is_markup_metadata: _MetadataCheck,
+    authored: list[str],
+    *,
+    symbols: _CssDeclaredSymbols,
+) -> bool:
+    if at_name in _QUERY_BLOCK_AT_RULES:
+        return not trimmed_prelude or _is_structural_query_prelude(
+            trimmed_prelude, symbols=symbols
+        )
+    if at_name == "layer":
+        return not trimmed_prelude or _is_valid_layer_name(trimmed_prelude)
+    if at_name == "container":
+        return _is_valid_container_prelude(trimmed_prelude, symbols=symbols)
+    return _is_valid_scope_prelude(trimmed_prelude, is_markup_metadata, authored)
+
+
+def _append_decoded_nodes(nodes: Sequence[_CssNode], authored: list[str]) -> None:
+    if not nodes:
+        return
+    decoded = _nodes_decoded_text(nodes)
     if decoded:
         authored.append(decoded)
 
@@ -1458,37 +1767,39 @@ def _inspect_block_at_rule(
     raw: str,
     is_markup_metadata: _MetadataCheck,
     authored: list[str],
+    *,
+    symbols: _CssDeclaredSymbols = _EMPTY_SYMBOLS,
 ) -> None:
     trimmed_prelude = _trim_ws(prelude)
-    if at_name in _STRUCTURAL_BLOCK_AT_RULES:
-        if trimmed_prelude and not _is_structural_query_prelude(trimmed_prelude):
-            decoded = _nodes_decoded_text(trimmed_prelude)
-            if decoded:
-                authored.append(decoded)
-        _inspect_rule_list(block.items, raw, is_markup_metadata, authored)
+    if at_name in (*_QUERY_BLOCK_AT_RULES, "layer", "container", "scope"):
+        local_authored: list[str] = []
+        if _valid_nested_at_rule_prelude(
+            at_name, trimmed_prelude, is_markup_metadata, local_authored, symbols=symbols
+        ):
+            authored.extend(local_authored)
+        else:
+            _append_decoded_nodes(trimmed_prelude, authored)
+        _inspect_rule_list(block.items, raw, is_markup_metadata, authored, symbols=symbols)
         return
     if at_name == "font-face":
-        if trimmed_prelude:
-            authored.append(_nodes_decoded_text(trimmed_prelude))
-        _inspect_declaration_list(block.items, raw, at_rule="font-face", authored=authored)
+        _append_decoded_nodes(trimmed_prelude, authored)
+        _inspect_declaration_list(
+            block.items, raw, at_rule="font-face", authored=authored, symbols=symbols
+        )
         return
     if at_name in ("keyframes", "-webkit-keyframes"):
-        valid_name = (
-            len(trimmed_prelude) == 1
-            and isinstance(trimmed_prelude[0], _CssToken)
-            and trimmed_prelude[0].kind == "ident"
-            and _ASCII_IDENT.fullmatch(trimmed_prelude[0].value) is not None
-        )
-        if not valid_name and trimmed_prelude:
-            authored.append(_nodes_decoded_text(trimmed_prelude))
-        _inspect_keyframes_body(block.items, raw, authored)
+        if _declared_keyframe_name(trimmed_prelude) is None:
+            _append_decoded_nodes(trimmed_prelude, authored)
+        _inspect_keyframes_body(block.items, raw, authored, symbols=symbols)
         return
     if at_name == "page":
         if trimmed_prelude and not _is_structural_selector_nodes(
             trimmed_prelude, is_markup_metadata, authored
         ):
-            authored.append(_nodes_decoded_text(trimmed_prelude))
-        _inspect_declaration_list(block.items, raw, at_rule="page", authored=authored)
+            _append_decoded_nodes(trimmed_prelude, authored)
+        _inspect_declaration_list(
+            block.items, raw, at_rule="page", authored=authored, symbols=symbols
+        )
         return
     if at_name == "property":
         valid_prop = (
@@ -1497,12 +1808,15 @@ def _inspect_block_at_rule(
             and trimmed_prelude[0].kind == "ident"
             and _CUSTOM_PROP_NAME.fullmatch(trimmed_prelude[0].value) is not None
         )
-        if not valid_prop and trimmed_prelude:
-            authored.append(_nodes_decoded_text(trimmed_prelude))
-        _inspect_declaration_list(block.items, raw, at_rule="property", authored=authored)
+        if not valid_prop:
+            _append_decoded_nodes(trimmed_prelude, authored)
+        _inspect_declaration_list(
+            block.items, raw, at_rule="property", authored=authored, symbols=symbols
+        )
         return
     # Unrecognized or text-bearing at-rules (including `@counter-style`) fail closed:
-    # extract every decoded declaration value (or raw text) as authored content.
+    # extract prelude and every decoded declaration value (or raw text) as authored content.
+    _append_decoded_nodes(trimmed_prelude, authored)
     _inspect_declaration_list(
         block.items, raw, at_rule=at_name, authored=authored, allow_structural=False
     )
@@ -1514,6 +1828,8 @@ def _consume_at_rule(
     raw: str,
     is_markup_metadata: _MetadataCheck,
     authored: list[str],
+    *,
+    symbols: _CssDeclaredSymbols = _EMPTY_SYMBOLS,
 ) -> int:
     at_token = nodes[start_idx]
     assert isinstance(at_token, _CssToken)
@@ -1524,10 +1840,12 @@ def _consume_at_rule(
     while index < length:
         node = nodes[index]
         if _is_token(node, "delim", ";"):
-            _inspect_statement_at_rule(at_name, prelude, authored)
+            _inspect_statement_at_rule(at_name, prelude, authored, symbols=symbols)
             return index + 1
         if isinstance(node, _CssBlock) and node.open_char == "{":
-            _inspect_block_at_rule(at_name, prelude, node, raw, is_markup_metadata, authored)
+            _inspect_block_at_rule(
+                at_name, prelude, node, raw, is_markup_metadata, authored, symbols=symbols
+            )
             return index + 1
         prelude.append(node)
         index += 1
@@ -1540,6 +1858,8 @@ def _inspect_rule_list(
     raw: str,
     is_markup_metadata: _MetadataCheck,
     authored: list[str],
+    *,
+    symbols: _CssDeclaredSymbols = _EMPTY_SYMBOLS,
 ) -> None:
     index = 0
     length = len(nodes)
@@ -1549,7 +1869,9 @@ def _inspect_rule_list(
             index += 1
             continue
         if isinstance(node, _CssToken) and node.kind == "at-keyword":
-            index = _consume_at_rule(nodes, index, raw, is_markup_metadata, authored)
+            index = _consume_at_rule(
+                nodes, index, raw, is_markup_metadata, authored, symbols=symbols
+            )
             continue
         prelude: list[_CssNode] = []
         while index < length and not (
@@ -1564,7 +1886,172 @@ def _inspect_rule_list(
         assert isinstance(block, _CssBlock)
         index += 1
         _inspect_selector(prelude, is_markup_metadata, authored)
-        _inspect_declaration_list(block.items, raw, at_rule=None, authored=authored)
+        _inspect_declaration_list(
+            block.items, raw, at_rule=None, authored=authored, symbols=symbols
+        )
+
+
+def _declared_keyframe_name(prelude: Sequence[_CssNode]) -> str | None:
+    trimmed = _trim_ws(prelude)
+    if len(trimmed) != 1 or not isinstance(trimmed[0], _CssToken):
+        return None
+    token = trimmed[0]
+    if token.kind != "ident" or _ASCII_IDENT.fullmatch(token.value) is None:
+        return None
+    return None if token.value.lower() in _CSS_WIDE_KEYWORDS else token.value
+
+
+def _collect_symbols_from_declarations(
+    nodes: Sequence[_CssNode],
+    *,
+    at_rule: str | None,
+    font_families: set[str],
+    containers: set[str],
+    counters: set[str],
+) -> None:
+    for part in _split_top_level(nodes, ";"):
+        trimmed = _trim_ws(part)
+        colon_index = next(
+            (idx for idx, item in enumerate(trimmed) if _is_token(item, "delim", ":")),
+            None,
+        )
+        if colon_index is None:
+            continue
+        name_nodes = _trim_ws(trimmed[:colon_index])
+        val_nodes = _trim_ws(trimmed[colon_index + 1 :])
+        if (
+            len(name_nodes) != 1
+            or not isinstance(name_nodes[0], _CssToken)
+            or name_nodes[0].kind != "ident"
+            or not val_nodes
+        ):
+            continue
+        cleaned, _ = _strip_important(val_nodes)
+        prop = name_nodes[0].value.lower()
+        if at_rule == "font-face" and prop == "font-family":
+            family = _declared_font_face_family(cleaned)
+            if family is not None:
+                font_families.add(family)
+        elif at_rule is None and prop in ("container-name", "container"):
+            if _is_structural_container_declaration(prop, cleaned):
+                name_part = _split_top_level(cleaned, "/")[0] if prop == "container" else cleaned
+                cname = _declared_container_name(name_part)
+                if cname is not None:
+                    containers.add(cname)
+        elif at_rule is None and prop == "counter-reset":
+            counter_name = _declared_counter_reset_name(cleaned)
+            if counter_name is not None:
+                counters.add(counter_name)
+
+
+def _collect_symbols_from_rule_list(
+    nodes: Sequence[_CssNode],
+    *,
+    keyframes: set[str],
+    font_families: set[str],
+    containers: set[str],
+    counters: set[str],
+) -> None:
+    index = 0
+    length = len(nodes)
+    while index < length:
+        node = nodes[index]
+        if _is_token(node, "ws") or _is_token(node, "delim", ";"):
+            index += 1
+            continue
+        if isinstance(node, _CssToken) and node.kind == "at-keyword":
+            at_name = node.value.lower()
+            index += 1
+            prelude: list[_CssNode] = []
+            while index < length:
+                cur = nodes[index]
+                if _is_token(cur, "delim", ";"):
+                    index += 1
+                    break
+                if isinstance(cur, _CssBlock) and cur.open_char == "{":
+                    index += 1
+                    if at_name in ("keyframes", "-webkit-keyframes"):
+                        kf_name = _declared_keyframe_name(prelude)
+                        if kf_name is not None:
+                            keyframes.add(kf_name)
+                    elif at_name == "font-face":
+                        _collect_symbols_from_declarations(
+                            cur.items,
+                            at_rule="font-face",
+                            font_families=font_families,
+                            containers=containers,
+                            counters=counters,
+                        )
+                    elif at_name in (*_QUERY_BLOCK_AT_RULES, "layer", "container", "scope"):
+                        _collect_symbols_from_rule_list(
+                            cur.items,
+                            keyframes=keyframes,
+                            font_families=font_families,
+                            containers=containers,
+                            counters=counters,
+                        )
+                    break
+                prelude.append(cur)
+                index += 1
+            continue
+        while index < length and not (
+            isinstance(nodes[index], _CssBlock) and nodes[index].open_char == "{"
+        ):
+            index += 1
+        if index >= length:
+            return
+        block = nodes[index]
+        assert isinstance(block, _CssBlock)
+        index += 1
+        _collect_symbols_from_declarations(
+            block.items,
+            at_rule=None,
+            font_families=font_families,
+            containers=containers,
+            counters=counters,
+        )
+
+
+def collect_css_symbols(
+    stylesheets: Sequence[str], style_attributes: Sequence[str] = ()
+) -> _CssDeclaredSymbols:
+    """Collect stylesheet-declared CSS identifiers (keyframes, font-face, containers, counters)."""
+    keyframes: set[str] = set()
+    font_families: set[str] = set()
+    containers: set[str] = set()
+    counters: set[str] = set()
+    for sheet in stylesheets:
+        raw = _preprocess_css(sheet)
+        if not raw.strip():
+            continue
+        nodes, _ = _parse_component_values(_tokenize_css(raw))
+        if nodes is not None:
+            _collect_symbols_from_rule_list(
+                nodes,
+                keyframes=keyframes,
+                font_families=font_families,
+                containers=containers,
+                counters=counters,
+            )
+    for attr in style_attributes:
+        raw = _preprocess_css(attr)
+        if not raw.strip():
+            continue
+        nodes, _ = _parse_component_values(_tokenize_css(raw))
+        if nodes is not None:
+            _collect_symbols_from_declarations(
+                nodes,
+                at_rule=None,
+                font_families=font_families,
+                containers=containers,
+                counters=counters,
+            )
+    return _CssDeclaredSymbols(
+        keyframes=frozenset(keyframes),
+        font_families=frozenset(font_families),
+        containers=frozenset(containers),
+        counters=frozenset(counters),
+    )
 
 
 def _malformed_fallback_parts(
@@ -1579,7 +2066,10 @@ def _malformed_fallback_parts(
 
 
 def style_attribute_language_parts(
-    value: str, *, is_markup_metadata: _MetadataCheck
+    value: str,
+    *,
+    is_markup_metadata: _MetadataCheck,
+    declared_symbols: _CssDeclaredSymbols | None = None,
 ) -> tuple[str, ...]:
     """Return authored language parts inside an HTML `style` attribute."""
     del is_markup_metadata
@@ -1590,13 +2080,17 @@ def style_attribute_language_parts(
     nodes, comments = _parse_component_values(tokens)
     if nodes is None:
         return _malformed_fallback_parts(raw, tokens, comments)
+    symbols = declared_symbols if declared_symbols is not None else _EMPTY_SYMBOLS
     authored: list[str] = list(comments)
-    _inspect_declaration_list(nodes, raw, at_rule=None, authored=authored)
+    _inspect_declaration_list(nodes, raw, at_rule=None, authored=authored, symbols=symbols)
     return tuple(dict.fromkeys(part for part in authored if part.strip()))
 
 
 def stylesheet_language_parts(
-    value: str, *, is_markup_metadata: _MetadataCheck
+    value: str,
+    *,
+    is_markup_metadata: _MetadataCheck,
+    declared_symbols: _CssDeclaredSymbols | None = None,
 ) -> tuple[str, ...]:
     """Return authored language parts inside an HTML `<style>` stylesheet."""
     raw = _preprocess_css(value)
@@ -1606,6 +2100,26 @@ def stylesheet_language_parts(
     nodes, comments = _parse_component_values(tokens)
     if nodes is None:
         return _malformed_fallback_parts(raw, tokens, comments)
+    if declared_symbols is None:
+        keyframes: set[str] = set()
+        font_families: set[str] = set()
+        containers: set[str] = set()
+        counters: set[str] = set()
+        _collect_symbols_from_rule_list(
+            nodes,
+            keyframes=keyframes,
+            font_families=font_families,
+            containers=containers,
+            counters=counters,
+        )
+        symbols = _CssDeclaredSymbols(
+            keyframes=frozenset(keyframes),
+            font_families=frozenset(font_families),
+            containers=frozenset(containers),
+            counters=frozenset(counters),
+        )
+    else:
+        symbols = declared_symbols
     authored: list[str] = list(comments)
-    _inspect_rule_list(nodes, raw, is_markup_metadata, authored)
+    _inspect_rule_list(nodes, raw, is_markup_metadata, authored, symbols=symbols)
     return tuple(dict.fromkeys(part for part in authored if part.strip()))

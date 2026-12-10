@@ -5,6 +5,7 @@ from __future__ import annotations
 from html.parser import HTMLParser
 
 import pytest
+from anytoolai_platform_actions.structured_llm.contextual_review import ContextualReviewRequired
 from anytoolai_platform_actions.structured_llm.cross_validation._css import (
     style_attribute_language_parts,
     stylesheet_language_parts,
@@ -125,6 +126,38 @@ def test_authored_or_malformed_inline_css_is_retained(style: str, expected_subst
             "unicode-range: U+0025-00FF, U+4??; }"
         ),
         "@keyframes fade { from { opacity: 0; } 50% { opacity: 0.5; } to { opacity: 1; } }",
+        (
+            "@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } } "
+            "p { animation: fadeIn 1s ease-in-out; }"
+        ),
+        (
+            "@-webkit-keyframes slideUp { from { opacity: 0; } to { opacity: 1; } } "
+            "p { -webkit-animation: slideUp 0.5s linear; animation-name: slideUp; }"
+        ),
+        (
+            "@font-face { font-family: BrandSans; "
+            "src: url('https://example.com/brand.woff2') format('woff2'); } "
+            "p { font-family: BrandSans, sans-serif; }"
+        ),
+        (
+            '@font-face { font-family: "BrandSans"; '
+            'src: local("BrandSans"), url("https://example.com/b.woff2"); } '
+            "p { font: 600 14px/1.5 BrandSans, serif; }"
+        ),
+        (
+            ".shell { container-name: sidebar; container-type: inline-size; } "
+            "@container sidebar (min-width: 400px) { p { color: red; } }"
+        ),
+        (
+            ".shell { container: card / inline-size; } "
+            "@container card (min-width: 24rem) { p { margin: 0; } }"
+        ),
+        "@layer reset, base.typography; @layer base { p { color: red; } }",
+        (
+            "ol { counter-reset: section 0; } "
+            "li { counter-increment: section; counter-set: section 2; }"
+        ),
+        "@scope (.card) to (.footer) { p { color: red; } }",
         '@charset "UTF-8"; @import "https://example.com/base.css" screen;',
         'p[lang="en"], a[href="https://example.com"] { color: red; }',
         'p:lang("en") { color: red; }',
@@ -160,6 +193,24 @@ def test_structural_stylesheet_yields_no_authored_parts(stylesheet: str) -> None
         ),
         ("p { --note: Please confirm the payment; }", "Please confirm the payment"),
         ("p { note: Please confirm the payment; }", "Please confirm the payment"),
+        ("p { animation: Please confirm the payment; }", "Please confirm the payment"),
+        ("p { animation: fadeIn 1s ease-in-out; }", "fadeIn 1s ease-in-out"),
+        (
+            "@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } } p { color: fadeIn; }",
+            "fadeIn",
+        ),
+        ("@layer Please confirm the payment;", "Please confirm the payment"),
+        ("@layer Please confirm the payment { p { color: red; } }", "Please confirm the payment"),
+        (".shell { container-name: Please confirm the payment; }", "Please confirm the payment"),
+        ("ol { counter-reset: Please confirm the payment; }", "Please confirm the payment"),
+        ("li { counter-increment: Please confirm; }", "Please confirm"),
+        (
+            '@font-face { font-family: "Please confirm the payment"; '
+            'src: url("https://example.com/f.woff2"); }',
+            "Please confirm the payment",
+        ),
+        ("@unknown Please confirm the payment { color: red; }", "Please confirm the payment"),
+        ("p { animation: Please confirm 1s; }", "Please confirm 1s"),
         (r"Por\ favor\ confirme\ el\ pago { color: red; }", "Por favor confirme el pago"),
         (r".Por\ favor\ confirme\ el\ pago { color: red; }", "Por favor confirme el pago"),
         (
@@ -255,3 +306,56 @@ def test_cross_language_native_greeting_homonyms_remain_allowed() -> None:
         "ca",
         field="text",
     )
+
+
+def test_html_cross_block_css_declared_symbols_are_shared_with_inline_style() -> None:
+    shared = (
+        "<style>@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }</style>"
+        '<p style="animation: fadeIn 1s ease-in-out;">'
+        "Пожалуйста подтвердите согласованные условия оплаты.</p>"
+    )
+    views = _language_views(shared, "html")
+    assert all("fadeIn" not in view for view in views), views
+    for view in views:
+        require_language(view, "ru", field="text")
+
+    undeclared = (
+        '<p style="animation: fadeIn 1s ease-in-out;">'
+        "Пожалуйста подтвердите согласованные условия оплаты.</p>"
+    )
+    undeclared_views = _language_views(undeclared, "html")
+    assert any("fadeIn 1s ease-in-out" in view for view in undeclared_views), undeclared_views
+
+    wrong_role = (
+        "<style>@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }</style>"
+        '<p style="color: fadeIn;">Пожалуйста подтвердите согласованные условия оплаты.</p>'
+    )
+    wrong_role_views = _language_views(wrong_role, "html")
+    assert any("fadeIn" in view for view in wrong_role_views), wrong_role_views
+
+
+@pytest.mark.parametrize("word", ["Hoi", "Hej", "Merhaba", "Danke", "Merci"])
+@pytest.mark.parametrize("template", ["{word}:\n\n{body}", "{word}. {body}", "{word}, {body}"])
+def test_unconfirmed_short_foreign_greetings_route_to_short_fragment_review(
+    word: str, template: str
+) -> None:
+    body = "I build accessible landing pages and will share the agreed layout soon."
+    text = template.format(word=word, body=body)
+    with pytest.raises(ContextualReviewRequired) as exc:
+        require_language(text, "en", field="text")
+    assert exc.value.reason.startswith("language_mismatch:text:expected_en;")
+    (literal,) = exc.value.literals
+    assert literal.review_kind == "short_fragment"
+    assert literal.fragment == word
+    assert literal.sources == ()
+    assert literal.source_spans == ()
+    assert literal.text[literal.raw_span_start : literal.raw_span_end] == word
+    assert literal.evidence_text[literal.span_start : literal.span_end] == word
+
+
+def test_unconfirmed_short_fragment_alone_fails_closed_without_review() -> None:
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        require_language("Hoi.", "en", field="text")
+    assert not isinstance(exc.value, ContextualReviewRequired)
+    assert exc.value.reason.startswith("language_mismatch:text:expected_en;")
+

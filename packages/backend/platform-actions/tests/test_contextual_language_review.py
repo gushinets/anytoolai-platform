@@ -6,6 +6,7 @@ import unicodedata
 import pytest
 from anytoolai_platform_actions.structured_llm.contextual_review import (
     ContextualReviewRequired,
+    DisputedLiteral,
     require_affirmative_review,
 )
 from anytoolai_platform_actions.structured_llm.cross_validation import (
@@ -441,3 +442,74 @@ def test_formatted_result_hard_hidden_content_error_precedes_pending_reader_revi
         _require_result_language(text, "html", {"notes": source}, "en")
     assert type(exc.value) is StructuredOutputValidationError
     assert exc.value.reason.startswith("language_mismatch:text:expected_en")
+
+
+def _sample_literal(review_kind: str) -> DisputedLiteral:
+    return DisputedLiteral(
+        field="text",
+        expected="en",
+        text="Hoi:\n\nPlease confirm the agreed terms.",
+        fragment="Hoi",
+        sources=(),
+        evidence_text="Hoi:\n\nPlease confirm the agreed terms.",
+        span_start=0,
+        span_end=3,
+        raw_span_start=0,
+        raw_span_end=3,
+        source_spans=(),
+        review_kind=review_kind,
+    )
+
+
+@pytest.mark.parametrize(
+    ("review_kind", "role", "accepted"),
+    [
+        ("grounded_literal", "neutral_data", True),
+        ("grounded_literal", "expected_language", False),
+        ("grounded_literal", "authored_text", False),
+        ("grounded_literal", "uncertain", False),
+        ("short_fragment", "expected_language", True),
+        ("short_fragment", "neutral_data", False),
+        ("short_fragment", "authored_text", False),
+        ("short_fragment", "uncertain", False),
+    ],
+)
+def test_require_affirmative_review_enforces_exact_role_per_review_kind(
+    review_kind: str,
+    role: str,
+    accepted: bool,
+) -> None:
+    literals = (_sample_literal(review_kind),)
+    raw = json.dumps({"decisions": [{"id": 0, "role": role}]})
+    if accepted:
+        require_affirmative_review(raw, literals)
+    else:
+        with pytest.raises(StructuredOutputValidationError) as exc:
+            require_affirmative_review(raw, literals)
+        assert exc.value.reason == "contextual_language_review_not_confirmed"
+
+
+def test_require_affirmative_review_enforces_mixed_review_kinds() -> None:
+    literals = (_sample_literal("grounded_literal"), _sample_literal("short_fragment"))
+    valid = json.dumps(
+        {
+            "decisions": [
+                {"id": 0, "role": "neutral_data"},
+                {"id": 1, "role": "expected_language"},
+            ]
+        }
+    )
+    require_affirmative_review(valid, literals)
+
+    swapped = json.dumps(
+        {
+            "decisions": [
+                {"id": 0, "role": "expected_language"},
+                {"id": 1, "role": "neutral_data"},
+            ]
+        }
+    )
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        require_affirmative_review(swapped, literals)
+    assert exc.value.reason == "contextual_language_review_not_confirmed"
+

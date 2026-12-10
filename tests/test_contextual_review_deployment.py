@@ -372,6 +372,66 @@ def test_deployed_prepaid_css_metadata_and_authored_controls(
         assert exc.value.reason.startswith("language_mismatch:text:")
 
 
+@pytest.mark.parametrize("output_format", ["html", "markdown"])
+@pytest.mark.parametrize(
+    ("language", "body", "foreign"),
+    [
+        ("en", PAYMENT, "Por favor confirme la moneda del pago."),
+        (
+            "ru",
+            "Пожалуйста подтвердите согласованные условия оплаты.",
+            "Please confirm the payment terms agreed for the project.",
+        ),
+        (
+            "es",
+            "Por favor confirme las condiciones acordadas del pago.",
+            "Please confirm the payment terms agreed for the project.",
+        ),
+    ],
+)
+def test_deployed_prepaid_css_declared_symbols_pass_and_undeclared_fail(
+    live_registry, output_format, language, body, foreign,
+):
+    for valid in (
+        (
+            "<style>@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } } "
+            f"p {{ animation: fadeIn 1s ease-in-out; }}</style><p>{body}</p>"
+        ),
+        (
+            "<style>@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }</style>"
+            f'<p style="animation: fadeIn 1s ease-in-out;">{body}</p>'
+        ),
+        (
+            "<style>@font-face { font-family: BrandSans; "
+            "src: url('https://example.com/brand.woff2') format('woff2'); } "
+            f"p {{ font-family: BrandSans, sans-serif; }}</style><p>{body}</p>"
+        ),
+        f"<style>@layer reset, base; @layer base {{ p {{ color: red; }} }}</style><p>{body}</p>",
+    ):
+        _validate_mapped_language(
+            live_registry, PATHS[-1], body, valid, explicit=language, output_format=output_format,
+        )
+
+    for rejected in (
+        f"<style>p {{ animation: {foreign}; }}</style><p>{body}</p>",
+        (
+            "<style>@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } } "
+            f"p {{ color: fadeIn; }}</style><p>{body}</p>"
+        ),
+        f"<style>@layer {foreign};</style><p>{body}</p>",
+    ):
+        with pytest.raises(StructuredOutputValidationError) as exc:
+            _validate_mapped_language(
+                live_registry,
+                PATHS[-1],
+                body,
+                rejected,
+                explicit=language,
+                output_format=output_format,
+            )
+        assert exc.value.reason.startswith("language_mismatch:text:")
+
+
 @pytest.mark.parametrize("path", PATHS)
 def test_deployed_a06_rejects_standalone_foreign_greetings(live_registry, path):
     en_source = "Need an accessible landing page and agreed payment terms."
@@ -381,14 +441,141 @@ def test_deployed_a06_rejects_standalone_foreign_greetings(live_registry, path):
         f"Hola. {en_body}",
         f"Hallo:\n\n{en_body}",
         f"Ciao. {en_body}",
+        f"Hoi:\n\n{en_body}",
+        f"Hej. {en_body}",
+        f"Merhaba:\n\n{en_body}",
     ):
         with pytest.raises(StructuredOutputValidationError) as exc:
             _validate_mapped_language(live_registry, path, en_source, rejected, explicit="en")
         assert exc.value.reason.startswith("language_mismatch:")
-        assert ":expected_en;" in exc.value.reason
+        if isinstance(exc.value, ContextualReviewRequired):
+            assert all(item.expected == "en" for item in exc.value.literals)
+        else:
+            assert ":expected_en;" in exc.value.reason
     _validate_mapped_language(
         live_registry, path, en_source, f"Hello:\n\n{en_body}", explicit="en",
     )
+
+
+@pytest.mark.parametrize("product,workflow_id,index,generation_policy", PATHS)
+@pytest.mark.parametrize(
+    ("expected_lang", "body", "role", "should_pass"),
+    [
+        (
+            "en",
+            "I build accessible landing pages and will share the agreed terms.",
+            "authored_text",
+            False,
+        ),
+        (
+            "en",
+            "I build accessible landing pages and will share the agreed terms.",
+            "uncertain",
+            False,
+        ),
+        (
+            "en",
+            "I build accessible landing pages and will share the agreed terms.",
+            "neutral_data",
+            False,
+        ),
+        (
+            "nl",
+            "Ik kan uw website bouwen en het ontwerp volgens afspraak opleveren.",
+            "expected_language",
+            True,
+        ),
+        (
+            "nl",
+            "Ik kan uw website bouwen en het ontwerp volgens afspraak opleveren.",
+            "neutral_data",
+            False,
+        ),
+    ],
+)
+def test_deployed_short_fragment_greeting_review_gate(
+    live_registry,
+    product,
+    workflow_id,
+    index,
+    generation_policy,
+    expected_lang,
+    body,
+    role,
+    should_pass,
+):
+    text = f"Hoi:\n\n{body}"
+    if product == "proposal_ai":
+        values = {
+            "task_text": body,
+            "freelancer_positioning": body,
+            "tone": "neutral",
+            "result_contract": "proposal_ai.field_errors_v1",
+            "language": expected_lang,
+            "profile_language": expected_lang,
+        }
+    else:
+        values = {
+            "billing_context": {"notes": body, "amount": "100 EUR"},
+            "tone": "neutral",
+            "ui_locale": expected_lang,
+            "constraints": {"language": expected_lang},
+        }
+    workflow = live_registry.get_workflow(workflow_id)
+    assert workflow is not None
+    step = workflow.steps[index]
+    action = live_registry.get_action_configuration(step.action_config_id)
+    assert action is not None and action.provider_policy_ref == generation_policy
+    mapped = resolve_step_input(
+        input_mapping=step.input_mapping,
+        scenario_input=values,
+        step_outputs={"detect_gaps": {"issues": []}},
+        context={},
+    )
+    if product == "proposal_ai" and index == 0:
+        output = {
+            "issues": [{"category": "experience_gap", "severity": "high", "description": text}]
+        }
+        validator = DetectIssuesByTaxonomyCrossValidator()
+    else:
+        output = {"text": text}
+        validator = PersuasiveTextCrossValidator()
+    gateway = ReviewSpy(output, role)
+    executor = StructuredLlmActionExecutor(
+        config_registry=live_registry,
+        provider_gateway=gateway,
+        output_cross_validators={action.action_type: validator},
+    )
+    request = StructuredLlmActionRequest(
+        tenant_id="tenant",
+        region="default",
+        product_id=product,
+        frontend_id="web_mirror",
+        scenario_session_id="session",
+        job_id="job",
+        workflow_id=workflow_id,
+        workflow_version=workflow.version,
+        step_id=step.step_id,
+        action_run_id="action",
+        action_type=action.action_type,
+        action_config_id=step.action_config_id,
+        input_payload=mapped,
+    )
+    if should_pass:
+        result = asyncio.run(executor.execute(request, session=None))
+        assert result.structured_output == output
+    else:
+        with pytest.raises(StructuredOutputValidationError) as exc:
+            asyncio.run(executor.execute(request, session=None))
+        assert exc.value.reason == "contextual_language_review_not_confirmed"
+    generated, reviewed = gateway.requests
+    assert generated.call_purpose == "generation"
+    assert reviewed.call_purpose == CONTEXTUAL_REVIEW_PURPOSE
+    evidence = json.loads(reviewed.prompt.split("Evidence JSON:\n", 1)[1])["items"]
+    assert len(evidence) == 1
+    assert evidence[0]["review_kind"] == "short_fragment"
+    assert evidence[0]["fragment"] == "Hoi"
+    assert evidence[0]["sources"] == []
 
 
 @pytest.mark.parametrize("path", PATHS)

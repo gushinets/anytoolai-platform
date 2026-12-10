@@ -1228,4 +1228,23 @@ Implementation:
   - `packages/backend/product-platforms/freelancer-suite/tests/`: **1,770 passed, 0 failed**.
   - `doctor`, `validate-configs`, `validate-architecture`, `validate-docs`, and `generate-docs --check`: passed.
 
+### Review round 23 — two-pass CSS declared-symbol resolution and contextual short-fragment review
 
+Confirmed both P2 findings on `5941da25`:
+1. The strict closed CSS allowlist rejected legitimate stylesheet-declared identifiers referenced by their paired styling properties (e.g., `@keyframes fadeIn { ... } p { animation: fadeIn 1s ease-in-out; }`), and `_consume_numeric_token` stored only the unit suffix (`"s"`) instead of the full dimension text (`"1s"`). In addition, `@layer` statement preludes accepted multi-word prose and unrecognized block at-rules dropped their prelude text.
+2. `_known_greeting_conflicts` only covered the finite 7-UI-language `_GREETING_LANGUAGES` table, allowing foreign 1-word greetings outside that list (e.g., `Hoi:`, `Hej`, `Merhaba`) to pass under statistical detector abstention.
+
+Implementation:
+- **Two-pass CSS declared-identifier symbol table (`_css.py`, `_markup.py`)**:
+  - Added `_CssDeclaredSymbols(keyframes, font_families, containers, counters)` and Pass-1 collectors (`collect_css_symbols`) across `<style>` blocks and inline `style="..."` attributes within the same HTML document (`_HtmlLanguageExtractor.close()`), preserving the Python <= 3.12.11 unclosed `<style>` draining fix.
+  - Added role-scoped validation for `@keyframes`/`@-webkit-keyframes` (`animation`, `animation-name`, `-webkit-animation`, `-webkit-animation-name`), `@font-face` (`font-family`, `font`, `local()`), `container-name`/`container` (`@container`), `counter-reset` (`counter-increment`, `counter-set`), strict `@layer` identifier chains, `@scope` preludes, and fail-closed prelude extraction for unrecognized/text-bearing block at-rules (`@counter-style`, `@unknown`). Cross-role reuse (e.g. `@keyframes fadeIn` used in `color: fadeIn`) and undeclared identifiers continue to fail closed.
+  - Preserved full numeric+unit dimension values (`1s`, `0.5s`) in `_CssToken.value` with a separate `_CssToken.unit` field.
+- **Contextual review for unconfirmed 1-word short fragments (`_language.py`, `contextual_review.py`, `executor.py`, schema & prompt)**:
+  - Added `review_kind: Literal["grounded_literal", "short_fragment"] = "grounded_literal"` on `DisputedLiteral` and `"expected_language"` to `configs/kernel/schemas/language_literal_review_output.schema.json` plus explicit per-`review_kind` instructions in `configs/kernel/products/kernel_demo/prompts/language_literal_review.v1.md`.
+  - Updated `require_affirmative_review` (and `executor.py`) to require `"neutral_data"` exclusively for `grounded_literal` and `"expected_language"` exclusively for `short_fragment` (zero cross-role leakage).
+  - Updated `require_language` so standalone 1-word passages and opening 1-word clauses without local target-language support (and not in native `_GREETING_LANGUAGES`) route through `ContextualReviewRequired(review_kind="short_fragment")`, failing closed in direct validation and requiring affirmative `"expected_language"` review in the executor while adding zero reviewer calls for known native greetings or locally supported words.
+- Verification:
+  - Ruff check on `_css.py`, `_language.py`, `contextual_review.py`, `executor.py`, `test_css_language_extraction.py`, `test_contextual_language_review.py`, `test_contextual_review_deployment.py`: **0 errors**.
+  - Full architecture + platform-actions + deployment + API/worker suites (`tests/architecture/`, `packages/backend/platform-actions/tests/`, `tests/test_contextual_review_deployment.py`, `tests/test_proposal_ai_a06_path.py`, `apps/platform-api/tests/test_client_update_writer_bundle.py`, `apps/platform-api/tests/test_proposal_ai_bundle.py`): **4,882 passed, 7 skipped, 0 failed**.
+  - `packages/backend/product-platforms/freelancer-suite/tests/`: **1,770 passed, 0 failed**.
+  - `doctor`, `validate-configs`, `validate-architecture`, `validate-docs`, and `generate-docs --check`: passed. No new dependencies or paid live calls.

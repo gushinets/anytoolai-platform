@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from enum import Enum, auto
 from functools import lru_cache
 from typing import Any
@@ -885,12 +885,43 @@ def _without_declared_names(text: str, sources: tuple[str, ...], expected: str) 
     return "".join(evidence)
 
 
+def _is_native_greeting(word: str, expected: str) -> bool:
+    key = word.casefold()
+    if key in _ADDRESS_GREETINGS.get(expected, ()):
+        return True
+    allowed = _GREETING_LANGUAGES.get(key)
+    return allowed is not None and any(_matches_language(code, expected) for code in allowed)
+
+
 def _known_greeting_conflicts(span: str, expected: str) -> bool:
     words = _words(span)
     if len(words) != 1:
         return False
     allowed = _GREETING_LANGUAGES.get(words[0].casefold())
     return allowed is not None and not any(_matches_language(code, expected) for code in allowed)
+
+
+def _unconfirmed_short_fragment(span: str, expected: str) -> bool:
+    """Return True when a 1-word standalone/opening fragment lacks local target support."""
+    words = _words(span)
+    if len(words) != 1 or _substantive_unsegmented(span):
+        return False
+    if _is_native_greeting(words[0], expected):
+        return False
+    scores = _detector().compute_language_confidence_values(span)
+    if not scores:
+        return True
+    if _matches_language(scores[0].language.iso_code_639_1.name.lower(), expected):
+        return False
+    target = max(
+        (
+            score.value
+            for score in scores
+            if _matches_language(score.language.iso_code_639_1.name.lower(), expected)
+        ),
+        default=0.0,
+    )
+    return target < _MIN_CONFIDENCE
 
 
 def _secondary_fragment_conflicts(span: str, expected: str) -> bool:
@@ -1026,6 +1057,99 @@ def _mask_embedded_quotes(
     return independent
 
 
+def _build_short_fragment_literal(
+    *,
+    field: str,
+    expected: str,
+    text: str,
+    authored: str,
+    span: str,
+    start: int,
+    boundaries: Sequence[int | None],
+    output_opaque: Sequence[tuple[int, int]],
+    reason: str,
+) -> DisputedLiteral:
+    (word_start, word_end, literal), *_ = _word_spans(span)
+    literal_start = start + word_start
+    literal_end = start + word_end
+    raw_start, raw_end = boundaries[literal_start], boundaries[literal_end]
+    if (
+        raw_start is None
+        or raw_end is None
+        or unicodedata.normalize("NFC", text[raw_start:raw_end]) != literal
+        or _overlaps_opaque(raw_start, raw_end, output_opaque)
+    ):
+        raise _cross_validation_error(reason)
+    return DisputedLiteral(
+        field,
+        expected,
+        text,
+        literal,
+        (),
+        authored,
+        literal_start,
+        literal_end,
+        raw_start,
+        raw_end,
+        (),
+        review_kind="short_fragment",
+    )
+
+
+def _build_grounded_literal(
+    *,
+    field: str,
+    expected: str,
+    text: str,
+    authored: str,
+    span: str,
+    start: int,
+    boundaries: Sequence[int | None],
+    output_opaque: Sequence[tuple[int, int]],
+    source_texts: Sequence[str],
+    reason: str,
+) -> DisputedLiteral:
+    literal = span.strip().rstrip(".!?。！？").strip()
+    literal_start = start + len(span) - len(span.lstrip())
+    literal_end = literal_start + len(literal)
+    raw_start, raw_end = boundaries[literal_start], boundaries[literal_end]
+    if (
+        raw_start is None
+        or raw_end is None
+        or not literal
+        or unicodedata.normalize("NFC", text[raw_start:raw_end]) != literal
+        or len(_words(literal)) >= _SUBSTANTIVE_PASSAGE_WORDS
+        or _substantive_unsegmented(literal)
+        or _overlaps_opaque(raw_start, raw_end, output_opaque)
+    ):
+        raise _cross_validation_error(reason)
+    # Human identity is canonical, but provenance is always in the raw text.
+    matches: list[str] = []
+    source_spans: list[LiteralSourceSpan] = []
+    for source in source_texts:
+        spans = tuple(_grounded_human_spans(source, literal))
+        if spans:
+            source_spans.extend(
+                LiteralSourceSpan(len(matches), left, right) for left, right in spans
+            )
+            matches.append(source)
+    if not matches:
+        raise _cross_validation_error(reason)
+    return DisputedLiteral(
+        field,
+        expected,
+        text,
+        literal,
+        tuple(matches),
+        authored,
+        literal_start,
+        literal_end,
+        raw_start,
+        raw_end,
+        tuple(source_spans),
+    )
+
+
 def require_language(
     text: str,
     expected: str,
@@ -1052,39 +1176,48 @@ def require_language(
     projected = list(authored)
     output_opaque = tuple(opaque_spans(text))
 
-    def check_span(start: int, end: int, *, fragment: bool = False) -> None:
+    def check_span(
+        start: int,
+        end: int,
+        *,
+        fragment: bool = False,
+        check_unconfirmed: bool = False,
+    ) -> None:
         span = "".join(projected[start:end])
-        if _low_information(span) or not _span_conflicts(span, expected, fragment=fragment):
+        if _low_information(span):
             return
-        literal = span.strip().rstrip(".!?。！？").strip()
-        literal_start = start + len(span) - len(span.lstrip())
-        literal_end = literal_start + len(literal)
-        raw_start, raw_end = boundaries[literal_start], boundaries[literal_end]
-        if (
-            raw_start is None or raw_end is None
-            or not literal
-            or unicodedata.normalize("NFC", text[raw_start:raw_end]) != literal
-            or len(_words(literal)) >= _SUBSTANTIVE_PASSAGE_WORDS
-            or _substantive_unsegmented(literal)
-            or _overlaps_opaque(raw_start, raw_end, output_opaque)
-        ):
-            raise _cross_validation_error(reason)
-        # Human identity is canonical, but provenance is always in the raw text.
-        matches: list[str] = []
-        source_spans: list[LiteralSourceSpan] = []
-        for source in source_texts:
-            spans = tuple(_grounded_human_spans(source, literal))
-            if spans:
-                source_spans.extend(
-                    LiteralSourceSpan(len(matches), left, right) for left, right in spans
+        if not _span_conflicts(span, expected, fragment=fragment):
+            if not (check_unconfirmed and _unconfirmed_short_fragment(span, expected)):
+                return
+            pending.append(
+                _build_short_fragment_literal(
+                    field=field,
+                    expected=expected,
+                    text=text,
+                    authored=authored,
+                    span=span,
+                    start=start,
+                    boundaries=boundaries,
+                    output_opaque=output_opaque,
+                    reason=reason,
                 )
-                matches.append(source)
-        if not matches:
-            raise _cross_validation_error(reason)
-        pending.append(DisputedLiteral(
-            field, expected, text, literal, tuple(matches), authored, literal_start, literal_end,
-            raw_start, raw_end, tuple(source_spans),
-        ))
+            )
+            projected[start:end] = " " * (end - start)
+            return
+        pending.append(
+            _build_grounded_literal(
+                field=field,
+                expected=expected,
+                text=text,
+                authored=authored,
+                span=span,
+                start=start,
+                boundaries=boundaries,
+                output_opaque=output_opaque,
+                source_texts=source_texts,
+                reason=reason,
+            )
+        )
         projected[start:end] = " " * (end - start)
 
     # A quote with no proven embedded role is its own authored evidence.
@@ -1099,16 +1232,26 @@ def require_language(
     # Analyze independent clauses before their containing passage, then require
     # positive authored-language evidence after excluding *provisional* literals.
     # Those exclusions become valid only if the executor confirms every item.
+    seen_opening = False
     for start, end in _passage_spans(authored):
         passage = authored[start:end]
+        if _low_information(passage):
+            continue
+        is_opening = not seen_opening
+        seen_opening = True
         clauses = [
             (start + left, start + right) for left, right in _clause_spans(passage)
             if not _low_information(passage[left:right])
         ]
         if len(clauses) > 1:
-            for left, right in clauses:
-                check_span(left, right, fragment=True)
-        check_span(start, end)
+            for clause_idx, (left, right) in enumerate(clauses):
+                check_span(
+                    left,
+                    right,
+                    fragment=True,
+                    check_unconfirmed=is_opening and clause_idx == 0,
+                )
+        check_span(start, end, check_unconfirmed=True)
     remaining = "".join(projected)
     if _low_information(remaining) or not _matches_language(_identify(remaining), expected):
         raise _cross_validation_error(reason)

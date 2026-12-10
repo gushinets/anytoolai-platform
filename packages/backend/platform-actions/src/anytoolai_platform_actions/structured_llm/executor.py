@@ -231,7 +231,7 @@ class StructuredLlmActionExecutor:
             ),
             session=session,
         )
-        require_affirmative_review(response.output_text, len(literals))
+        require_affirmative_review(response.output_text, literals)
 
     def _require_action_config(self, action_config_id: str) -> Any:
         action_config = self._config_registry.get_action_configuration(action_config_id)

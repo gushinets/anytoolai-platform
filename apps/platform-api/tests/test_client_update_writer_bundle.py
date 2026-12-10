@@ -1336,8 +1336,50 @@ def test_prepaid_metadata_mapping_preserves_canonical_duplicate_and_raw_context(
             False,
         ),
         (
+            "ru", "html",
+            "<style>@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } } "
+            "p { animation: fadeIn 1s ease-in-out; }</style>"
+            "<p>Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            True,
+        ),
+        (
+            "ru", "html",
+            "<style>@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }</style>"
+            '<p style="animation: fadeIn 1s ease-in-out;">'
+            "Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            True,
+        ),
+        (
+            "ru", "markdown",
+            "<style>@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } } "
+            "p { animation: fadeIn 1s ease-in-out; }</style>\n\n"
+            "Пожалуйста подтвердите согласованные условия оплаты.",
+            True,
+        ),
+        (
+            "ru", "html",
+            "<style>p { animation: Please confirm the payment; }</style>"
+            "<p>Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            False,
+        ),
+        (
             "en", "plain_text",
             "Hola. Please send the agreed deposit before work begins.",
+            False,
+        ),
+        (
+            "en", "plain_text",
+            "Hoi:\n\nPlease send the agreed deposit before work begins.",
+            False,
+        ),
+        (
+            "en", "plain_text",
+            "Hej. Please send the agreed deposit before work begins.",
+            False,
+        ),
+        (
+            "en", "plain_text",
+            "Merhaba:\n\nPlease send the agreed deposit before work begins.",
             False,
         ),
     ],
@@ -1364,6 +1406,11 @@ def test_prepaid_language_guards_the_verbatim_published_format(
     fixture.write_text(json.dumps({
         "response_json": {"text": text}, "input_tokens": 20, "output_tokens": 20,
         "latency_ms": 1, "estimated_cost": 0,
+    }, ensure_ascii=False), encoding="utf-8")
+    review_fixture = tmp_path / "language_literal_review.uncertain.json"
+    review_fixture.write_text(json.dumps({
+        "response_json": {"decisions": [{"id": 0, "role": "uncertain"}]},
+        "input_tokens": 10, "output_tokens": 10, "latency_ms": 1, "estimated_cost": 0,
     }, ensure_ascii=False), encoding="utf-8")
     worker = build_worker(
         session_factory=session_factory, config_registry=app.state.runtime.config_registry,

@@ -10,7 +10,11 @@ from anytoolai_platform_core.common.authored_text import has_authored_text
 from markdown_it import MarkdownIt
 from markdown_it.common.utils import unescapeAll
 
-from ._css import style_attribute_language_parts, stylesheet_language_parts
+from ._css import (
+    collect_css_symbols,
+    style_attribute_language_parts,
+    stylesheet_language_parts,
+)
 
 # A hand-rolled tag-name allowlist keeps missing real constructs (svg/math, custom
 # elements like <x-card>, comments, doctypes) no matter how many names get added, and a
@@ -313,8 +317,6 @@ _TYPE_METADATA = re.compile(r"[A-Za-z0-9_.+-]+(?:/[A-Za-z0-9_.+-]+)?")
 _SCALAR_METADATA_PATTERNS = {
     "lang": _LOCALE_METADATA, "xml:lang": _LOCALE_METADATA, "type": _TYPE_METADATA,
 }
-def _style_language_parts(value: str) -> tuple[str, ...]:
-    return style_attribute_language_parts(value, is_markup_metadata=_is_markup_metadata)
 
 
 def _is_markup_metadata(name: str, value: str) -> bool:
@@ -337,6 +339,8 @@ class _HtmlLanguageExtractor(_HtmlTextExtractor):
         self.all_parts: list[str] = []
         self.extra_parts: list[str] = []
         self._style_chunks: list[str] | None = None
+        self._stylesheets: list[str] = []
+        self._style_attrs: list[str] = []
 
     def _authored_boundary(self, tag: str) -> None:
         if tag in _LINE_BREAK_ELEMENTS or tag in _NON_RENDERED_ELEMENTS:
@@ -345,10 +349,8 @@ class _HtmlLanguageExtractor(_HtmlTextExtractor):
     def _flush_style(self) -> None:
         if self._style_chunks is None:
             return
-        stylesheet = "".join(self._style_chunks)
+        self._stylesheets.append("".join(self._style_chunks))
         self._style_chunks = None
-        for part in stylesheet_language_parts(stylesheet, is_markup_metadata=_is_markup_metadata):
-            self.extra_parts.append(unescape(part))
 
     def handle_starttag(self, tag: str, attrs: Any) -> None:
         super().handle_starttag(tag, attrs)
@@ -362,7 +364,10 @@ class _HtmlLanguageExtractor(_HtmlTextExtractor):
         for name, value in attrs:
             if not value or _is_markup_metadata(name, value):
                 continue
-            self.extra_parts.extend(_style_language_parts(value) if name == "style" else (value,))
+            if name == "style":
+                self._style_attrs.append(value)
+            else:
+                self.extra_parts.append(value)
 
     def handle_endtag(self, tag: str) -> None:
         super().handle_endtag(tag)
@@ -400,6 +405,26 @@ class _HtmlLanguageExtractor(_HtmlTextExtractor):
             self.rawdata = ""
             self.handle_data(trailing)
         self._flush_style()
+        if not self._stylesheets and not self._style_attrs:
+            return
+        symbols = collect_css_symbols(self._stylesheets, self._style_attrs)
+        for stylesheet in self._stylesheets:
+            for part in stylesheet_language_parts(
+                stylesheet,
+                is_markup_metadata=_is_markup_metadata,
+                declared_symbols=symbols,
+            ):
+                self.extra_parts.append(unescape(part))
+        for attr_value in self._style_attrs:
+            self.extra_parts.extend(
+                style_attribute_language_parts(
+                    attr_value,
+                    is_markup_metadata=_is_markup_metadata,
+                    declared_symbols=symbols,
+                )
+            )
+        self._stylesheets.clear()
+        self._style_attrs.clear()
 
 
 def _parse_language_html(value: str) -> _HtmlLanguageExtractor:
