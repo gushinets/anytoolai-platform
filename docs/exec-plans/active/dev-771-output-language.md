@@ -1210,3 +1210,22 @@ Implementation:
   - Ruff check on new/modified CSS files: **0 errors** (and 0 errors on modified lines in `_markup.py`, `test_contextual_review_deployment.py`, `test_client_update_writer_bundle.py`).
   - `doctor`, `validate-configs`, `validate-architecture`, `validate-docs`, and `generate-docs --check`: passed. No new paid live provider calls were made.
 
+### Review round 22 — fail-closed CSS allowlist, cross-version HTMLParser close, and standalone foreign greetings
+
+Confirmed all five findings on 07e894d2:
+1. `_css.py` defaulted to allowing arbitrary ASCII identifiers and unknown/custom properties, dropping unquoted prose in `--note` / unknown properties and text-bearing `@counter-style` `suffix` identifiers.
+2. `_css.py` module docstring contained `custom/unknown`, tripping `test_litellm_model_strings_only_in_provider_config`.
+3. Windows CI (Python <= 3.12.11) `HTMLParser.close()` does not flush unclosed `<style>` `cdata_elem` data out of `self.rawdata`, dropping unclosed `<style>` content on Windows.
+4. `_brief_fragment_conflicts` in `_language.py` allowed standalone 1-word foreign greetings from `_ADDRESS_GREETINGS` (e.g., `Hola:\n\n...`, `Hola. ...`) under the `< 2` word / confidence exemption.
+
+Implementation:
+- Replaced the default-allow CSS identifier check in `_css.py` with a strict closed-allowlist fail-closed design: closed W3C CSS property set, closed W3C CSS unit set, closed CSS keyword + named-color vocabulary, closed web-safe/system font-family set, closed CSS function set, closed HTML/SVG tag and CSS pseudo sets, strict single-token `.class`/`#id` checks (no escaped whitespace), non-lexical primitive-only exemption for custom properties (`--*`), and closed structural at-rule set (`@counter-style` and unknown at-rules fail closed with CSS-escape-decoded value extraction). Removed the provider-like docstring phrase.
+- Updated `_HtmlLanguageExtractor.close()` in `_markup.py` to drain any remaining `self.rawdata` when `self.cdata_elem` is still active after `super().close()`, guaranteeing identical unclosed `<style>`/`<script>` retention across Python <= 3.12.11 (Windows CI) and >= 3.12.12.
+- Added `_GREETING_LANGUAGES` and `_known_greeting_conflicts` at the start of `_brief_fragment_conflicts` in `_language.py` to reject standalone foreign greetings from `_ADDRESS_GREETINGS` while preserving native cross-language homonyms (e.g., Dutch/Norwegian `Hallo`, Catalan `Hola`, Romanian `Salut`).
+- Verification:
+  - Ruff check on `_css.py`, `_language.py`, `test_css_language_extraction.py`, `test_contextual_review_deployment.py`: **0 errors**.
+  - Architecture + DEV-771 backend pytest suites (`tests/architecture/`, `test_css_language_extraction.py`, `test_contextual_language_review.py`, `test_cross_validation.py`, `test_contextual_review_deployment.py`, `test_proposal_ai_a06_path.py`, `test_client_update_writer_bundle.py`, `test_proposal_ai_bundle.py`): **3,446 passed, 0 failed**.
+  - `packages/backend/product-platforms/freelancer-suite/tests/`: **1,770 passed, 0 failed**.
+  - `doctor`, `validate-configs`, `validate-architecture`, `validate-docs`, and `generate-docs --check`: passed.
+
+

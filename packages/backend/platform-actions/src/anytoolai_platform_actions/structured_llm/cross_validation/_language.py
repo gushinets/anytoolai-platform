@@ -134,6 +134,21 @@ _ADDRESS_GREETINGS = {
     "it": frozenset(("ciao", "salve")),
     "pt": frozenset(("olá", "oi")),
 }
+# Languages where each standalone greeting from `_ADDRESS_GREETINGS` is native,
+# including non-UI homonyms (e.g. Dutch/Norwegian `hallo`, Catalan `hola`).
+_GREETING_LANGUAGES: dict[str, frozenset[str]] = {
+    "hello": frozenset(("en",)),
+    "hi": frozenset(("en",)),
+    "здравствуйте": frozenset(("ru",)),
+    "hola": frozenset(("es", "ca")),
+    "bonjour": frozenset(("fr",)),
+    "salut": frozenset(("fr", "ro", "ca")),
+    "hallo": frozenset(("de", "nl", "af", "nb", "nn", "no")),
+    "ciao": frozenset(("it",)),
+    "salve": frozenset(("it", "la")),
+    "olá": frozenset(("pt",)),
+    "oi": frozenset(("pt",)),
+}
 
 
 @lru_cache(maxsize=1)
@@ -870,7 +885,33 @@ def _without_declared_names(text: str, sources: tuple[str, ...], expected: str) 
     return "".join(evidence)
 
 
+def _known_greeting_conflicts(span: str, expected: str) -> bool:
+    words = _words(span)
+    if len(words) != 1:
+        return False
+    allowed = _GREETING_LANGUAGES.get(words[0].casefold())
+    return allowed is not None and not any(_matches_language(code, expected) for code in allowed)
+
+
+def _secondary_fragment_conflicts(span: str, expected: str) -> bool:
+    # A model cannot exclude languages it does not represent, or distinguish
+    # Norwegian variants when it only represents the macrolanguage.
+    secondary_target = "no" if expected in ("nb", "nn") else expected
+    if not any(
+        _primary(code) == secondary_target for code in _secondary_detector().get_lang_list()
+    ):
+        return False
+    # The models need not agree on which other language it is, only that it is
+    # not the requested one. Weak disagreement alone is insufficient.
+    return sum(
+        score.prob for score in _secondary_scores(span)
+        if _primary(score.lang) != secondary_target
+    ) >= _SECONDARY_MIN_CONFIDENCE
+
+
 def _brief_fragment_conflicts(span: str, expected: str) -> bool:
+    if _known_greeting_conflicts(span, expected):
+        return True
     scores = _detector().compute_language_confidence_values(span)
     if not scores:
         return False
@@ -893,19 +934,7 @@ def _brief_fragment_conflicts(span: str, expected: str) -> bool:
         or scores[0].value - target < _MIN_MARGIN
     ):
         return False
-    # A model cannot exclude languages it does not represent, or distinguish
-    # Norwegian variants when it only represents the macrolanguage.
-    secondary_target = "no" if expected in ("nb", "nn") else expected
-    if not any(
-        _primary(code) == secondary_target for code in _secondary_detector().get_lang_list()
-    ):
-        return False
-    # The models need not agree on which other language it is, only that it is
-    # not the requested one. Weak disagreement alone is insufficient.
-    return sum(
-        score.prob for score in _secondary_scores(span)
-        if _primary(score.lang) != secondary_target
-    ) >= _SECONDARY_MIN_CONFIDENCE
+    return _secondary_fragment_conflicts(span, expected)
 
 
 def _span_conflicts(span: str, expected: str, *, fragment: bool = False) -> bool:

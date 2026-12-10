@@ -348,11 +348,20 @@ def test_deployed_prepaid_css_metadata_and_authored_controls(
         output_format=output_format,
     )
     escaped_foreign = f"\\{ord(foreign[0]):x} {foreign[1:]}"
+    ident_escaped_foreign = foreign.replace(" ", r"\ ")
     for rejected in (
         f'<p style="{style_attr} content: \'{foreign}\';">{body}</p>',
         f'<p style="content: \'{escaped_foreign}\';">{body}</p>',
+        f'<p style="--note: {foreign};">{body}</p>',
+        f'<p style="note: {foreign};">{body}</p>',
+        f'<p style="color: {foreign};">{body}</p>',
+        f'<p style="font-family: \'{foreign}\';">{body}</p>',
         f'<p style="/* {foreign} */ {style_attr}">{body}</p>',
         f'<style>p::after {{ content: "{foreign}"; }}</style><p>{body}</p>',
+        f'<style>@counter-style note {{ system: cyclic; symbols: x; '
+        f'suffix: {ident_escaped_foreign}; }}</style><p>{body}</p>',
+        f'<style>@counter-style note {{ system: cyclic; symbols: x; '
+        f'suffix: "{foreign}"; }}</style><p>{body}</p>',
         f"<style>/* {foreign} */ p {{ {style_attr} }}</style><p>{body}</p>",
     ):
         with pytest.raises(StructuredOutputValidationError) as exc:
@@ -361,6 +370,25 @@ def test_deployed_prepaid_css_metadata_and_authored_controls(
                 explicit=language, output_format=output_format,
             )
         assert exc.value.reason.startswith("language_mismatch:text:")
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_deployed_a06_rejects_standalone_foreign_greetings(live_registry, path):
+    en_source = "Need an accessible landing page and agreed payment terms."
+    en_body = "I build accessible landing pages and will share the agreed terms."
+    for rejected in (
+        f"Hola:\n\n{en_body}",
+        f"Hola. {en_body}",
+        f"Hallo:\n\n{en_body}",
+        f"Ciao. {en_body}",
+    ):
+        with pytest.raises(StructuredOutputValidationError) as exc:
+            _validate_mapped_language(live_registry, path, en_source, rejected, explicit="en")
+        assert exc.value.reason.startswith("language_mismatch:")
+        assert ":expected_en;" in exc.value.reason
+    _validate_mapped_language(
+        live_registry, path, en_source, f"Hello:\n\n{en_body}", explicit="en",
+    )
 
 
 @pytest.mark.parametrize("path", PATHS)

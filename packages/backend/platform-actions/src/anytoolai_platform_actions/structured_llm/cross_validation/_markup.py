@@ -393,6 +393,12 @@ class _HtmlLanguageExtractor(_HtmlTextExtractor):
 
     def close(self) -> None:
         super().close()
+        # Python <= 3.12.11 HTMLParser.goahead(end=True) does not flush rawdata
+        # while cdata_elem (unclosed <style>/<script>) is active.
+        if self.cdata_elem and self.rawdata:
+            trailing = self.rawdata
+            self.rawdata = ""
+            self.handle_data(trailing)
         self._flush_style()
 
 

@@ -1,9 +1,10 @@
-"""W3C CSS Syntax Level 3 tokenization and role-based authored-text extraction.
+"""W3C CSS Syntax Module Level 3 tokenizer and fail-closed authored-text extractor.
 
-Used by HTML/Markdown language validation to separate structural CSS metadata
-(font names, colors, spacing, URLs, grid identifiers, media queries, selectors)
-from authored human text (comments, generated content strings, custom/unknown
-string values, non-metadata attribute selectors, and malformed CSS fallbacks).
+Used by HTML and Markdown language projection to exclude only syntactically valid
+structural CSS metadata while retaining authored text: CSS comments, generated
+text properties, unrecognized or user-defined declarations containing words or
+strings, text-bearing at-rules such as `@counter-style`, non-metadata attribute
+selectors, and malformed CSS.
 """
 
 from __future__ import annotations
@@ -15,52 +16,366 @@ from dataclasses import dataclass
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 _WS_CHARS = frozenset(" \t\n")
 _NON_ASCII_MIN = 0x80
-_MAX_UNICODE_CODE_POINT = 0x10FFFF
+_MAX_UNICODE = 0x10FFFF
 _SURROGATE_MIN = 0xD800
 _SURROGATE_MAX = 0xDFFF
+_MAX_HEX_ESCAPE_LEN = 6
 _NON_PRINTABLE_LOW_MAX = 0x08
-_NON_PRINTABLE_CTRL_MIN = 0x0E
-_NON_PRINTABLE_CTRL_MAX = 0x1F
-_MAX_OPENTYPE_TAG_LEN = 4
-_IMPORTANT_TOKEN_COUNT = 2
-_MIN_DECLARATION_NODES = 3
+_NON_PRINTABLE_MID_MIN = 0x0E
+_NON_PRINTABLE_MID_MAX = 0x1F
+_NON_PRINTABLE_DEL = 0x7F
+_HEX_COLOR_LENGTHS = frozenset((3, 4, 6, 8))
+_IMPORTANT_LEN = 2
+_SIMPLE_ATTR_MATCHER_LEN = 3
+_COMPOUND_ATTR_MATCHER_LEN = 4
 
-_CSS_PROPERTY_NAME = re.compile(r"^(?:--[A-Za-z0-9_-]+|-?[A-Za-z][A-Za-z0-9-]*)$")
-_ASCII_IDENT_TOKEN = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:-]*$")
-_LOCALE_TOKEN = re.compile(r"^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$")
+_LOCALE_TOKEN = re.compile(r"[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*")
+_ASCII_IDENT = re.compile(r"[A-Za-z_-][A-Za-z0-9_-]*")
+_CUSTOM_PROP_NAME = re.compile(r"--[A-Za-z0-9_-]+")
+_CHARSET_TOKEN = re.compile(r"[A-Za-z0-9._-]+")
+_UNICODE_RANGE_ITEM = re.compile(r"^[uU]\+[0-9a-fA-F?]{1,6}(?:-[0-9a-fA-F]{1,6})?$")
+_ATTR_MATCHERS = frozenset(("=", "~=", "|=", "^=", "$=", "*="))
+_VALUE_DELIMS = frozenset((",", "/", "+", "-", "*", ":", "!"))
+_PRIMITIVE_DELIMS = frozenset((",", "/", "+", "-", "*"))
+_SELECTOR_DELIMS = frozenset((",", ">", "+", "~", "*", ".", ":", "|"))
+_AN_PLUS_B = re.compile(r"^(?:odd|even|[+-]?\d*n(?:[+-]\d+)?|[+-]?\d+)$", re.I)
+
+# Closed W3C CSS unit set (lengths, angles, durations, frequencies, resolutions, flex).
+_CSS_UNITS = frozenset({
+    "px", "em", "rem", "ex", "ch", "cap", "ic", "lh", "rlh",
+    "vw", "vh", "vi", "vb", "vmin", "vmax",
+    "svw", "svh", "svi", "svb", "svmin", "svmax",
+    "lvw", "lvh", "lvi", "lvb", "lvmin", "lvmax",
+    "dvw", "dvh", "dvi", "dvb", "dvmin", "dvmax",
+    "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax",
+    "cm", "mm", "q", "in", "pt", "pc",
+    "deg", "grad", "rad", "turn",
+    "s", "ms", "hz", "khz", "dpi", "dpcm", "dppx", "x", "fr",
+})
+
+# Closed standard W3C CSS styling properties that do not generate human prose.
+# Intentionally excludes text-bearing properties (`content`, `quotes`, `string-set`,
+# `bookmark-label`, `alt`, etc.) and arbitrary unrecognized property names.
+_STRUCTURAL_PROPERTIES = frozenset({
+    "accent-color", "align-content", "align-items", "align-self", "all",
+    "animation", "animation-composition", "animation-delay", "animation-direction",
+    "animation-duration", "animation-fill-mode", "animation-iteration-count",
+    "animation-play-state", "animation-timing-function", "appearance", "aspect-ratio",
+    "backdrop-filter", "backface-visibility", "background", "background-attachment",
+    "background-blend-mode", "background-clip", "background-color", "background-image",
+    "background-origin", "background-position", "background-position-x",
+    "background-position-y", "background-repeat", "background-size",
+    "block-size", "border", "border-block", "border-block-color", "border-block-end",
+    "border-block-end-color", "border-block-end-style", "border-block-end-width",
+    "border-block-start", "border-block-start-color", "border-block-start-style",
+    "border-block-start-width", "border-block-style", "border-block-width",
+    "border-bottom", "border-bottom-color", "border-bottom-left-radius",
+    "border-bottom-right-radius", "border-bottom-style", "border-bottom-width",
+    "border-collapse", "border-color", "border-end-end-radius", "border-end-start-radius",
+    "border-image", "border-image-outset", "border-image-repeat", "border-image-slice",
+    "border-image-source", "border-image-width", "border-inline", "border-inline-color",
+    "border-inline-end", "border-inline-end-color", "border-inline-end-style",
+    "border-inline-end-width", "border-inline-start", "border-inline-start-color",
+    "border-inline-start-style", "border-inline-start-width", "border-inline-style",
+    "border-inline-width", "border-left", "border-left-color", "border-left-style",
+    "border-left-width", "border-radius", "border-right", "border-right-color",
+    "border-right-style", "border-right-width", "border-spacing", "border-start-end-radius",
+    "border-start-start-radius", "border-style", "border-top", "border-top-color",
+    "border-top-left-radius", "border-top-right-radius", "border-top-style",
+    "border-top-width", "border-width", "bottom", "box-decoration-break", "box-shadow",
+    "box-sizing", "break-after", "break-before", "break-inside",
+    "caption-side", "caret-color", "clear", "clip", "clip-path", "color", "color-scheme",
+    "column-count", "column-fill", "column-gap", "column-rule", "column-rule-color",
+    "column-rule-style", "column-rule-width", "column-span", "column-width", "columns",
+    "contain", "contain-intrinsic-block-size", "contain-intrinsic-height",
+    "contain-intrinsic-inline-size", "contain-intrinsic-size", "contain-intrinsic-width",
+    "container-type", "content-visibility", "cursor",
+    "direction", "display", "empty-cells",
+    "fill", "fill-opacity", "fill-rule", "filter", "flex", "flex-basis", "flex-direction",
+    "flex-flow", "flex-grow", "flex-shrink", "flex-wrap", "float",
+    "font-kerning", "font-optical-sizing", "font-palette", "font-size", "font-size-adjust",
+    "font-stretch", "font-style", "font-synthesis", "font-synthesis-small-caps",
+    "font-synthesis-style", "font-synthesis-weight", "font-variant", "font-variant-alternates",
+    "font-variant-caps", "font-variant-east-asian", "font-variant-emoji",
+    "font-variant-ligatures", "font-variant-numeric", "font-variant-position", "font-weight",
+    "forced-color-adjust", "gap", "grid", "grid-auto-columns", "grid-auto-flow",
+    "grid-auto-rows", "grid-column", "grid-column-end", "grid-column-start",
+    "grid-row", "grid-row-end", "grid-row-start", "grid-template-columns",
+    "grid-template-rows", "hanging-punctuation", "height", "hyphenate-character", "hyphens",
+    "image-orientation", "image-rendering", "inline-size", "inset", "inset-block",
+    "inset-block-end", "inset-block-start", "inset-inline", "inset-inline-end",
+    "inset-inline-start", "isolation",
+    "justify-content", "justify-items", "justify-self",
+    "left", "letter-spacing", "line-break", "line-height", "list-style",
+    "list-style-image", "list-style-position", "list-style-type",
+    "margin", "margin-block", "margin-block-end", "margin-block-start", "margin-bottom",
+    "margin-inline", "margin-inline-end", "margin-inline-start", "margin-left",
+    "margin-right", "margin-top", "mask", "mask-clip", "mask-composite", "mask-image",
+    "mask-mode", "mask-origin", "mask-position", "mask-repeat", "mask-size", "mask-type",
+    "max-block-size", "max-height", "max-inline-size", "max-width",
+    "min-block-size", "min-height", "min-inline-size", "min-width", "mix-blend-mode",
+    "object-fit", "object-position", "opacity", "order", "orphans", "outline",
+    "outline-color", "outline-offset", "outline-style", "outline-width", "overflow",
+    "overflow-anchor", "overflow-block", "overflow-clip-margin", "overflow-inline",
+    "overflow-wrap", "overflow-x", "overflow-y", "overscroll-behavior",
+    "overscroll-behavior-block", "overscroll-behavior-inline", "overscroll-behavior-x",
+    "overscroll-behavior-y",
+    "padding", "padding-block", "padding-block-end", "padding-block-start", "padding-bottom",
+    "padding-inline", "padding-inline-end", "padding-inline-start", "padding-left",
+    "padding-right", "padding-top", "page-break-after", "page-break-before",
+    "page-break-inside", "paint-order", "perspective", "perspective-origin",
+    "place-content", "place-items", "place-self", "pointer-events", "position",
+    "print-color-adjust", "resize", "right", "rotate", "row-gap", "ruby-align",
+    "ruby-position",
+    "scale", "scroll-behavior", "scroll-margin", "scroll-margin-block",
+    "scroll-margin-block-end", "scroll-margin-block-start", "scroll-margin-bottom",
+    "scroll-margin-inline", "scroll-margin-inline-end", "scroll-margin-inline-start",
+    "scroll-margin-left", "scroll-margin-right", "scroll-margin-top", "scroll-padding",
+    "scroll-padding-block", "scroll-padding-block-end", "scroll-padding-block-start",
+    "scroll-padding-bottom", "scroll-padding-inline", "scroll-padding-inline-end",
+    "scroll-padding-inline-start", "scroll-padding-left", "scroll-padding-right",
+    "scroll-padding-top", "scroll-snap-align", "scroll-snap-stop", "scroll-snap-type",
+    "scrollbar-color", "scrollbar-gutter", "scrollbar-width", "shape-image-threshold",
+    "shape-margin", "shape-outside", "shape-rendering", "stop-color", "stop-opacity",
+    "stroke", "stroke-dasharray", "stroke-dashoffset", "stroke-linecap", "stroke-linejoin",
+    "stroke-miterlimit", "stroke-opacity", "stroke-width",
+    "tab-size", "table-layout", "text-align", "text-align-last", "text-anchor",
+    "text-combine-upright", "text-decoration", "text-decoration-color",
+    "text-decoration-line", "text-decoration-skip-ink", "text-decoration-style",
+    "text-decoration-thickness", "text-emphasis", "text-emphasis-color",
+    "text-emphasis-position", "text-emphasis-style", "text-indent", "text-justify",
+    "text-orientation", "text-overflow", "text-rendering", "text-shadow", "text-transform",
+    "text-underline-offset", "text-underline-position", "text-wrap", "text-wrap-mode",
+    "text-wrap-style", "top", "touch-action", "transform", "transform-box",
+    "transform-origin", "transform-style", "transition", "transition-behavior",
+    "transition-delay", "transition-duration", "transition-property",
+    "transition-timing-function", "translate",
+    "unicode-bidi", "user-select", "vector-effect", "vertical-align", "visibility",
+    "white-space", "white-space-collapse", "widows", "width", "will-change",
+    "word-break", "word-spacing", "word-wrap", "writing-mode", "z-index", "zoom",
+    "-webkit-appearance", "-webkit-box-orient", "-webkit-line-clamp",
+    "-webkit-text-size-adjust", "-ms-text-size-adjust", "-webkit-font-smoothing",
+    "-moz-osx-font-smoothing",
+})
 
 _FONT_FAMILY_PROPERTIES = frozenset({"font-family", "font"})
-_FONT_TAG_PROPERTIES = frozenset(
-    {"font-feature-settings", "font-variation-settings", "font-language-override"}
-)
-_GRID_AREA_PROPERTIES = frozenset({"grid-template-areas", "grid-template", "grid"})
-_VALUE_DELIMS = frozenset({",", "/", "+", "-", "*"})
-_SELECTOR_DELIMS = frozenset({".", ",", ">", "+", "~", "*", ":", "|", "/", "-", "&"})
-_PRELUDE_DELIMS = frozenset({",", ":", "/", ">", "<", "=", "+", "-", "*", ".", "#", "(", ")"})
-_ATTR_OPERATORS = frozenset({"=", "~=", "|=", "^=", "$=", "*="})
 
-_DECLARATION_AT_RULES = frozenset(
-    {"font-face", "page", "counter-style", "property", "font-palette-values", "position-try"}
-)
-_NESTED_RULE_AT_RULES = frozenset(
-    {
-        "media",
-        "supports",
-        "layer",
-        "container",
-        "scope",
-        "document",
-        "starting-style",
-        "keyframes",
-        "-webkit-keyframes",
-        "-moz-keyframes",
-    }
-)
-_CLOSE_FOR = {"(": ")", "[": "]", "{": "}"}
-_CLOSERS = frozenset(_CLOSE_FOR.values())
+# Closed standard/web-safe/system font families. Quoted or unquoted names outside
+# this set are not silently exempted, preventing prose smuggling via `font-family`.
+_KNOWN_FONT_FAMILIES = frozenset({
+    "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui",
+    "ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded", "emoji", "math", "fangsong",
+    "-apple-system", "blinkmacsystemfont",
+    "arial", "arial black", "arial narrow", "avenir", "avenir next",
+    "baskerville", "book antiqua", "bookman", "calibri", "cambria", "candara",
+    "cantarell", "century gothic", "charcoal", "comic sans ms", "consolas",
+    "constantia", "corbel", "courier", "courier new", "dejavu sans", "dejavu sans mono",
+    "dejavu serif", "didot", "droid sans", "droid serif", "fira code", "fira sans",
+    "franklin gothic medium", "futura", "garamond", "geneva", "georgia", "gill sans",
+    "helvetica", "helvetica neue", "ibm plex mono", "ibm plex sans", "ibm plex serif",
+    "impact", "inter", "jetbrains mono", "lato", "liberation mono", "liberation sans",
+    "liberation serif", "lucida bright", "lucida console", "lucida grande", "lucida sans",
+    "lucida sans typewriter", "lucida sans unicode", "menlo", "merriweather", "monaco",
+    "montserrat", "noto color emoji", "noto sans", "noto serif", "nunito", "open sans",
+    "optima", "oxygen", "palatino", "palatino linotype", "playfair display", "poppins",
+    "pt mono", "pt sans", "pt serif", "raleway", "roboto", "roboto mono", "roboto slab",
+    "segoe ui", "segoe ui emoji", "segoe ui symbol", "sf mono", "sf pro",
+    "sf pro display", "sf pro text", "source code pro", "source sans 3", "source sans pro",
+    "source serif 4", "source serif pro", "tahoma", "times", "times new roman",
+    "trebuchet ms", "ubuntu", "ubuntu mono", "verdana", "work sans",
+    "apple color emoji", "apple sd gothic neo", "hiragino sans", "meiryo",
+    "microsoft yahei", "pingfang sc", "pingfang tc", "yu gothic",
+})
+
+# Closed W3C CSS keyword and named-color vocabulary for structural property values.
+_CSS_KEYWORDS = frozenset({
+    # CSS-wide and common structural keywords
+    "inherit", "initial", "unset", "revert", "revert-layer", "auto", "none", "normal",
+    "all", "default", "transparent", "currentcolor", "canvas", "canvastext", "linktext",
+    "visitedtext", "activetext", "buttonface", "buttontext", "buttonborder", "field",
+    "fieldtext", "highlight", "highlighttext", "mark", "marktext", "graytext",
+    # Display / layout / box / flex / grid / table
+    "block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid",
+    "flow", "flow-root", "contents", "table", "inline-table", "table-row", "table-cell",
+    "table-row-group", "table-header-group", "table-footer-group", "table-column",
+    "table-column-group", "table-caption", "list-item", "run-in", "ruby",
+    "static", "relative", "absolute", "fixed", "sticky",
+    "content-box", "border-box", "padding-box", "fill-box", "stroke-box", "view-box",
+    "row", "row-reverse", "column", "column-reverse", "wrap", "nowrap", "wrap-reverse",
+    "start", "end", "flex-start", "flex-end", "self-start", "self-end", "center",
+    "left", "right", "top", "bottom", "middle", "baseline", "first", "last", "safe",
+    "unsafe", "stretch", "space-between", "space-around", "space-evenly", "span",
+    "dense", "subgrid", "min-content", "max-content", "fit-content",
+    "collapse", "separate", "show", "hide", "both", "horizontal", "vertical",
+    # Overflow / visibility / borders / backgrounds
+    "visible", "hidden", "clip", "scroll", "overlay", "contain", "cover", "fill",
+    "scale-down", "solid", "dashed", "dotted", "double", "groove", "ridge", "inset",
+    "outset", "thin", "medium", "thick", "repeat", "repeat-x", "repeat-y", "no-repeat",
+    "space", "round", "local", "closest-side", "closest-corner", "farthest-side",
+    "farthest-corner", "circle", "ellipse", "at", "to", "from", "in", "of",
+    # Typography / text / whitespace / list
+    "bold", "bolder", "lighter", "italic", "oblique", "small-caps", "all-small-caps",
+    "petite-caps", "tabular-nums", "lining-nums", "oldstyle-nums", "proportional-nums",
+    "xx-small", "x-small", "small", "large", "x-large", "xx-large", "xxx-large",
+    "smaller", "larger", "ultra-condensed", "extra-condensed", "condensed",
+    "semi-condensed", "semi-expanded", "expanded", "extra-expanded", "ultra-expanded",
+    "underline", "overline", "line-through", "wavy", "uppercase", "lowercase", "capitalize",
+    "full-width", "justify", "match-parent", "ellipsis", "pre", "pre-wrap", "pre-line",
+    "break-spaces", "break-all", "keep-all", "break-word", "anywhere", "manual", "balance",
+    "pretty", "stable", "strict", "loose", "ltr", "rtl", "embed", "isolate", "bidi-override",
+    "isolate-override", "plaintext", "horizontal-tb", "vertical-rl", "vertical-lr",
+    "sub", "super", "text-top", "text-bottom",
+    "disc", "square", "decimal", "decimal-leading-zero", "lower-roman", "upper-roman",
+    "lower-alpha", "upper-alpha", "lower-latin", "upper-latin", "lower-greek",
+    "inside", "outside",
+    # Interaction / cursor / timing / animation / blend / color spaces / print
+    "pointer", "grab", "grabbing", "move", "text", "wait", "progress", "help", "crosshair",
+    "not-allowed", "no-drop", "copy", "alias", "zoom-in", "zoom-out", "col-resize",
+    "row-resize", "ew-resize", "ns-resize", "nesw-resize", "nwse-resize",
+    "ease", "ease-in", "ease-out", "ease-in-out", "linear", "step-start", "step-end",
+    "infinite", "alternate", "alternate-reverse", "reverse", "forwards", "backwards",
+    "running", "paused", "jump-start", "jump-end", "jump-none", "jump-both",
+    "multiply", "screen", "darken", "lighten", "color-dodge", "color-burn", "hard-light",
+    "soft-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity",
+    "srgb", "srgb-linear", "display-p3", "a98-rgb", "prophoto-rgb", "rec2020", "xyz",
+    "xyz-d50", "xyz-d65", "hsl", "hwb", "lab", "lch", "oklab", "oklch", "shorter",
+    "longer", "increasing", "decreasing",
+    "light", "dark", "only", "exact", "economy", "always", "avoid", "avoid-page",
+    "avoid-column", "page", "recto", "verso", "slice", "clone", "flat", "preserve-3d",
+    "nonzero", "evenodd", "butt", "miter", "bevel", "crispedges", "geometricprecision",
+    "optimizespeed", "optimizelegibility", "antialiased", "grayscale", "subpixel-antialiased",
+    "smooth", "instant", "mandatory", "proximity", "x", "y",
+    "swap", "fallback", "optional", "true", "false", "and", "or", "not",
+    "print", "speech", "portrait", "landscape", "hover", "coarse", "fine", "reduce",
+    "no-preference", "more", "less", "forced", "active", "standard", "high",
+    "allow-discrete", "size", "inline-size", "layout", "paint", "style", "content",
+    "pan-x", "pan-y", "manipulation", "pinch-zoom", "auto-fill", "auto-fit",
+    # CSS Color Module Level 4 named colors
+    "aliceblue", "antiquewhite", "aqua", "aquamarine", "azure", "beige", "bisque", "black",
+    "blanchedalmond", "blue", "blueviolet", "brown", "burlywood", "cadetblue", "chartreuse",
+    "chocolate", "coral", "cornflowerblue", "cornsilk", "crimson", "cyan", "darkblue",
+    "darkcyan", "darkgoldenrod", "darkgray", "darkgreen", "darkgrey", "darkkhaki",
+    "darkmagenta", "darkolivegreen", "darkorange", "darkorchid", "darkred", "darksalmon",
+    "darkseagreen", "darkslateblue", "darkslategray", "darkslategrey", "darkturquoise",
+    "darkviolet", "deeppink", "deepskyblue", "dimgray", "dimgrey", "dodgerblue", "firebrick",
+    "floralwhite", "forestgreen", "fuchsia", "gainsboro", "ghostwhite", "gold", "goldenrod",
+    "gray", "green", "greenyellow", "grey", "honeydew", "hotpink", "indianred", "indigo",
+    "ivory", "khaki", "lavender", "lavenderblush", "lawngreen", "lemonchiffon", "lightblue",
+    "lightcoral", "lightcyan", "lightgoldenrodyellow", "lightgray", "lightgreen", "lightgrey",
+    "lightpink", "lightsalmon", "lightseagreen", "lightskyblue", "lightslategray",
+    "lightslategrey", "lightsteelblue", "lightyellow", "lime", "limegreen", "linen",
+    "magenta", "maroon", "mediumaquamarine", "mediumblue", "mediumorchid", "mediumpurple",
+    "mediumseagreen", "mediumslateblue", "mediumspringgreen", "mediumturquoise",
+    "mediumvioletred", "midnightblue", "mintcream", "mistyrose", "moccasin", "navajowhite",
+    "navy", "oldlace", "olive", "olivedrab", "orange", "orangered", "orchid",
+    "palegoldenrod", "palegreen", "paleturquoise", "palevioletred", "papayawhip",
+    "peachpuff", "peru", "pink", "plum", "powderblue", "purple", "rebeccapurple", "red",
+    "rosybrown", "royalblue", "saddlebrown", "salmon", "sandybrown", "seagreen", "seashell",
+    "sienna", "silver", "skyblue", "slateblue", "slategray", "slategrey", "snow",
+    "springgreen", "steelblue", "tan", "teal", "thistle", "tomato", "turquoise", "violet",
+    "wheat", "white", "whitesmoke", "yellow", "yellowgreen",
+})
+
+# Closed standard CSS value functions allowed in structural declarations.
+# Explicitly excludes `attr`, `counter`, `counters`, and unrecognized functions.
+_STRUCTURAL_FUNCTIONS = frozenset({
+    "rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color",
+    "color-mix", "light-dark",
+    "calc", "min", "max", "clamp", "abs", "sign", "round", "mod", "rem",
+    "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt", "hypot", "log", "exp",
+    "linear-gradient", "repeating-linear-gradient", "radial-gradient",
+    "repeating-radial-gradient", "conic-gradient", "repeating-conic-gradient",
+    "url", "image-set", "cross-fade",
+    "translate", "translatex", "translatey", "translatez", "translate3d",
+    "scale", "scalex", "scaley", "scalez", "scale3d",
+    "rotate", "rotatex", "rotatey", "rotatez", "rotate3d",
+    "skew", "skewx", "skewy", "matrix", "matrix3d", "perspective",
+    "blur", "brightness", "contrast", "drop-shadow", "grayscale", "hue-rotate",
+    "invert", "opacity", "saturate", "sepia",
+    "inset", "circle", "ellipse", "polygon", "rect", "xywh",
+    "minmax", "repeat", "fit-content", "cubic-bezier", "steps", "linear", "env",
+    "var",
+})
+
+_PRIMITIVE_FUNCTIONS = frozenset({
+    "rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color",
+    "calc", "min", "max", "clamp", "abs", "sign", "round", "mod", "rem",
+    "linear-gradient", "repeating-linear-gradient", "radial-gradient",
+    "repeating-radial-gradient", "conic-gradient", "repeating-conic-gradient",
+    "url", "var",
+})
+
+_FONT_FACE_DESCRIPTORS = frozenset({
+    "font-family", "src", "font-weight", "font-style", "font-stretch",
+    "font-display", "unicode-range", "ascent-override", "descent-override",
+    "line-gap-override", "size-adjust",
+})
+_FONT_FORMATS = frozenset({
+    "woff2", "woff", "truetype", "opentype", "svg", "embedded-opentype", "collection",
+})
+_FONT_TECHS = frozenset({
+    "features-opentype", "features-aat", "features-graphite", "variations",
+    "color-colrv0", "color-colrv1", "color-svg", "color-sbix", "color-cbdt",
+    "palettes", "incremental",
+})
+
+_MEDIA_FEATURES = frozenset({
+    "width", "min-width", "max-width", "height", "min-height", "max-height",
+    "aspect-ratio", "min-aspect-ratio", "max-aspect-ratio", "orientation",
+    "resolution", "min-resolution", "max-resolution", "scan", "grid", "update",
+    "overflow-block", "overflow-inline", "color", "min-color", "max-color",
+    "color-index", "monochrome", "color-gamut", "pointer", "any-pointer",
+    "hover", "any-hover", "prefers-color-scheme", "prefers-reduced-motion",
+    "prefers-contrast", "forced-colors", "inverted-colors", "scripting",
+    "inline-size", "min-inline-size", "max-inline-size", "block-size",
+    "min-block-size", "max-block-size",
+})
+
+_PROPERTY_SYNTAX_TYPES = frozenset({
+    "length", "number", "percentage", "length-percentage", "color", "image", "url",
+    "integer", "angle", "time", "resolution", "transform-function", "transform-list",
+    "custom-ident", "string",
+})
+
+# Closed standard HTML and common SVG element tag names for type selectors.
+_HTML_SVG_TAGS = frozenset({
+    "a", "abbr", "address", "area", "article", "aside", "audio", "b", "base", "bdi",
+    "bdo", "blockquote", "body", "br", "button", "canvas", "caption", "cite", "code",
+    "col", "colgroup", "data", "datalist", "dd", "del", "details", "dfn", "dialog",
+    "div", "dl", "dt", "em", "embed", "fieldset", "figcaption", "figure", "footer",
+    "form", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hgroup", "hr",
+    "html", "i", "iframe", "img", "input", "ins", "kbd", "label", "legend", "li",
+    "link", "main", "map", "mark", "menu", "meta", "meter", "nav", "noscript", "object",
+    "ol", "optgroup", "option", "output", "p", "picture", "pre", "progress", "q", "rp",
+    "rt", "ruby", "s", "samp", "script", "search", "section", "select", "slot", "small",
+    "source", "span", "strong", "style", "sub", "summary", "sup", "svg", "table",
+    "tbody", "td", "template", "textarea", "tfoot", "th", "thead", "time", "title",
+    "tr", "track", "u", "ul", "var", "video", "wbr",
+    "circle", "defs", "ellipse", "g", "line", "path", "polygon", "polyline", "rect",
+    "text", "tspan", "use",
+})
+
+_CSS_PSEUDOS = frozenset({
+    "active", "after", "any-link", "autofill", "backdrop", "before", "blank", "checked",
+    "cue", "default", "defined", "dir", "disabled", "empty", "enabled", "file-selector-button",
+    "first", "first-child", "first-letter", "first-line", "first-of-type", "focus",
+    "focus-visible", "focus-within", "fullscreen", "has", "host", "host-context", "hover",
+    "in-range", "indeterminate", "invalid", "is", "lang", "last-child", "last-of-type",
+    "left", "link", "marker", "modal", "not", "nth-child", "nth-last-child",
+    "nth-last-of-type", "nth-of-type", "only-child", "only-of-type", "open", "optional",
+    "out-of-range", "placeholder", "placeholder-shown", "popover-open", "read-only",
+    "read-write", "required", "right", "root", "scope", "selection", "slotted", "target",
+    "user-invalid", "user-valid", "valid", "visited", "where",
+})
+
+_STRUCTURAL_BLOCK_AT_RULES = frozenset({
+    "media", "supports", "container", "layer", "scope",
+})
+
+_MetadataCheck = Callable[[str, str], bool]
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class _CssToken:
     kind: str
     value: str
@@ -68,15 +383,7 @@ class _CssToken:
     end: int
 
 
-@dataclass(frozen=True, slots=True)
-class _CssFunction:
-    name: str
-    items: tuple[_CssNode, ...]
-    start: int
-    end: int
-
-
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class _CssBlock:
     open_char: str
     items: tuple[_CssNode, ...]
@@ -84,7 +391,15 @@ class _CssBlock:
     end: int
 
 
-type _CssNode = _CssToken | _CssFunction | _CssBlock
+@dataclass(frozen=True)
+class _CssFunction:
+    name: str
+    items: tuple[_CssNode, ...]
+    start: int
+    end: int
+
+
+_CssNode = _CssToken | _CssBlock | _CssFunction
 
 
 def _preprocess_css(value: str) -> str:
@@ -118,23 +433,24 @@ def _is_non_printable_url_char(char: str) -> bool:
     return (
         code <= _NON_PRINTABLE_LOW_MAX
         or char == "\x0b"
-        or _NON_PRINTABLE_CTRL_MIN <= code <= _NON_PRINTABLE_CTRL_MAX
-        or char == "\x7f"
+        or _NON_PRINTABLE_MID_MIN <= code <= _NON_PRINTABLE_MID_MAX
+        or code == _NON_PRINTABLE_DEL
     )
 
 
 def _would_start_ident(text: str, pos: int) -> bool:
-    if pos >= len(text):
+    length = len(text)
+    if pos >= length:
         return False
     char = text[pos]
-    if _is_ident_start(char):
-        return True
     if char == "-":
-        if pos + 1 >= len(text):
+        if pos + 1 >= length:
             return False
         nxt = text[pos + 1]
         return _is_ident_start(nxt) or nxt == "-" or _is_valid_escape(text, pos + 1)
-    return char == "\\" and _is_valid_escape(text, pos)
+    if _is_ident_start(char):
+        return True
+    return _is_valid_escape(text, pos)
 
 
 def _would_start_number(text: str, pos: int) -> bool:
@@ -144,37 +460,35 @@ def _would_start_number(text: str, pos: int) -> bool:
     char = text[pos]
     if "0" <= char <= "9":
         return True
-    if char in "+-":
-        if pos + 1 >= length:
-            return False
+    if char == ".":
+        return pos + 1 < length and "0" <= text[pos + 1] <= "9"
+    if char in "+-" and pos + 1 < length:
         nxt = text[pos + 1]
         return ("0" <= nxt <= "9") or (
             nxt == "." and pos + 2 < length and "0" <= text[pos + 2] <= "9"
         )
-    return char == "." and pos + 1 < length and "0" <= text[pos + 1] <= "9"
+    return False
 
 
 def _consume_escape(text: str, pos: int) -> tuple[str, int]:
+    """Consume a CSS escape sequence starting after the backslash."""
     length = len(text)
-    pos += 1
     if pos >= length:
         return "\ufffd", pos
     if text[pos] in _HEX_DIGITS:
-        hex_end = pos
-        limit = min(pos + 6, length)
-        while hex_end < limit and text[hex_end] in _HEX_DIGITS:
-            hex_end += 1
-        code_point = int(text[pos:hex_end], 16)
-        pos = hex_end
-        if pos < length and text[pos] in _WS_CHARS:
-            pos += 1
+        end = pos
+        while end < length and end - pos < _MAX_HEX_ESCAPE_LEN and text[end] in _HEX_DIGITS:
+            end += 1
+        codepoint = int(text[pos:end], 16)
+        if end < length and text[end] in _WS_CHARS:
+            end += 1
         if (
-            code_point == 0
-            or code_point > _MAX_UNICODE_CODE_POINT
-            or _SURROGATE_MIN <= code_point <= _SURROGATE_MAX
+            codepoint == 0
+            or codepoint > _MAX_UNICODE
+            or _SURROGATE_MIN <= codepoint <= _SURROGATE_MAX
         ):
-            return "\ufffd", pos
-        return chr(code_point), pos
+            return "\ufffd", end
+        return chr(codepoint), end
     return text[pos], pos + 1
 
 
@@ -182,12 +496,11 @@ def _consume_ident(text: str, pos: int) -> tuple[str, int]:
     length = len(text)
     chars: list[str] = []
     while pos < length:
-        char = text[pos]
-        if _is_ident_char(char):
-            chars.append(char)
+        if _is_ident_char(text[pos]):
+            chars.append(text[pos])
             pos += 1
         elif _is_valid_escape(text, pos):
-            decoded, pos = _consume_escape(text, pos)
+            decoded, pos = _consume_escape(text, pos + 1)
             chars.append(decoded)
         else:
             break
@@ -217,8 +530,8 @@ def _consume_number(text: str, pos: int) -> tuple[str, int]:
 
 
 def _consume_string(text: str, pos: int) -> tuple[_CssToken, int]:
-    start = pos
     quote = text[pos]
+    start = pos
     pos += 1
     length = len(text)
     chars: list[str] = []
@@ -227,35 +540,34 @@ def _consume_string(text: str, pos: int) -> tuple[_CssToken, int]:
         if char == quote:
             return _CssToken("string", "".join(chars), start, pos + 1), pos + 1
         if char == "\n":
-            return _CssToken("bad-string", text[start:pos], start, pos), pos
+            return _CssToken("bad-string", "".join(chars), start, pos), pos
         if char == "\\":
             if pos + 1 >= length:
-                return _CssToken("bad-string", text[start:length], start, length), length
+                return _CssToken("bad-string", "".join(chars), start, pos + 1), pos + 1
             if text[pos + 1] == "\n":
                 pos += 2
-            else:
-                decoded, pos = _consume_escape(text, pos)
-                chars.append(decoded)
-        else:
-            chars.append(char)
-            pos += 1
-    return _CssToken("bad-string", text[start:length], start, length), length
+                continue
+            decoded, pos = _consume_escape(text, pos + 1)
+            chars.append(decoded)
+            continue
+        chars.append(char)
+        pos += 1
+    return _CssToken("bad-string", "".join(chars), start, pos), pos
 
 
 def _consume_bad_url_remnants(text: str, pos: int) -> int:
     length = len(text)
     while pos < length:
-        char = text[pos]
-        if char == ")":
+        if text[pos] == ")":
             return pos + 1
         if _is_valid_escape(text, pos):
-            _, pos = _consume_escape(text, pos)
+            _, pos = _consume_escape(text, pos + 1)
         else:
             pos += 1
     return pos
 
 
-def _consume_unquoted_url(text: str, start: int, pos: int) -> tuple[_CssToken, int]:
+def _consume_url(text: str, start: int, pos: int) -> tuple[_CssToken, int]:
     length = len(text)
     while pos < length and text[pos] in _WS_CHARS:
         pos += 1
@@ -270,41 +582,39 @@ def _consume_unquoted_url(text: str, start: int, pos: int) -> tuple[_CssToken, i
             if pos < length and text[pos] == ")":
                 return _CssToken("url", "".join(chars), start, pos + 1), pos + 1
             end = _consume_bad_url_remnants(text, pos)
-            return _CssToken("bad-url", text[start:end], start, end), end
+            return _CssToken("bad-url", "".join(chars), start, end), end
         if char in "\"'(" or _is_non_printable_url_char(char):
-            end = _consume_bad_url_remnants(text, pos)
-            return _CssToken("bad-url", text[start:end], start, end), end
+            end = _consume_bad_url_remnants(text, pos + 1)
+            return _CssToken("bad-url", "".join(chars), start, end), end
         if char == "\\":
             if _is_valid_escape(text, pos):
-                decoded, pos = _consume_escape(text, pos)
+                decoded, pos = _consume_escape(text, pos + 1)
                 chars.append(decoded)
-            else:
-                end = _consume_bad_url_remnants(text, pos)
-                return _CssToken("bad-url", text[start:end], start, end), end
-        else:
-            chars.append(char)
-            pos += 1
-    return _CssToken("bad-url", text[start:length], start, length), length
+                continue
+            end = _consume_bad_url_remnants(text, pos + 1)
+            return _CssToken("bad-url", "".join(chars), start, end), end
+        chars.append(char)
+        pos += 1
+    return _CssToken("bad-url", "".join(chars), start, pos), pos
 
 
 def _consume_ident_like(text: str, start: int) -> tuple[_CssToken, int]:
-    length = len(text)
     name, pos = _consume_ident(text, start)
+    length = len(text)
     if pos < length and text[pos] == "(":
         if name.lower() == "url":
-            peek = pos + 1
-            while peek < length and text[peek] in _WS_CHARS:
-                peek += 1
-            if peek < length and text[peek] in "\"'":
-                return _CssToken("function", name, start, pos + 1), pos + 1
-            return _consume_unquoted_url(text, start, pos + 1)
+            probe = pos + 1
+            while probe < length and text[probe] in _WS_CHARS:
+                probe += 1
+            if probe >= length or text[probe] not in "\"'":
+                return _consume_url(text, start, pos + 1)
         return _CssToken("function", name, start, pos + 1), pos + 1
     return _CssToken("ident", name, start, pos), pos
 
 
 def _consume_numeric_token(text: str, start: int) -> tuple[_CssToken, int]:
-    length = len(text)
     num, pos = _consume_number(text, start)
+    length = len(text)
     if _would_start_ident(text, pos):
         unit, pos = _consume_ident(text, pos)
         return _CssToken("dimension", unit, start, pos), pos
@@ -371,34 +681,37 @@ def _parse_component_values(
             continue
         if token.kind in ("bad-string", "bad-url"):
             malformed = True
+            stack[-1][3].append(token)
             continue
         if token.kind == "function":
             stack.append((")", token.value, token.start, []))
-            continue
-        if token.kind == "delim" and token.value in _CLOSE_FOR:
-            stack.append((_CLOSE_FOR[token.value], token.value, token.start, []))
-            continue
-        if token.kind == "delim" and token.value in _CLOSERS:
-            if len(stack) == 1 or stack[-1][0] != token.value:
-                malformed = True
-                continue
-            _, opener, start, items = stack.pop()
-            if opener in _CLOSE_FOR:
-                node: _CssNode = _CssBlock(opener, tuple(items), start, token.end)
+        elif token.kind == "delim" and token.value in "([{":
+            closing = {"(": ")", "[": "]", "{": "}"}[token.value]
+            stack.append((closing, None, token.start, []))
+        elif token.kind == "delim" and token.value in ")]}":
+            if len(stack) > 1 and stack[-1][0] == token.value:
+                closing, fn_name, start, items = stack.pop()
+                node: _CssNode = (
+                    _CssFunction(fn_name, tuple(items), start, token.end)
+                    if fn_name is not None
+                    else _CssBlock({"": "", ")": "(", "]": "[", "}": "{"}[closing],
+                                   tuple(items), start, token.end)
+                )
+                stack[-1][3].append(node)
             else:
-                assert opener is not None
-                node = _CssFunction(opener, tuple(items), start, token.end)
-            stack[-1][3].append(node)
-            continue
-        stack[-1][3].append(token)
+                malformed = True
+        else:
+            stack[-1][3].append(token)
     if malformed or len(stack) != 1:
         return None, comments
     return tuple(stack[0][3]), comments
 
 
 def _is_token(node: _CssNode, kind: str, value: str | None = None) -> bool:
-    return isinstance(node, _CssToken) and node.kind == kind and (
-        value is None or node.value == value
+    return (
+        isinstance(node, _CssToken)
+        and node.kind == kind
+        and (value is None or node.value == value)
     )
 
 
@@ -412,313 +725,443 @@ def _trim_ws(nodes: Sequence[_CssNode]) -> tuple[_CssNode, ...]:
     return tuple(nodes[start:end])
 
 
+def _split_top_level(nodes: Sequence[_CssNode], delimiter: str) -> list[tuple[_CssNode, ...]]:
+    groups: list[tuple[_CssNode, ...]] = []
+    current: list[_CssNode] = []
+    for node in nodes:
+        if _is_token(node, "delim", delimiter):
+            groups.append(tuple(current))
+            current = []
+        else:
+            current.append(node)
+    groups.append(tuple(current))
+    return groups
+
+
 def _is_valid_css_url(value: str) -> bool:
-    return bool(value) and not any(char.isspace() for char in value)
+    return bool(value) and not any(ch.isspace() for ch in value)
 
 
-def _is_grid_area_template(value: str) -> bool:
-    tokens = value.split()
-    return bool(tokens) and all(
-        token == "." or _ASCII_IDENT_TOKEN.fullmatch(token) is not None for token in tokens
-    )
+def _is_valid_hex_color(value: str) -> bool:
+    return len(value) in _HEX_COLOR_LENGTHS and all(ch in _HEX_DIGITS for ch in value)
+
+
+def _is_valid_css_dimension(unit: str) -> bool:
+    return unit.lower() in _CSS_UNITS
 
 
 def _is_property_syntax(value: str) -> bool:
-    stripped = value.strip()
-    return bool(stripped) and stripped.isascii() and (
-        stripped == "*" or ("<" in stripped and ">" in stripped)
-    )
-
-
-def _is_metadata_string(
-    value: str, *, prop: str | None, at_rule: str | None, in_func: str | None
-) -> bool:
-    if in_func == "url":
-        return _is_valid_css_url(value)
-    if prop == "src" and in_func in ("local", "format", "tech"):
-        return ("\n" not in value) if in_func == "local" else (
-            _ASCII_IDENT_TOKEN.fullmatch(value) is not None
-        )
-    if in_func not in (None, "var"):
-        return False
-    return (
-        (prop in _FONT_FAMILY_PROPERTIES and "\n" not in value)
-        or (
-            prop in _FONT_TAG_PROPERTIES
-            and 1 <= len(value) <= _MAX_OPENTYPE_TAG_LEN
-            and value.isascii()
-        )
-        or (prop in _GRID_AREA_PROPERTIES and _is_grid_area_template(value))
-        or (prop == "syntax" and at_rule == "property" and _is_property_syntax(value))
-    )
-
-
-def _inspect_value_token(
-    node: _CssToken,
-    *,
-    prop: str | None,
-    at_rule: str | None,
-    in_func: str | None,
-    authored: list[str],
-) -> bool:
-    kind = node.kind
-    if kind in ("ws", "number", "percentage"):
+    cleaned = value.strip()
+    if cleaned == "*":
         return True
-    if kind in ("dimension", "hash", "ident"):
-        return node.value.isascii()
-    if kind == "url":
-        if not _is_valid_css_url(node.value):
-            authored.append(node.value)
-        return True
-    if kind == "delim":
-        return (
-            node.value in _VALUE_DELIMS
-            or (node.value == "?" and prop == "unicode-range")
-            or (node.value == "|" and in_func == "attr")
-        )
-    if kind == "string":
-        if not _is_metadata_string(node.value, prop=prop, at_rule=at_rule, in_func=in_func):
-            authored.append(node.value)
-        return True
-    return False
-
-
-def _inspect_src_function(
-    inner: tuple[_CssNode, ...],
-    *,
-    func: str,
-    prop: str | None,
-    at_rule: str | None,
-    authored: list[str],
-) -> bool:
-    if len(inner) != 1 or not isinstance(inner[0], _CssToken):
-        return False
-    token = inner[0]
-    if token.kind == "ident":
-        return token.value.isascii()
-    if token.kind == "string":
-        if not _is_metadata_string(token.value, prop=prop, at_rule=at_rule, in_func=func):
-            authored.append(token.value)
-        return True
-    return False
-
-
-def _inspect_value_function(
-    node: _CssFunction,
-    *,
-    prop: str | None,
-    at_rule: str | None,
-    authored: list[str],
-) -> bool:
-    if not node.name.isascii():
-        return False
-    func = node.name.lower()
-    inner = _trim_ws(node.items)
-    if func == "url":
-        if len(inner) != 1 or not _is_token(inner[0], "string"):
+    parts = [part.strip() for part in cleaned.split("|")]
+    for part in parts:
+        if not part:
             return False
-        assert isinstance(inner[0], _CssToken)
-        if not _is_valid_css_url(inner[0].value):
-            authored.append(inner[0].value)
-        return True
-    if func in ("local", "format", "tech") and prop == "src":
-        return _inspect_src_function(
-            inner, func=func, prop=prop, at_rule=at_rule, authored=authored
-        )
-    child_prop = prop if func == "var" else None
-    return _inspect_value_nodes(
-        node.items, prop=child_prop, at_rule=at_rule, in_func=func, authored=authored
-    )
-
-
-def _inspect_value_block(
-    node: _CssBlock,
-    *,
-    prop: str | None,
-    at_rule: str | None,
-    in_func: str | None,
-    authored: list[str],
-) -> bool:
-    if node.open_char == "(":
-        return _inspect_value_nodes(
-            node.items, prop=prop, at_rule=at_rule, in_func=in_func, authored=authored
-        )
-    if node.open_char == "[":
-        # CSS Grid named lines: `[main-start main-end]`.
-        return all(
-            isinstance(item, _CssToken)
-            and (item.kind == "ws" or (item.kind == "ident" and item.value.isascii()))
-            for item in node.items
-        )
-    return False
-
-
-def _inspect_value_nodes(
-    nodes: Sequence[_CssNode],
-    *,
-    prop: str | None,
-    at_rule: str | None,
-    in_func: str | None,
-    authored: list[str],
-) -> bool:
-    """Inspect CSS declaration value nodes by semantic role."""
-    for node in nodes:
-        if isinstance(node, _CssToken):
-            ok = _inspect_value_token(
-                node, prop=prop, at_rule=at_rule, in_func=in_func, authored=authored
-            )
-        elif isinstance(node, _CssFunction):
-            ok = _inspect_value_function(node, prop=prop, at_rule=at_rule, authored=authored)
-        else:
-            ok = _inspect_value_block(
-                node, prop=prop, at_rule=at_rule, in_func=in_func, authored=authored
-            )
-        if not ok:
+        base = part[:-1] if part[-1] in "+#" else part
+        if base.startswith("<") and base.endswith(">"):
+            if base[1:-1] not in _PROPERTY_SYNTAX_TYPES:
+                return False
+        elif _ASCII_IDENT.fullmatch(base) is None:
             return False
     return True
 
 
-def _strip_important(nodes: tuple[_CssNode, ...]) -> tuple[_CssNode, ...]:
-    non_ws = [index for index, node in enumerate(nodes) if not _is_token(node, "ws")]
-    if len(non_ws) >= _IMPORTANT_TOKEN_COUNT:
-        bang = nodes[non_ws[-2]]
-        word = nodes[non_ws[-1]]
-        if (
-            _is_token(bang, "delim", "!")
-            and isinstance(word, _CssToken)
-            and word.kind == "ident"
-            and word.value.lower() == "important"
-        ):
-            return _trim_ws(nodes[: non_ws[-2]])
-    return nodes
+def _nodes_decoded_text(nodes: Sequence[_CssNode]) -> str:
+    """Reconstruct clean human-readable text with CSS escapes decoded."""
+    pieces: list[str] = []
+    for node in nodes:
+        if isinstance(node, _CssToken):
+            if node.kind == "ws":
+                pieces.append(" ")
+            elif node.kind == "comment":
+                continue
+            elif node.kind == "percentage":
+                pieces.append(f"{node.value}%")
+            else:
+                pieces.append(node.value)
+        elif isinstance(node, _CssFunction):
+            pieces.append(f"{node.name}({_nodes_decoded_text(node.items)})")
+        else:
+            pieces.append(_nodes_decoded_text(node.items))
+    return " ".join("".join(pieces).split())
 
 
-def _extract_declaration_parts(
-    nodes: Sequence[_CssNode],
-    raw: str,
-    *,
-    at_rule: str | None,
-    authored: list[str],
-) -> None:
+def _strip_important(nodes: Sequence[_CssNode]) -> tuple[tuple[_CssNode, ...], bool]:
+    trimmed = _trim_ws(nodes)
+    non_ws = [node for node in trimmed if not _is_token(node, "ws")]
+    if (
+        len(non_ws) >= _IMPORTANT_LEN
+        and _is_token(non_ws[-2], "delim", "!")
+        and isinstance(non_ws[-1], _CssToken)
+        and non_ws[-1].kind == "ident"
+        and non_ws[-1].value.lower() == "important"
+    ):
+        cut = len(trimmed) - 1
+        seen_important = False
+        while cut >= 0:
+            if _is_token(trimmed[cut], "ws"):
+                cut -= 1
+                continue
+            if not seen_important:
+                seen_important = True
+                cut -= 1
+                continue
+            return _trim_ws(trimmed[:cut]), True
+    return trimmed, False
+
+
+def _is_valid_font_var(node: _CssFunction) -> bool:
+    groups = _split_top_level(node.items, ",")
+    name_nodes = _trim_ws(groups[0]) if groups else ()
+    valid_name = (
+        len(name_nodes) == 1
+        and isinstance(name_nodes[0], _CssToken)
+        and name_nodes[0].kind == "ident"
+        and _CUSTOM_PROP_NAME.fullmatch(name_nodes[0].value) is not None
+    )
+    if not valid_name:
+        return False
+    return len(groups) == 1 or all(_is_known_font_family_item(group) for group in groups[1:])
+
+
+def _is_known_font_family_item(nodes: Sequence[_CssNode]) -> bool:
     trimmed = _trim_ws(nodes)
     if not trimmed:
-        return
-    start, end = trimmed[0].start, trimmed[-1].end
+        return False
+    first = trimmed[0]
+    if len(trimmed) == 1 and isinstance(first, _CssFunction) and first.name.lower() == "var":
+        return _is_valid_font_var(first)
+    if len(trimmed) == 1 and isinstance(first, _CssToken) and first.kind == "string":
+        return first.value.strip().lower() in _KNOWN_FONT_FAMILIES
+    if all(isinstance(node, _CssToken) and node.kind in ("ident", "ws") for node in trimmed):
+        joined = " ".join(
+            node.value.lower()
+            for node in trimmed
+            if isinstance(node, _CssToken) and node.kind == "ident"
+        )
+        return joined in _KNOWN_FONT_FAMILIES
+    return False
+
+
+def _is_structural_font_family_value(nodes: Sequence[_CssNode]) -> bool:
+    groups = _split_top_level(nodes, ",")
+    return bool(groups) and all(_is_known_font_family_item(group) for group in groups)
+
+
+def _is_structural_font_shorthand(nodes: Sequence[_CssNode]) -> bool:
+    """Validate `font:` shorthand: optional size/style/weight prefix + known font-family list."""
+    groups = _split_top_level(nodes, ",")
+    if not groups:
+        return False
+    if len(groups) > 1 and not all(_is_known_font_family_item(g) for g in groups[1:]):
+        return False
+    first = _trim_ws(groups[0])
+    if not first:
+        return False
+    # Single CSS-wide keyword (e.g., `font: inherit`).
+    if len(first) == 1 and isinstance(first[0], _CssToken) and first[0].kind == "ident":
+        return first[0].value.lower() in _CSS_KEYWORDS
+    for split_at in range(len(first)):
+        family_part = _trim_ws(first[split_at:])
+        prefix_part = _trim_ws(first[:split_at])
+        if _is_known_font_family_item(family_part) and (
+            not prefix_part or _is_structural_value_nodes(prefix_part, prop="font-size")
+        ):
+            return True
+    return False
+
+
+def _is_structural_unicode_range(nodes: Sequence[_CssNode]) -> bool:
+    groups = _split_top_level(nodes, ",")
+    if not groups:
+        return False
+    for group in groups:
+        cleaned = "".join(
+            node.value
+            for node in group
+            if isinstance(node, _CssToken) and node.kind != "ws"
+        )
+        if not cleaned or _UNICODE_RANGE_ITEM.fullmatch(cleaned) is None:
+            return False
+    return True
+
+
+def _is_structural_src_function(node: _CssFunction) -> bool:
+    func = node.name.lower()
+    inner = _trim_ws(node.items)
+    if len(inner) != 1 or not isinstance(inner[0], _CssToken):
+        return False
+    token = inner[0]
+    if func == "url":
+        return token.kind == "string" and _is_valid_css_url(token.value)
+    if func == "local":
+        return token.kind in ("string", "ident") and (
+            token.value.strip().lower() in _KNOWN_FONT_FAMILIES
+        )
+    if func == "format":
+        return token.kind in ("string", "ident") and token.value.lower() in _FONT_FORMATS
+    if func == "tech":
+        return token.kind in ("string", "ident") and token.value.lower() in _FONT_TECHS
+    return False
+
+
+def _is_structural_font_face_src(nodes: Sequence[_CssNode]) -> bool:
+    groups = _split_top_level(nodes, ",")
+    if not groups:
+        return False
+    for group in groups:
+        items = [node for node in group if not _is_token(node, "ws")]
+        if not items:
+            return False
+        for item in items:
+            if isinstance(item, _CssToken) and item.kind == "url":
+                if not _is_valid_css_url(item.value):
+                    return False
+            elif isinstance(item, _CssFunction):
+                if not _is_structural_src_function(item):
+                    return False
+            else:
+                return False
+    return True
+
+
+def _is_structural_url_function(node: _CssFunction) -> bool:
+    inner = _trim_ws(node.items)
+    return (
+        len(inner) == 1
+        and isinstance(inner[0], _CssToken)
+        and inner[0].kind == "string"
+        and _is_valid_css_url(inner[0].value)
+    )
+
+
+def _is_structural_var_function(
+    node: _CssFunction, *, prop: str | None, primitive_only: bool
+) -> bool:
+    groups = _split_top_level(node.items, ",")
+    if not groups:
+        return False
+    name_nodes = _trim_ws(groups[0])
     if (
-        len(trimmed) < _MIN_DECLARATION_NODES
-        or not isinstance(trimmed[0], _CssToken)
-        or trimmed[0].kind != "ident"
-        or _CSS_PROPERTY_NAME.fullmatch(trimmed[0].value) is None
+        len(name_nodes) != 1
+        or not isinstance(name_nodes[0], _CssToken)
+        or name_nodes[0].kind != "ident"
+        or _CUSTOM_PROP_NAME.fullmatch(name_nodes[0].value) is None
     ):
-        authored.append(raw[start:end])
-        return
-    prop = trimmed[0].value.lower()
-    colon_index = 1
-    while colon_index < len(trimmed) and _is_token(trimmed[colon_index], "ws"):
-        colon_index += 1
-    if colon_index >= len(trimmed) or not _is_token(trimmed[colon_index], "delim", ":"):
-        authored.append(raw[start:end])
-        return
-    value_nodes = _strip_important(_trim_ws(trimmed[colon_index + 1 :]))
-    if not value_nodes:
-        authored.append(raw[start:end])
-        return
-    local_authored: list[str] = []
-    if _inspect_value_nodes(
-        value_nodes, prop=prop, at_rule=at_rule, in_func=None, authored=local_authored
-    ):
-        authored.extend(local_authored)
-    else:
-        authored.append(raw[start:end])
+        return False
+    if len(groups) == 1:
+        return True
+    fallback = _trim_ws([item for group in groups[1:] for item in group])
+    if not fallback:
+        return False
+    if primitive_only:
+        return _is_primitive_value_nodes(fallback)
+    return _is_structural_value_nodes(fallback, prop=prop)
 
 
-def _extract_declaration_list_parts(
+def _is_primitive_token(token: _CssToken) -> bool:
+    return (
+        token.kind in ("ws", "number", "percentage")
+        or (token.kind == "dimension" and _is_valid_css_dimension(token.value))
+        or (token.kind == "hash" and _is_valid_hex_color(token.value))
+        or (token.kind == "url" and _is_valid_css_url(token.value))
+        or (token.kind == "delim" and token.value in _PRIMITIVE_DELIMS)
+    )
+
+
+def _is_primitive_value_node(node: _CssNode) -> bool:
+    """Strict non-lexical CSS primitive check for custom properties (`--*`)."""
+    if isinstance(node, _CssToken):
+        return _is_primitive_token(node)
+    if isinstance(node, _CssBlock):
+        return node.open_char == "(" and _is_primitive_value_nodes(node.items)
+    func = node.name.lower()
+    if func == "url":
+        return _is_structural_url_function(node)
+    if func == "var":
+        return _is_structural_var_function(node, prop=None, primitive_only=True)
+    return func in _PRIMITIVE_FUNCTIONS and _is_primitive_value_nodes(node.items)
+
+
+def _is_primitive_value_nodes(nodes: Sequence[_CssNode]) -> bool:
+    return bool(_trim_ws(nodes)) and all(_is_primitive_value_node(node) for node in nodes)
+
+
+def _is_structural_token(token: _CssToken, *, prop: str | None) -> bool:
+    if token.kind == "ident":
+        lowered = token.value.lower()
+        return lowered in _CSS_KEYWORDS or (
+            prop in ("transition", "transition-property", "will-change")
+            and lowered in _STRUCTURAL_PROPERTIES
+        )
+    return (
+        _is_primitive_token(token)
+        or (token.kind == "delim" and token.value in _VALUE_DELIMS)
+    )
+
+
+def _is_structural_value_node(node: _CssNode, *, prop: str | None) -> bool:
+    if isinstance(node, _CssToken):
+        return _is_structural_token(node, prop=prop)
+    if isinstance(node, _CssBlock):
+        return node.open_char == "(" and _is_structural_value_nodes(node.items, prop=prop)
+    func = node.name.lower()
+    if func == "url":
+        return _is_structural_url_function(node)
+    if func == "var":
+        return _is_structural_var_function(node, prop=prop, primitive_only=False)
+    if func == "env":
+        inner = _trim_ws(node.items)
+        return (
+            len(inner) == 1
+            and isinstance(inner[0], _CssToken)
+            and inner[0].kind == "ident"
+            and _ASCII_IDENT.fullmatch(inner[0].value) is not None
+        )
+    return func in _STRUCTURAL_FUNCTIONS and _is_structural_value_nodes(node.items, prop=None)
+
+
+def _is_structural_value_nodes(nodes: Sequence[_CssNode], *, prop: str | None) -> bool:
+    return bool(_trim_ws(nodes)) and all(
+        _is_structural_value_node(node, prop=prop) for node in nodes
+    )
+
+
+def _is_structural_property_descriptor(prop: str, cleaned: Sequence[_CssNode]) -> bool:
+    if prop == "syntax":
+        return (
+            len(cleaned) == 1
+            and isinstance(cleaned[0], _CssToken)
+            and cleaned[0].kind == "string"
+            and _is_property_syntax(cleaned[0].value)
+        )
+    if prop == "inherits":
+        return (
+            len(cleaned) == 1
+            and isinstance(cleaned[0], _CssToken)
+            and cleaned[0].kind == "ident"
+            and cleaned[0].value.lower() in ("true", "false")
+        )
+    if prop == "initial-value":
+        return _is_primitive_value_nodes(cleaned) or _is_structural_value_nodes(
+            cleaned, prop=None
+        )
+    return False
+
+
+def _is_structural_font_face_descriptor(prop: str, cleaned: Sequence[_CssNode]) -> bool:
+    if prop not in _FONT_FACE_DESCRIPTORS:
+        return False
+    if prop == "font-family":
+        return _is_structural_font_family_value(cleaned)
+    if prop == "src":
+        return _is_structural_font_face_src(cleaned)
+    if prop == "unicode-range":
+        return _is_structural_unicode_range(cleaned)
+    return _is_structural_value_nodes(cleaned, prop=prop)
+
+
+def _is_structural_declaration_value(
+    prop_raw: str, value_nodes: Sequence[_CssNode], *, at_rule: str | None
+) -> bool:
+    cleaned, _ = _strip_important(value_nodes)
+    if not cleaned:
+        return False
+    if _CUSTOM_PROP_NAME.fullmatch(prop_raw) is not None:
+        return _is_primitive_value_nodes(cleaned)
+    prop = prop_raw.lower()
+    if at_rule == "property":
+        return _is_structural_property_descriptor(prop, cleaned)
+    if at_rule == "font-face":
+        return _is_structural_font_face_descriptor(prop, cleaned)
+    if prop in _FONT_FAMILY_PROPERTIES:
+        return (
+            _is_structural_font_family_value(cleaned)
+            if prop == "font-family"
+            else _is_structural_font_shorthand(cleaned)
+        )
+    return (
+        prop == "content"
+        and len(cleaned) == 1
+        and isinstance(cleaned[0], _CssToken)
+        and cleaned[0].kind == "ident"
+        and cleaned[0].value.lower() in ("none", "normal")
+    ) or (prop in _STRUCTURAL_PROPERTIES and _is_structural_value_nodes(cleaned, prop=prop))
+
+
+def _inspect_declaration_list(
     nodes: Sequence[_CssNode],
     raw: str,
     *,
     at_rule: str | None,
-    allow_nested_rules: bool,
-    is_markup_metadata: Callable[[str, str], bool],
     authored: list[str],
+    allow_structural: bool = True,
 ) -> None:
-    index = 0
-    length = len(nodes)
-    while index < length:
-        if _is_token(nodes[index], "ws") or _is_token(nodes[index], "delim", ";"):
-            index += 1
+    for part in _split_top_level(nodes, ";"):
+        trimmed = _trim_ws(part)
+        if not trimmed:
             continue
-        if allow_nested_rules and _is_token(nodes[index], "at-keyword"):
-            index = _consume_at_rule(
-                nodes, index, raw, is_markup_metadata=is_markup_metadata, authored=authored
-            )
+        colon_index = next(
+            (idx for idx, item in enumerate(trimmed) if _is_token(item, "delim", ":")),
+            None,
+        )
+        if colon_index is None:
+            authored.append(raw[trimmed[0].start : trimmed[-1].end])
             continue
-        segment_start = index
-        saw_block = False
-        while index < length:
-            node = nodes[index]
-            if _is_token(node, "delim", ";"):
-                break
-            if allow_nested_rules and isinstance(node, _CssBlock) and node.open_char == "{":
-                saw_block = True
-                index += 1
-                break
-            index += 1
-        segment = nodes[segment_start:index]
-        if index < length and _is_token(nodes[index], "delim", ";"):
-            index += 1
-        if saw_block:
-            _extract_qualified_rule_parts(
-                segment[:-1],
-                segment[-1],
-                raw,
-                is_markup_metadata=is_markup_metadata,
-                authored=authored,
-            )
-        else:
-            _extract_declaration_parts(segment, raw, at_rule=at_rule, authored=authored)
+        name_nodes = _trim_ws(trimmed[:colon_index])
+        val_nodes = _trim_ws(trimmed[colon_index + 1 :])
+        if (
+            len(name_nodes) != 1
+            or not isinstance(name_nodes[0], _CssToken)
+            or name_nodes[0].kind != "ident"
+            or not name_nodes[0].value.isascii()
+            or _ASCII_IDENT.fullmatch(name_nodes[0].value) is None
+            or not val_nodes
+        ):
+            authored.append(raw[trimmed[0].start : trimmed[-1].end])
+            continue
+        prop_raw = name_nodes[0].value
+        if allow_structural and _is_structural_declaration_value(
+            prop_raw, val_nodes, at_rule=at_rule
+        ):
+            continue
+        decoded = _nodes_decoded_text(val_nodes)
+        if decoded:
+            authored.append(decoded)
 
 
 def _parse_attr_matcher(tokens: Sequence[_CssNode]) -> tuple[str, int] | None:
-    if len(tokens) < _MIN_DECLARATION_NODES or not isinstance(tokens[1], _CssToken):
-        return None
-    if tokens[1].kind != "delim":
-        return None
-    if tokens[1].value == "=":
+    if len(tokens) >= _SIMPLE_ATTR_MATCHER_LEN and _is_token(tokens[1], "delim", "="):
         return "=", 2
     if (
-        len(tokens) > _MIN_DECLARATION_NODES
+        len(tokens) >= _COMPOUND_ATTR_MATCHER_LEN
+        and isinstance(tokens[1], _CssToken)
+        and tokens[1].kind == "delim"
         and _is_token(tokens[2], "delim", "=")
-        and (tokens[1].value + "=") in _ATTR_OPERATORS
+        and (tokens[1].value + "=") in _ATTR_MATCHERS
     ):
         return tokens[1].value + "=", 3
     return None
 
 
-def _inspect_attribute_selector(
-    items: Sequence[_CssNode],
-    raw: str,
-    start: int,
-    end: int,
-    *,
-    is_markup_metadata: Callable[[str, str], bool],
-    authored: list[str],
-) -> None:
-    tokens = [item for item in items if not _is_token(item, "ws")]
+def _is_structural_attr_selector(
+    node: _CssBlock, is_markup_metadata: _MetadataCheck, authored: list[str]
+) -> bool:
+    tokens = [item for item in node.items if not _is_token(item, "ws")]
     if (
         not tokens
         or not isinstance(tokens[0], _CssToken)
         or tokens[0].kind != "ident"
-        or not tokens[0].value.isascii()
+        or _ASCII_IDENT.fullmatch(tokens[0].value) is None
     ):
-        authored.append(raw[start:end])
-        return
+        return False
     if len(tokens) == 1:
-        return
-    parsed_op = _parse_attr_matcher(tokens)
-    if parsed_op is None:
-        authored.append(raw[start:end])
-        return
-    _, val_index = parsed_op
+        return True
+    parsed = _parse_attr_matcher(tokens)
+    if parsed is None:
+        return False
+    _, val_index = parsed
     val_node = tokens[val_index]
     rest = tokens[val_index + 1 :]
     valid_flag = not rest or (
@@ -732,13 +1175,13 @@ def _inspect_attribute_selector(
         or not isinstance(val_node, _CssToken)
         or val_node.kind not in ("string", "ident")
     ):
-        authored.append(raw[start:end])
-        return
+        return False
     if not is_markup_metadata(tokens[0].value.lower(), val_node.value):
         authored.append(val_node.value)
+    return True
 
 
-def _inspect_lang_pseudo(items: Sequence[_CssNode], authored: list[str]) -> bool:
+def _is_structural_lang_pseudo(items: Sequence[_CssNode], authored: list[str]) -> bool:
     for item in items:
         if _is_token(item, "ws") or _is_token(item, "delim", ","):
             continue
@@ -750,324 +1193,419 @@ def _inspect_lang_pseudo(items: Sequence[_CssNode], authored: list[str]) -> bool
     return True
 
 
-def _inspect_selector_nodes(
-    nodes: Sequence[_CssNode],
-    raw: str,
-    *,
-    is_markup_metadata: Callable[[str, str], bool],
-    authored: list[str],
+def _is_structural_selector_function(
+    node: _CssFunction, is_markup_metadata: _MetadataCheck, authored: list[str]
 ) -> bool:
-    for node in nodes:
-        if isinstance(node, _CssToken):
-            ok = (
-                node.kind in ("ws", "number", "percentage")
-                or (node.kind in ("ident", "hash", "dimension") and node.value.isascii())
-                or (node.kind == "delim" and node.value in _SELECTOR_DELIMS)
-            )
-            if not ok:
-                return False
-        elif isinstance(node, _CssBlock):
-            if node.open_char != "[":
-                return False
-            _inspect_attribute_selector(
-                node.items,
-                raw,
-                node.start,
-                node.end,
-                is_markup_metadata=is_markup_metadata,
-                authored=authored,
-            )
-        else:
-            if not node.name.isascii():
-                return False
-            child_ok = (
-                _inspect_lang_pseudo(node.items, authored)
-                if node.name.lower() == "lang"
-                else _inspect_selector_nodes(
-                    node.items, raw, is_markup_metadata=is_markup_metadata, authored=authored
-                )
-            )
-            if not child_ok:
-                return False
-    return True
-
-
-def _inspect_prelude_token(node: _CssToken, authored: list[str]) -> bool:
-    if node.kind in ("ws", "number", "percentage"):
-        return True
-    if node.kind in ("ident", "hash", "dimension"):
-        return node.value.isascii()
-    if node.kind == "delim":
-        return node.value in _PRELUDE_DELIMS
-    if node.kind == "url":
-        if not _is_valid_css_url(node.value):
-            authored.append(node.value)
-        return True
-    if node.kind == "string":
-        authored.append(node.value)
-        return True
+    func = node.name.lower()
+    if func == "lang":
+        return _is_structural_lang_pseudo(node.items, authored)
+    if func in ("not", "is", "where", "has", "host", "host-context", "slotted"):
+        return _is_structural_selector_nodes(node.items, is_markup_metadata, authored)
+    if func in ("nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"):
+        compact = "".join(
+            item.value
+            for item in node.items
+            if isinstance(item, _CssToken) and item.kind != "ws"
+        )
+        return bool(compact) and _AN_PLUS_B.fullmatch(compact) is not None
+    if func == "dir":
+        inner = _trim_ws(node.items)
+        return (
+            len(inner) == 1
+            and isinstance(inner[0], _CssToken)
+            and inner[0].kind == "ident"
+            and inner[0].value.lower() in ("ltr", "rtl")
+        )
     return False
 
 
-def _inspect_prelude_nodes(nodes: Sequence[_CssNode], authored: list[str]) -> bool:
-    for node in nodes:
-        if isinstance(node, _CssToken):
-            if not _inspect_prelude_token(node, authored):
-                return False
-        elif isinstance(node, _CssFunction):
-            if not node.name.isascii():
-                return False
-            if node.name.lower() == "url":
-                inner = _trim_ws(node.items)
-                if len(inner) != 1 or not _is_token(inner[0], "string"):
-                    return False
-                assert isinstance(inner[0], _CssToken)
-                if not _is_valid_css_url(inner[0].value):
-                    authored.append(inner[0].value)
-            elif not _inspect_prelude_nodes(node.items, authored):
-                return False
-        elif node.open_char != "(" or not _inspect_prelude_nodes(node.items, authored):
+def _advance_pseudo_selector(
+    nodes: Sequence[_CssNode],
+    index: int,
+    is_markup_metadata: _MetadataCheck,
+    authored: list[str],
+) -> int | None:
+    has_double = index + 1 < len(nodes) and _is_token(nodes[index + 1], "delim", ":")
+    next_idx = index + 2 if has_double else index + 1
+    if next_idx >= len(nodes):
+        return None
+    target = nodes[next_idx]
+    if isinstance(target, _CssToken) and target.kind == "ident":
+        return next_idx + 1 if target.value.lower() in _CSS_PSEUDOS else None
+    if isinstance(target, _CssFunction) and target.name.lower() in _CSS_PSEUDOS:
+        ok = _is_structural_selector_function(target, is_markup_metadata, authored)
+        return next_idx + 1 if ok else None
+    return None
+
+
+def _advance_selector_node(
+    nodes: Sequence[_CssNode],
+    index: int,
+    is_markup_metadata: _MetadataCheck,
+    authored: list[str],
+) -> int | None:
+    node = nodes[index]
+    if _is_token(node, "ws"):
+        return index + 1
+    if isinstance(node, _CssBlock):
+        ok = node.open_char == "[" and _is_structural_attr_selector(
+            node, is_markup_metadata, authored
+        )
+        return index + 1 if ok else None
+    if _is_token(node, "delim", "."):
+        nxt = nodes[index + 1] if index + 1 < len(nodes) else None
+        ok = (
+            isinstance(nxt, _CssToken)
+            and nxt.kind == "ident"
+            and not any(ch.isspace() for ch in nxt.value)
+            and is_markup_metadata("class", nxt.value)
+        )
+        return index + 2 if ok else None
+    if _is_token(node, "delim", ":"):
+        return _advance_pseudo_selector(nodes, index, is_markup_metadata, authored)
+    if isinstance(node, _CssToken):
+        valid = (
+            (node.kind == "hash" and is_markup_metadata("id", node.value))
+            or (node.kind == "ident" and node.value.lower() in _HTML_SVG_TAGS)
+            or (node.kind == "delim" and node.value in _SELECTOR_DELIMS)
+        )
+        return index + 1 if valid else None
+    return None
+
+
+def _is_structural_selector_nodes(
+    nodes: Sequence[_CssNode], is_markup_metadata: _MetadataCheck, authored: list[str]
+) -> bool:
+    index = 0
+    length = len(nodes)
+    while index < length:
+        next_index = _advance_selector_node(nodes, index, is_markup_metadata, authored)
+        if next_index is None:
             return False
+        index = next_index
     return True
 
 
-def _extract_qualified_rule_parts(
+def _inspect_selector(
     prelude: Sequence[_CssNode],
-    block: _CssNode,
-    raw: str,
-    *,
-    is_markup_metadata: Callable[[str, str], bool],
+    is_markup_metadata: _MetadataCheck,
     authored: list[str],
 ) -> None:
-    trimmed_prelude = _trim_ws(prelude)
-    if not trimmed_prelude or not isinstance(block, _CssBlock) or block.open_char != "{":
-        start = trimmed_prelude[0].start if trimmed_prelude else block.start
-        authored.append(raw[start : block.end])
+    trimmed = _trim_ws(prelude)
+    if not trimmed:
         return
-    local_selector: list[str] = []
-    if _inspect_selector_nodes(
-        trimmed_prelude, raw, is_markup_metadata=is_markup_metadata, authored=local_selector
-    ):
-        authored.extend(local_selector)
-    else:
-        authored.append(raw[trimmed_prelude[0].start : trimmed_prelude[-1].end])
-    _extract_declaration_list_parts(
-        block.items,
-        raw,
-        at_rule=None,
-        allow_nested_rules=True,
-        is_markup_metadata=is_markup_metadata,
-        authored=authored,
+    local_authored: list[str] = []
+    if _is_structural_selector_nodes(trimmed, is_markup_metadata, local_authored):
+        authored.extend(local_authored)
+        return
+    decoded = _nodes_decoded_text(trimmed)
+    if decoded:
+        authored.append(decoded)
+
+
+def _is_structural_query_block(node: _CssBlock) -> bool:
+    if node.open_char != "(":
+        return False
+    trimmed = _trim_ws(node.items)
+    if not trimmed:
+        return False
+    colon_idx = next(
+        (idx for idx, item in enumerate(trimmed) if _is_token(item, "delim", ":")),
+        None,
+    )
+    if colon_idx is not None:
+        name_nodes = _trim_ws(trimmed[:colon_idx])
+        val_nodes = _trim_ws(trimmed[colon_idx + 1 :])
+        if (
+            len(name_nodes) != 1
+            or not isinstance(name_nodes[0], _CssToken)
+            or name_nodes[0].kind != "ident"
+        ):
+            return False
+        prop = name_nodes[0].value.lower()
+        if prop in _MEDIA_FEATURES:
+            return _is_structural_value_nodes(val_nodes, prop=prop)
+        return _is_structural_declaration_value(name_nodes[0].value, val_nodes, at_rule=None)
+    return all(
+        _is_structural_query_block(item)
+        if isinstance(item, _CssBlock)
+        else (
+            isinstance(item, _CssToken)
+            and (
+                item.kind in ("ws", "number", "percentage")
+                or (item.kind == "dimension" and _is_valid_css_dimension(item.value))
+                or (
+                    item.kind == "ident"
+                    and (
+                        item.value.lower() in _CSS_KEYWORDS
+                        or item.value.lower() in _MEDIA_FEATURES
+                    )
+                )
+                or (item.kind == "delim" and item.value in ("<", ">", "=", "/"))
+            )
+        )
+        for item in trimmed
     )
 
 
-def _inspect_import_at_rule(
-    prelude: tuple[_CssNode, ...],
-    block: _CssBlock | None,
-    raw_rule: str,
-    authored: list[str],
+def _is_structural_query_prelude(prelude: Sequence[_CssNode]) -> bool:
+    for node in prelude:
+        if _is_token(node, "ws"):
+            continue
+        if isinstance(node, _CssBlock):
+            if not _is_structural_query_block(node):
+                return False
+            continue
+        if isinstance(node, _CssToken) and node.kind == "ident":
+            if node.value.lower() not in _CSS_KEYWORDS:
+                return False
+            continue
+        if isinstance(node, _CssToken) and node.kind == "delim" and node.value == ",":
+            continue
+        return False
+    return True
+
+
+def _is_keyframe_selector(prelude: Sequence[_CssNode]) -> bool:
+    groups = _split_top_level(prelude, ",")
+    if not groups:
+        return False
+    for group in groups:
+        trimmed = _trim_ws(group)
+        if len(trimmed) != 1 or not isinstance(trimmed[0], _CssToken):
+            return False
+        tok = trimmed[0]
+        if tok.kind == "percentage":
+            continue
+        if tok.kind == "ident" and tok.value.lower() in ("from", "to"):
+            continue
+        return False
+    return True
+
+
+def _inspect_keyframes_body(nodes: Sequence[_CssNode], raw: str, authored: list[str]) -> None:
+    index = 0
+    length = len(nodes)
+    while index < length:
+        if _is_token(nodes[index], "ws"):
+            index += 1
+            continue
+        prelude: list[_CssNode] = []
+        while index < length and not (
+            isinstance(nodes[index], _CssBlock) and nodes[index].open_char == "{"
+        ):
+            prelude.append(nodes[index])
+            index += 1
+        if index >= length:
+            decoded = _nodes_decoded_text(prelude)
+            if decoded:
+                authored.append(decoded)
+            return
+        block = nodes[index]
+        assert isinstance(block, _CssBlock)
+        index += 1
+        if not _is_keyframe_selector(prelude):
+            decoded = _nodes_decoded_text(prelude)
+            if decoded:
+                authored.append(decoded)
+        _inspect_declaration_list(block.items, raw, at_rule="keyframes", authored=authored)
+
+
+def _is_valid_import_target(node: _CssNode) -> bool:
+    if isinstance(node, _CssToken) and node.kind in ("string", "url"):
+        return _is_valid_css_url(node.value)
+    return isinstance(node, _CssFunction) and node.name.lower() == "url" and (
+        _is_structural_url_function(node)
+    )
+
+
+def _inspect_statement_at_rule(
+    at_name: str, prelude: Sequence[_CssNode], authored: list[str]
 ) -> None:
-    if block is not None or not prelude:
-        authored.append(raw_rule)
+    trimmed = _trim_ws(prelude)
+    if at_name == "charset":
+        if (
+            len(trimmed) == 1
+            and isinstance(trimmed[0], _CssToken)
+            and trimmed[0].kind == "string"
+            and _CHARSET_TOKEN.fullmatch(trimmed[0].value) is not None
+        ):
+            return
+    elif at_name == "import" and trimmed:
+        if _is_valid_import_target(trimmed[0]) and _is_structural_query_prelude(trimmed[1:]):
+            return
+    elif at_name == "layer" and all(
+        _is_token(node, "ws")
+        or _is_token(node, "delim", ",")
+        or _is_token(node, "delim", ".")
+        or (
+            isinstance(node, _CssToken)
+            and node.kind == "ident"
+            and _ASCII_IDENT.fullmatch(node.value) is not None
+        )
+        for node in trimmed
+    ):
         return
-    first = prelude[0]
-    local_authored: list[str] = []
-    valid_target = False
-    if isinstance(first, _CssToken) and first.kind in ("string", "url"):
-        valid_target = True
-        if not _is_valid_css_url(first.value):
-            local_authored.append(first.value)
-    elif isinstance(first, _CssFunction) and first.name.lower() == "url":
-        inner = _trim_ws(first.items)
-        if len(inner) == 1 and _is_token(inner[0], "string"):
-            assert isinstance(inner[0], _CssToken)
-            valid_target = True
-            if not _is_valid_css_url(inner[0].value):
-                local_authored.append(inner[0].value)
-    if valid_target and _inspect_prelude_nodes(prelude[1:], local_authored):
-        authored.extend(local_authored)
-    else:
-        authored.append(raw_rule)
+    decoded = _nodes_decoded_text(trimmed)
+    if decoded:
+        authored.append(decoded)
 
 
 def _inspect_block_at_rule(
     at_name: str,
-    prelude: tuple[_CssNode, ...],
+    prelude: Sequence[_CssNode],
     block: _CssBlock,
     raw: str,
-    *,
-    is_markup_metadata: Callable[[str, str], bool],
+    is_markup_metadata: _MetadataCheck,
     authored: list[str],
 ) -> None:
-    local_prelude: list[str] = []
-    if _inspect_prelude_nodes(prelude, local_prelude):
-        authored.extend(local_prelude)
-    elif prelude:
-        authored.append(raw[prelude[0].start : prelude[-1].end])
-    if at_name in _DECLARATION_AT_RULES:
-        _extract_declaration_list_parts(
-            block.items,
-            raw,
-            at_rule=at_name,
-            allow_nested_rules=(at_name == "page"),
-            is_markup_metadata=is_markup_metadata,
-            authored=authored,
+    trimmed_prelude = _trim_ws(prelude)
+    if at_name in _STRUCTURAL_BLOCK_AT_RULES:
+        if trimmed_prelude and not _is_structural_query_prelude(trimmed_prelude):
+            decoded = _nodes_decoded_text(trimmed_prelude)
+            if decoded:
+                authored.append(decoded)
+        _inspect_rule_list(block.items, raw, is_markup_metadata, authored)
+        return
+    if at_name == "font-face":
+        if trimmed_prelude:
+            authored.append(_nodes_decoded_text(trimmed_prelude))
+        _inspect_declaration_list(block.items, raw, at_rule="font-face", authored=authored)
+        return
+    if at_name in ("keyframes", "-webkit-keyframes"):
+        valid_name = (
+            len(trimmed_prelude) == 1
+            and isinstance(trimmed_prelude[0], _CssToken)
+            and trimmed_prelude[0].kind == "ident"
+            and _ASCII_IDENT.fullmatch(trimmed_prelude[0].value) is not None
         )
-    else:
-        _extract_stylesheet_nodes(
-            block.items, raw, is_markup_metadata=is_markup_metadata, authored=authored
+        if not valid_name and trimmed_prelude:
+            authored.append(_nodes_decoded_text(trimmed_prelude))
+        _inspect_keyframes_body(block.items, raw, authored)
+        return
+    if at_name == "page":
+        if trimmed_prelude and not _is_structural_selector_nodes(
+            trimmed_prelude, is_markup_metadata, authored
+        ):
+            authored.append(_nodes_decoded_text(trimmed_prelude))
+        _inspect_declaration_list(block.items, raw, at_rule="page", authored=authored)
+        return
+    if at_name == "property":
+        valid_prop = (
+            len(trimmed_prelude) == 1
+            and isinstance(trimmed_prelude[0], _CssToken)
+            and trimmed_prelude[0].kind == "ident"
+            and _CUSTOM_PROP_NAME.fullmatch(trimmed_prelude[0].value) is not None
         )
+        if not valid_prop and trimmed_prelude:
+            authored.append(_nodes_decoded_text(trimmed_prelude))
+        _inspect_declaration_list(block.items, raw, at_rule="property", authored=authored)
+        return
+    # Unrecognized or text-bearing at-rules (including `@counter-style`) fail closed:
+    # extract every decoded declaration value (or raw text) as authored content.
+    _inspect_declaration_list(
+        block.items, raw, at_rule=at_name, authored=authored, allow_structural=False
+    )
 
 
 def _consume_at_rule(
     nodes: Sequence[_CssNode],
-    index: int,
+    start_idx: int,
     raw: str,
-    *,
-    is_markup_metadata: Callable[[str, str], bool],
+    is_markup_metadata: _MetadataCheck,
     authored: list[str],
 ) -> int:
-    head = nodes[index]
-    assert isinstance(head, _CssToken) and head.kind == "at-keyword"
-    start = head.start
-    at_name = head.value.lower()
-    cursor = index + 1
+    at_token = nodes[start_idx]
+    assert isinstance(at_token, _CssToken)
+    at_name = at_token.value.lower()
+    index = start_idx + 1
+    length = len(nodes)
     prelude: list[_CssNode] = []
-    block: _CssBlock | None = None
-    end: int | None = None
-    while cursor < len(nodes):
-        node = nodes[cursor]
+    while index < length:
+        node = nodes[index]
         if _is_token(node, "delim", ";"):
-            end = node.end
-            cursor += 1
-            break
+            _inspect_statement_at_rule(at_name, prelude, authored)
+            return index + 1
         if isinstance(node, _CssBlock) and node.open_char == "{":
-            block = node
-            end = node.end
-            cursor += 1
-            break
+            _inspect_block_at_rule(at_name, prelude, node, raw, is_markup_metadata, authored)
+            return index + 1
         prelude.append(node)
-        cursor += 1
-    if end is None or not head.value.isascii():
-        fallback_end = nodes[cursor - 1].end if cursor > index else head.end
-        authored.append(raw[start:fallback_end])
-        return cursor
-    raw_rule = raw[start:end]
-    trimmed = _trim_ws(prelude)
-    if at_name == "charset":
-        valid_charset = (
-            block is None
-            and len(trimmed) == 1
-            and isinstance(trimmed[0], _CssToken)
-            and trimmed[0].kind == "string"
-            and _ASCII_IDENT_TOKEN.fullmatch(trimmed[0].value) is not None
-        )
-        if not valid_charset:
-            authored.append(raw_rule)
-    elif at_name == "import":
-        _inspect_import_at_rule(trimmed, block, raw_rule, authored)
-    elif block is not None and (
-        at_name in _DECLARATION_AT_RULES or at_name in _NESTED_RULE_AT_RULES
-    ):
-        _inspect_block_at_rule(
-            at_name, trimmed, block, raw, is_markup_metadata=is_markup_metadata, authored=authored
-        )
-    elif at_name == "layer" and block is None and _inspect_prelude_nodes(trimmed, authored):
-        pass
-    else:
-        authored.append(raw_rule)
-    return cursor
+        index += 1
+    authored.append(raw[at_token.start : nodes[-1].end])
+    return index
 
 
-def _extract_stylesheet_nodes(
+def _inspect_rule_list(
     nodes: Sequence[_CssNode],
     raw: str,
-    *,
-    is_markup_metadata: Callable[[str, str], bool],
+    is_markup_metadata: _MetadataCheck,
     authored: list[str],
 ) -> None:
     index = 0
     length = len(nodes)
     while index < length:
         node = nodes[index]
-        if _is_token(node, "ws"):
+        if _is_token(node, "ws") or _is_token(node, "delim", ";"):
             index += 1
             continue
-        if _is_token(node, "at-keyword"):
-            index = _consume_at_rule(
-                nodes, index, raw, is_markup_metadata=is_markup_metadata, authored=authored
-            )
+        if isinstance(node, _CssToken) and node.kind == "at-keyword":
+            index = _consume_at_rule(nodes, index, raw, is_markup_metadata, authored)
             continue
-        rule_start = index
-        block: _CssBlock | None = None
-        while index < length:
-            current = nodes[index]
-            if isinstance(current, _CssBlock) and current.open_char == "{":
-                block = current
-                index += 1
-                break
-            if _is_token(current, "delim", ";"):
-                index += 1
-                break
+        prelude: list[_CssNode] = []
+        while index < length and not (
+            isinstance(nodes[index], _CssBlock) and nodes[index].open_char == "{"
+        ):
+            prelude.append(nodes[index])
             index += 1
-        if block is None:
-            authored.append(raw[nodes[rule_start].start : nodes[index - 1].end])
-            continue
-        _extract_qualified_rule_parts(
-            nodes[rule_start : index - 1],
-            block,
-            raw,
-            is_markup_metadata=is_markup_metadata,
-            authored=authored,
-        )
+        if index >= length:
+            authored.append(raw[prelude[0].start : prelude[-1].end])
+            return
+        block = nodes[index]
+        assert isinstance(block, _CssBlock)
+        index += 1
+        _inspect_selector(prelude, is_markup_metadata, authored)
+        _inspect_declaration_list(block.items, raw, at_rule=None, authored=authored)
 
 
-def _malformed_fallback(raw: str, tokens: Sequence[_CssToken]) -> tuple[str, ...]:
-    # Retain raw CSS plus any already-decoded strings/comments so CSS escapes
-    # before a trailing syntax error cannot bypass language validation.
-    parts = [raw]
+def _malformed_fallback_parts(
+    raw: str, tokens: Sequence[_CssToken], comments: Sequence[str]
+) -> tuple[str, ...]:
+    authored: list[str] = [raw]
+    authored.extend(comments)
     for token in tokens:
-        if token.kind in ("string", "comment") and token.value.strip():
-            parts.append(token.value)
-    return tuple(dict.fromkeys(parts))
+        if token.kind in ("string", "bad-string", "ident") and token.value:
+            authored.append(token.value)
+    return tuple(dict.fromkeys(part for part in authored if part.strip()))
 
 
 def style_attribute_language_parts(
-    value: str, *, is_markup_metadata: Callable[[str, str], bool]
+    value: str, *, is_markup_metadata: _MetadataCheck
 ) -> tuple[str, ...]:
-    """Extract authored text from an inline HTML `style` attribute."""
-    normalized = _preprocess_css(value)
-    if not normalized.strip():
+    """Return authored language parts inside an HTML `style` attribute."""
+    del is_markup_metadata
+    raw = _preprocess_css(value)
+    if not raw.strip():
         return ()
-    tokens = _tokenize_css(normalized)
+    tokens = _tokenize_css(raw)
     nodes, comments = _parse_component_values(tokens)
     if nodes is None:
-        return _malformed_fallback(normalized, tokens)
-    authored: list[str] = [comment for comment in comments if comment.strip()]
-    _extract_declaration_list_parts(
-        nodes,
-        normalized,
-        at_rule=None,
-        allow_nested_rules=False,
-        is_markup_metadata=is_markup_metadata,
-        authored=authored,
-    )
-    return tuple(part for part in authored if part.strip())
+        return _malformed_fallback_parts(raw, tokens, comments)
+    authored: list[str] = list(comments)
+    _inspect_declaration_list(nodes, raw, at_rule=None, authored=authored)
+    return tuple(dict.fromkeys(part for part in authored if part.strip()))
 
 
 def stylesheet_language_parts(
-    value: str, *, is_markup_metadata: Callable[[str, str], bool]
+    value: str, *, is_markup_metadata: _MetadataCheck
 ) -> tuple[str, ...]:
-    """Extract authored text from a CSS `<style>` stylesheet block."""
-    normalized = _preprocess_css(value)
-    if not normalized.strip():
+    """Return authored language parts inside an HTML `<style>` stylesheet."""
+    raw = _preprocess_css(value)
+    if not raw.strip():
         return ()
-    tokens = _tokenize_css(normalized)
+    tokens = _tokenize_css(raw)
     nodes, comments = _parse_component_values(tokens)
     if nodes is None:
-        return _malformed_fallback(normalized, tokens)
-    authored: list[str] = [comment for comment in comments if comment.strip()]
-    _extract_stylesheet_nodes(
-        nodes, normalized, is_markup_metadata=is_markup_metadata, authored=authored
-    )
-    return tuple(part for part in authored if part.strip())
+        return _malformed_fallback_parts(raw, tokens, comments)
+    authored: list[str] = list(comments)
+    _inspect_rule_list(nodes, raw, is_markup_metadata, authored)
+    return tuple(dict.fromkeys(part for part in authored if part.strip()))

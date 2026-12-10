@@ -1309,6 +1309,37 @@ def test_prepaid_metadata_mapping_preserves_canonical_duplicate_and_raw_context(
             "Please confirm the payment terms agreed for the project.</p>",
             False,
         ),
+        (
+            "ru", "html",
+            '<p style="--note: Please confirm the payment;">'
+            "Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            False,
+        ),
+        (
+            "ru", "markdown",
+            '<p style="note: Please confirm the payment;">'
+            "Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            False,
+        ),
+        (
+            "en", "html",
+            r"<style>@counter-style note { system: cyclic; symbols: x; "
+            r"suffix: Por\ favor\ confirme\ el\ pago; }</style>"
+            "<p>Please confirm the payment terms agreed for the project.</p>",
+            False,
+        ),
+        (
+            "en", "markdown",
+            '<style>@counter-style note { system: cyclic; symbols: x; '
+            'suffix: "Por favor confirme el pago"; }</style>'
+            "Please confirm the payment terms agreed for the project.",
+            False,
+        ),
+        (
+            "en", "plain_text",
+            "Hola. Please send the agreed deposit before work begins.",
+            False,
+        ),
     ],
 )
 def test_prepaid_language_guards_the_verbatim_published_format(
