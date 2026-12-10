@@ -1193,3 +1193,20 @@ Implementation:
   before the final image-source supplement; the affected 35 workflow
   cases and 577 A06/markup cases above were rerun on final sources.
   No new functional failure. No new paid acceptance series.
+
+### Review round 21 — CSS metadata projection and ProposalAI recovery dependencies
+
+Confirmed both remaining defects on dd9d56e7:
+1. `_CSS_SIMPLE_DECLARATION` in `packages/backend/platform-actions/src/anytoolai_platform_actions/structured_llm/cross_validation/_markup.py` rejected multi-value/function CSS declarations (`font-family: Arial, sans-serif;`, `margin: 0 auto; padding: 12px 24px;`, `margin: 0 0 10px;`, `color: rgb(0, 0, 0);`), treated every quoted CSS string (including `font-family: 'Times New Roman';`) as authored text, and appended raw `<style>` block text directly to `all_parts`.
+2. `proposalAiDefinition.languageCorrection` in `apps/web-mirror/src/products/proposalAi/ProposalAIProduct.tsx` omitted transitive recovery inputs (`taskText` for `detect_gaps`; `freelancerPositioning` and `profileLanguage` for `compose_persuasive_text`), leaving `ProductRunPage` blocking valid missing-task / missing-profile recovery edits.
+
+Implementation:
+- Added a zero-dependency W3C CSS Syntax Module Level 3 tokenizer/parser and role-based authored-content extractor in `packages/backend/platform-actions/src/anytoolai_platform_actions/structured_llm/cross_validation/_css.py`, wired into `_markup.py` for both `style="..."` attributes and `<style>...</style>` blocks (with HTML entity unescaping and unclosed `<style>` flushing).
+- Kept a fail-closed policy: CSS comments, CSS escape-decoded strings in authored/custom/unknown roles (e.g. `content`, `list-style-type`, `quotes`, custom properties, `var()` fallbacks), non-metadata attribute selectors, non-locale `:lang(...)`, non-ASCII unquoted idents, and malformed CSS remain validated; only syntactically valid structural CSS metadata (valid `url(...)`, `font-family`/`font`, `@font-face` `src` `local()`/`format()`/`tech()`, ASCII OpenType tags, ASCII `grid-template-areas`, `@charset`, `@property` `syntax`, and metadata attribute selectors) is excluded. No detector, prompt, schema, or dependency changes.
+- Expanded `proposalAiDefinition.languageCorrection` dependency closures in `apps/web-mirror/src/products/proposalAi/ProposalAIProduct.tsx` to match `proposal_ai/workflows.yaml`: `detect_gaps` depends on `["taskText", "freelancerPositioning", "profileLanguage"]` and `compose_persuasive_text` depends on `["taskText", "freelancerPositioning", "language", "profileLanguage"]` (`tone` remains non-invalidating).
+- Verification:
+  - Backend pytest across `test_css_language_extraction.py` (62 cases), `test_contextual_language_review.py`, `test_cross_validation.py`, `test_contextual_review_deployment.py` (including 42-case EN/RU/ES × HTML/Markdown × 7 CSS styles + paired negative controls), `test_proposal_ai_a06_path.py`, `test_client_update_writer_bundle.py` (including 10 end-to-end Prepaid CSS cases), and `test_proposal_ai_bundle.py`: **3,159 passed, 0 failed**.
+  - Frontend `tsc --noEmit` and Vitest (`apps/web-mirror`, including new ProposalAI recovery-dependency invalidation/reversion tests): **42 test files, 1,293 passed, 0 failed**.
+  - Ruff check on new/modified CSS files: **0 errors** (and 0 errors on modified lines in `_markup.py`, `test_contextual_review_deployment.py`, `test_client_update_writer_bundle.py`).
+  - `doctor`, `validate-configs`, `validate-architecture`, `validate-docs`, and `generate-docs --check`: passed. No new paid live provider calls were made.
+

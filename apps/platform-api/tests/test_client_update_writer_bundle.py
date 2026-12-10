@@ -1248,6 +1248,67 @@ def test_prepaid_metadata_mapping_preserves_canonical_duplicate_and_raw_context(
             + "</p>",
             False,
         ),
+        (
+            "en", "html",
+            '<p style="color: rgb(0, 0, 0);">'
+            "Please confirm the payment terms agreed for the project.</p>",
+            True,
+        ),
+        (
+            "ru", "html",
+            '<p style="font-family: Arial, sans-serif; margin:0 auto; padding:12px 24px;">'
+            "Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            True,
+        ),
+        (
+            "ru", "html",
+            "<p style=\"font-family: 'Times New Roman';\">"
+            "Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            True,
+        ),
+        (
+            "es", "html",
+            "<p style=\"margin: 0 0 10px; font-family: 'Times New Roman', serif;\">"
+            "Por favor confirme las condiciones acordadas del pago.</p>",
+            True,
+        ),
+        (
+            "ru", "html",
+            "<style>p { font-family: 'Times New Roman', Arial, sans-serif; "
+            "color: rgb(0, 0, 0); }</style>"
+            "<p>Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            True,
+        ),
+        (
+            "ru", "html",
+            "<p style=\"font-family: 'Times New Roman'; content: 'Please confirm the payment';\">"
+            "Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            False,
+        ),
+        (
+            "es", "html",
+            "<p style=\"content: 'Please confirm the payment';\">"
+            "Por favor confirme las condiciones acordadas del pago.</p>",
+            False,
+        ),
+        (
+            "ru", "html",
+            '<style>p::after { content: "Please confirm the payment"; }</style>'
+            "<p>Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            False,
+        ),
+        (
+            "en", "html",
+            '<p style="/* Por favor confirme la moneda del pago. */ color: rgb(0, 0, 0);">'
+            "Please confirm the payment terms agreed for the project.</p>",
+            False,
+        ),
+        (
+            "en", "html",
+            r'''<p style="content: '\50 or favor confirme la moneda del pago.';">'''
+            "Please confirm the payment terms agreed for the project.</p>",
+            False,
+        ),
     ],
 )
 def test_prepaid_language_guards_the_verbatim_published_format(

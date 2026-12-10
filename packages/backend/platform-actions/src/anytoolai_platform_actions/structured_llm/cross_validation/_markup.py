@@ -10,6 +10,8 @@ from anytoolai_platform_core.common.authored_text import has_authored_text
 from markdown_it import MarkdownIt
 from markdown_it.common.utils import unescapeAll
 
+from ._css import style_attribute_language_parts, stylesheet_language_parts
+
 # A hand-rolled tag-name allowlist keeps missing real constructs (svg/math, custom
 # elements like <x-card>, comments, doctypes) no matter how many names get added, and a
 # bare `<[a-zA-Z][^>]*>` regex over-matches non-markup bracketed text like "<Tuesday>". A
@@ -311,27 +313,8 @@ _TYPE_METADATA = re.compile(r"[A-Za-z0-9_.+-]+(?:/[A-Za-z0-9_.+-]+)?")
 _SCALAR_METADATA_PATTERNS = {
     "lang": _LOCALE_METADATA, "xml:lang": _LOCALE_METADATA, "type": _TYPE_METADATA,
 }
-_CSS_SCALAR = re.compile(r"[-A-Za-z_][A-Za-z0-9_-]*|#[0-9A-Fa-f]+|[-+]?(?:\d*\.)?\d+[A-Za-z%]*")
-_CSS_SIMPLE_DECLARATION = re.compile(
-    r"\s*[-A-Za-z_][A-Za-z0-9_-]*\s*:\s*"
-    rf"(?:{_CSS_SCALAR.pattern}|(?P<literal>\"[^\"\\]*\"|'[^'\\]*'))"
-    r"\s*(?:;|$)"
-)
-
-
 def _style_language_parts(value: str) -> tuple[str, ...]:
-    # shortcut: recognize simple scalar and literal declarations only;
-    # unclassified CSS is retained in full rather than silently stripped.
-    position = 0
-    parts: list[str] = []
-    while position < len(value):
-        match = _CSS_SIMPLE_DECLARATION.match(value, position)
-        if match is None:
-            return (value,) if value[position:].strip() else tuple(parts)
-        if literal := match.group("literal"):
-            parts.append(literal[1:-1])
-        position = match.end()
-    return tuple(parts)
+    return style_attribute_language_parts(value, is_markup_metadata=_is_markup_metadata)
 
 
 def _is_markup_metadata(name: str, value: str) -> bool:
@@ -353,14 +336,29 @@ class _HtmlLanguageExtractor(_HtmlTextExtractor):
         super().__init__()
         self.all_parts: list[str] = []
         self.extra_parts: list[str] = []
+        self._style_chunks: list[str] | None = None
 
     def _authored_boundary(self, tag: str) -> None:
         if tag in _LINE_BREAK_ELEMENTS or tag in _NON_RENDERED_ELEMENTS:
             self.all_parts.append("\n")
 
+    def _flush_style(self) -> None:
+        if self._style_chunks is None:
+            return
+        stylesheet = "".join(self._style_chunks)
+        self._style_chunks = None
+        for part in stylesheet_language_parts(stylesheet, is_markup_metadata=_is_markup_metadata):
+            self.extra_parts.append(unescape(part))
+
     def handle_starttag(self, tag: str, attrs: Any) -> None:
         super().handle_starttag(tag, attrs)
         self._authored_boundary(tag)
+        if (
+            tag == "style"
+            and self._open_non_rendered[-1:] == ["style"]
+            and self._style_chunks is None
+        ):
+            self._style_chunks = []
         for name, value in attrs:
             if not value or _is_markup_metadata(name, value):
                 continue
@@ -368,10 +366,15 @@ class _HtmlLanguageExtractor(_HtmlTextExtractor):
 
     def handle_endtag(self, tag: str) -> None:
         super().handle_endtag(tag)
+        if self._style_chunks is not None and "style" not in self._open_non_rendered:
+            self._flush_style()
         self._authored_boundary(tag)
 
     def handle_data(self, data: str) -> None:
         super().handle_data(data)
+        if self._style_chunks is not None and self._open_non_rendered[-1:] == ["style"]:
+            self._style_chunks.append(data)
+            return
         # HTMLParser leaves character references in script/style data literal.
         self.all_parts.append(unescape(data) if self.cdata_elem else data)
 
@@ -387,6 +390,10 @@ class _HtmlLanguageExtractor(_HtmlTextExtractor):
 
     def handle_pi(self, data: str) -> None:
         self.extra_parts.append(unescape(data))
+
+    def close(self) -> None:
+        super().close()
+        self._flush_style()
 
 
 def _parse_language_html(value: str) -> _HtmlLanguageExtractor:

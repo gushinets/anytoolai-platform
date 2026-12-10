@@ -300,6 +300,69 @@ def test_deployed_prepaid_format_metadata_and_authored_content(
     assert exc.value.reason.startswith("language_mismatch:text:")
 
 
+@pytest.mark.parametrize("output_format", ["html", "markdown"])
+@pytest.mark.parametrize(
+    "language,body,foreign",
+    [
+        ("en", PAYMENT, "Por favor confirme la moneda del pago."),
+        (
+            "ru",
+            "Пожалуйста подтвердите согласованные условия оплаты.",
+            "Please confirm the payment terms agreed for the project.",
+        ),
+        (
+            "es",
+            "Por favor confirme las condiciones acordadas del pago.",
+            "Please confirm the payment terms agreed for the project.",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "style_attr",
+    [
+        "color: red;",
+        "font-family: Arial, sans-serif;",
+        "font-family: 'Times New Roman';",
+        "margin:0 auto; padding:12px 24px;",
+        "margin: 0 0 10px;",
+        "color: rgb(0, 0, 0);",
+        "font: italic 600 14px/1.5 'Times New Roman', serif; color: rgba(0, 0, 0, 0.8);",
+    ],
+)
+def test_deployed_prepaid_css_metadata_and_authored_controls(
+    live_registry, output_format, language, body, foreign, style_attr,
+):
+    valid = f'<p style="{style_attr}">{body}</p>'
+    _validate_mapped_language(
+        live_registry, PATHS[-1], body, valid, explicit=language, output_format=output_format,
+    )
+    stylesheet_valid = (
+        f"<style>p {{ {style_attr} }}</style><p>{body}</p>"
+    )
+    _validate_mapped_language(
+        live_registry,
+        PATHS[-1],
+        body,
+        stylesheet_valid,
+        explicit=language,
+        output_format=output_format,
+    )
+    escaped_foreign = f"\\{ord(foreign[0]):x} {foreign[1:]}"
+    for rejected in (
+        f'<p style="{style_attr} content: \'{foreign}\';">{body}</p>',
+        f'<p style="content: \'{escaped_foreign}\';">{body}</p>',
+        f'<p style="/* {foreign} */ {style_attr}">{body}</p>',
+        f'<style>p::after {{ content: "{foreign}"; }}</style><p>{body}</p>',
+        f"<style>/* {foreign} */ p {{ {style_attr} }}</style><p>{body}</p>",
+    ):
+        with pytest.raises(StructuredOutputValidationError) as exc:
+            _validate_mapped_language(
+                live_registry, PATHS[-1], body, rejected,
+                explicit=language, output_format=output_format,
+            )
+        assert exc.value.reason.startswith("language_mismatch:text:")
+
+
 @pytest.mark.parametrize("path", PATHS)
 @pytest.mark.parametrize("delimiters", ['""', "“”", "«»", "„“"])
 @pytest.mark.parametrize(

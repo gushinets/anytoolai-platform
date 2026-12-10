@@ -313,8 +313,8 @@ export const proposalAiDefinition: ProductDefinition<ProposalAIValues, ProposalA
   validate,
   normalizeValues,
   languageCorrection: {
-    detect_gaps: { field: "profileLanguage", dependsOn: ["freelancerPositioning", "profileLanguage"] },
-    compose_persuasive_text: { field: "language", dependsOn: ["taskText", "language"] },
+    detect_gaps: { field: "profileLanguage", dependsOn: ["taskText", "freelancerPositioning", "profileLanguage"] },
+    compose_persuasive_text: { field: "language", dependsOn: ["taskText", "freelancerPositioning", "language", "profileLanguage"] },
   },
   parseInputValues,
   recoverLegacyInput,
