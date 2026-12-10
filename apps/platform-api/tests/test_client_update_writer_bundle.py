@@ -1089,11 +1089,54 @@ def test_prepaid_metadata_mapping_preserves_canonical_duplicate_and_raw_context(
     [
         ("en", "html", "<p>Please confirm the payment currency.</p>", True),
         (
+            "en", "html",
+            '<p lang="en" class="message primary" id="payment-request">'
+            "Please confirm the payment terms agreed for the project.</p>",
+            True,
+        ),
+        (
             "ru", "html",
-            "<p><strong>Пожалуйста подтвердите согласованные условия оплаты.</strong></p>",
+            '<p lang="ru" style="font-weight: bold; color: red;" data-testid="payment-message">'
+            "<strong>Пожалуйста подтвердите согласованные условия оплаты.</strong></p>",
+            True,
+        ),
+        (
+            "es", "html",
+            '<p class="message">Por favor confirme las condiciones acordadas del pago.</p>',
+            True,
+        ),
+        (
+            "es", "html",
+            '<p style="color: red; content: &quot;Por favor confirme el pago.&quot;;">'
+            "Por favor confirme las condiciones acordadas del pago.</p>",
+            True,
+        ),
+        (
+            "es", "markdown",
+            '<p lang="es" class="message">'
+            "Por favor confirme las condiciones acordadas del pago.</p>",
             True,
         ),
         ("es", "markdown", "**Por favor confirme las condiciones acordadas del pago.**", True),
+        (
+            "en", "html",
+            '<p title="Please confirm the agreed payment terms.">'
+            "Please confirm the payment currency.</p>"
+            "<!-- Please confirm the agreed terms before we begin. -->",
+            True,
+        ),
+        (
+            "ru", "markdown",
+            "Пожалуйста подтвердите согласованные условия оплаты.\n\n"
+            '[ref]: https://example.com "Пожалуйста подтвердите условия оплаты."',
+            True,
+        ),
+        (
+            "ru", "markdown",
+            "Пожалуйста подтвердите согласованные условия оплаты.\n\n"
+            "![`Пожалуйста подтвердите условия оплаты.`](https://example.com/icon.png)",
+            True,
+        ),
         (
             "en", "html",
             "<p>Please confirm the payment currency.</p>"
@@ -1108,6 +1151,36 @@ def test_prepaid_metadata_mapping_preserves_canonical_duplicate_and_raw_context(
         ),
         (
             "en", "html",
+            '<p aria-label="Por favor confirme la moneda del pago.">'
+            "Please confirm the payment currency.</p>",
+            False,
+        ),
+        (
+            "en", "html",
+            '<p data-note="Por favor confirme la moneda del pago.">'
+            "Please confirm the payment currency.</p>",
+            False,
+        ),
+        (
+            "en", "html",
+            '<p style="content: &quot;Por favor confirme la moneda del pago.&quot;;">'
+            "Please confirm the payment currency.</p>",
+            False,
+        ),
+        (
+            "en", "html",
+            '<p lang="Por favor confirme la moneda del pago.">'
+            "Please confirm the payment currency.</p>",
+            False,
+        ),
+        (
+            "en", "html",
+            '<p>Please confirm the payment currency.</p>'
+            '<img src="https://example.com/icon.png" alt="Por favor confirme la moneda del pago.">',
+            False,
+        ),
+        (
+            "en", "html",
             "<p>Please confirm the payment currency.</p>"
             "<template>Por favor, confirme la moneda del pago.</template>",
             False,
@@ -1116,6 +1189,55 @@ def test_prepaid_metadata_mapping_preserves_canonical_duplicate_and_raw_context(
             "en", "markdown",
             "Please confirm the payment currency.\n\n"
             '[ref]: https://example.com "Por favor confirme la moneda del pago."',
+            False,
+        ),
+        (
+            "en", "markdown",
+            "Please confirm the payment currency.\n\n"
+            '[ref]: https://example.com "Please confirm the currency."\n'
+            '[ref]: https://example.com "Por favor confirme la moneda del pago."',
+            False,
+        ),
+        (
+            "en", "markdown",
+            "Please confirm the payment currency.\n\n"
+            '<p lang="en" title="Por favor confirme la moneda del pago.">'
+            "Please confirm the agreed payment terms.</p>",
+            False,
+        ),
+        (
+            "en", "markdown",
+            "Please confirm the payment currency.\n\n"
+            "```text Por favor confirme la moneda del pago.\n100 EUR\n```",
+            False,
+        ),
+        (
+            "en", "markdown",
+            "Please confirm the payment currency.\n\n"
+            "[Please confirm the agreed terms](https://example.com "
+            '"Por favor confirme la moneda del pago.")',
+            False,
+        ),
+        (
+            "en", "markdown",
+            "Please confirm the payment currency.\n\n"
+            "![`Por favor confirme la moneda del pago.`](https://example.com/icon.png)",
+            False,
+        ),
+        (
+            "en", "markdown",
+            "Please confirm the payment currency.\n\n"
+            "![Please confirm the "
+            '[terms](https://example.com "Por favor confirme la moneda del pago.")]'
+            "(https://example.com/icon.png)",
+            False,
+        ),
+        (
+            "en", "html",
+            "<p>Please confirm the payment currency.</p><!-- "
+            + "".join(f"&#{ord(char)};" if char.isalpha() else char
+                      for char in "Por favor confirme la moneda del pago.")
+            + " -->",
             False,
         ),
         (

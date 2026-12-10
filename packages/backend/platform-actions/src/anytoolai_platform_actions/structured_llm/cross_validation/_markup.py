@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from html import unescape
 from html.parser import HTMLParser
 from typing import Any
 
 from anytoolai_platform_core.common.authored_text import has_authored_text
 from markdown_it import MarkdownIt
+from markdown_it.common.utils import unescapeAll
 
 # A hand-rolled tag-name allowlist keeps missing real constructs (svg/math, custom
 # elements like <x-card>, comments, doctypes) no matter how many names get added, and a
@@ -291,6 +293,163 @@ def _reader_text(value: str, text_format: Any, *, skip_code: bool = False) -> st
     # plain_text / omitted: copied to the client literally, never parsed. Disallowed markup is
     # a separate check (`_has_disallowed_plain_text_markup`).
     return value
+
+
+# The format grammar assigns roles to metadata; an attribute value is not
+# exempt merely because it is inside a tag. Unknown and free-text values
+# (including title, alt, aria-label and data attributes) remain authored.
+_MARKUP_IDENTIFIER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]*")
+_IDENTIFIER_LIST_ATTRIBUTES = frozenset({
+    "class", "rel", "role", "headers", "aria-labelledby", "aria-describedby",
+})
+_IDENTIFIER_ATTRIBUTES = frozenset({
+    "id", "for", "name", "dir", "target", "scope", "charset", "encoding", "data-testid",
+})
+_LOCALE_METADATA = re.compile(r"[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*")
+_URL_ATTRIBUTES = frozenset({"href", "src", "action", "cite", "poster"})
+_TYPE_METADATA = re.compile(r"[A-Za-z0-9_.+-]+(?:/[A-Za-z0-9_.+-]+)?")
+_SCALAR_METADATA_PATTERNS = {
+    "lang": _LOCALE_METADATA, "xml:lang": _LOCALE_METADATA, "type": _TYPE_METADATA,
+}
+_CSS_SCALAR = re.compile(r"[-A-Za-z_][A-Za-z0-9_-]*|#[0-9A-Fa-f]+|[-+]?(?:\d*\.)?\d+[A-Za-z%]*")
+_CSS_SIMPLE_DECLARATION = re.compile(
+    r"\s*[-A-Za-z_][A-Za-z0-9_-]*\s*:\s*"
+    rf"(?:{_CSS_SCALAR.pattern}|(?P<literal>\"[^\"\\]*\"|'[^'\\]*'))"
+    r"\s*(?:;|$)"
+)
+
+
+def _style_language_parts(value: str) -> tuple[str, ...]:
+    # shortcut: recognize simple scalar and literal declarations only;
+    # unclassified CSS is retained in full rather than silently stripped.
+    position = 0
+    parts: list[str] = []
+    while position < len(value):
+        match = _CSS_SIMPLE_DECLARATION.match(value, position)
+        if match is None:
+            return (value,) if value[position:].strip() else tuple(parts)
+        if literal := match.group("literal"):
+            parts.append(literal[1:-1])
+        position = match.end()
+    return tuple(parts)
+
+
+def _is_markup_metadata(name: str, value: str) -> bool:
+    if pattern := _SCALAR_METADATA_PATTERNS.get(name):
+        return pattern.fullmatch(value) is not None
+    if name in _IDENTIFIER_LIST_ATTRIBUTES:
+        return all(_MARKUP_IDENTIFIER.fullmatch(token) for token in value.split())
+    if name in _IDENTIFIER_ATTRIBUTES:
+        return _MARKUP_IDENTIFIER.fullmatch(value) is not None
+    if name in _URL_ATTRIBUTES:
+        return bool(value) and not any(char.isspace() for char in value)
+    return False
+
+
+class _HtmlLanguageExtractor(_HtmlTextExtractor):
+    """Reader text plus every authored channel of the parsed serialization."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.all_parts: list[str] = []
+        self.extra_parts: list[str] = []
+
+    def _authored_boundary(self, tag: str) -> None:
+        if tag in _LINE_BREAK_ELEMENTS or tag in _NON_RENDERED_ELEMENTS:
+            self.all_parts.append("\n")
+
+    def handle_starttag(self, tag: str, attrs: Any) -> None:
+        super().handle_starttag(tag, attrs)
+        self._authored_boundary(tag)
+        for name, value in attrs:
+            if not value or _is_markup_metadata(name, value):
+                continue
+            self.extra_parts.extend(_style_language_parts(value) if name == "style" else (value,))
+
+    def handle_endtag(self, tag: str) -> None:
+        super().handle_endtag(tag)
+        self._authored_boundary(tag)
+
+    def handle_data(self, data: str) -> None:
+        super().handle_data(data)
+        # HTMLParser leaves character references in script/style data literal.
+        self.all_parts.append(unescape(data) if self.cdata_elem else data)
+
+    def handle_comment(self, data: str) -> None:
+        self.extra_parts.append(unescape(data))
+
+    def handle_decl(self, decl: str) -> None:
+        if decl.lower().split() != ["doctype", "html"]:
+            self.extra_parts.append(unescape(decl))
+
+    def unknown_decl(self, data: str) -> None:
+        self.extra_parts.append(unescape(data))
+
+    def handle_pi(self, data: str) -> None:
+        self.extra_parts.append(unescape(data))
+
+
+def _parse_language_html(value: str) -> _HtmlLanguageExtractor:
+    extractor = _HtmlLanguageExtractor()
+    extractor.feed(value)
+    extractor.close()
+    return extractor
+
+
+def _markdown_image_parts(tokens: Any, env: dict[str, Any]) -> list[str]:
+    parts: list[str] = []
+    for token in tokens:
+        if token.type == "image" and token.children:
+            # CommonMark's image-alt renderer omits inline code and nested
+            # attributes. Read its parsed inline content before that loss.
+            rendered = _HTML_RENDERER.renderer.renderInline(
+                token.children, _HTML_RENDERER.options, env,
+            )
+            image = _parse_language_html(rendered)
+            content = "".join(image.all_parts)
+            if content and content != _HTML_RENDERER.renderer.renderInlineAsText(
+                token.children, _HTML_RENDERER.options, env,
+            ):
+                parts.append(content)
+            parts.extend(image.extra_parts)
+        if token.children:
+            parts.extend(_markdown_image_parts(token.children, env))
+    return parts
+
+
+def _language_views(value: str, text_format: Any) -> tuple[str, ...]:
+    """Check readable text and all authored content, never raw markup syntax.
+
+    Markdown rendering preserves its rendered body and raw HTML; definitions
+    (including duplicates), fence info and image descendants lost by rendering
+    are source-only content. The artifact itself is never rewritten.
+    """
+    if text_format not in ("html", "markdown"):
+        return (value,)
+    extras: list[str] = []
+    if text_format == "markdown":
+        env: dict[str, Any] = {}
+        tokens = _HTML_RENDERER.parse(value, env)
+        for label, reference in (
+            *env.get("references", {}).items(),
+            *((ref["label"], ref) for ref in env.get("duplicate_refs", [])),
+        ):
+            if not _MARKUP_IDENTIFIER.fullmatch(label):
+                extras.append(unescapeAll(label))
+            if reference["title"]:
+                extras.append(reference["title"])
+        for token in tokens:
+            if token.type == "fence":
+                info = unescapeAll(token.info).strip().split(maxsplit=1)
+                if info and not _MARKUP_IDENTIFIER.fullmatch(info[0]):
+                    extras.append(info[0])
+                extras.extend(info[1:])
+        extras.extend(_markdown_image_parts(tokens, env))
+        value = _HTML_RENDERER.renderer.render(tokens, _HTML_RENDERER.options, env)
+    extractor = _parse_language_html(value)
+    reader = "".join(extractor.parts)
+    authored = "\n".join(("".join(extractor.all_parts), *extractor.extra_parts, *extras))
+    return tuple(dict.fromkeys((reader, authored)))
 
 
 def _has_visible_text(value: str, text_format: Any) -> bool:

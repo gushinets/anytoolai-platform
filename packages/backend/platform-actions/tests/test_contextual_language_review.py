@@ -414,25 +414,29 @@ def test_notice_only_never_treats_other_json_category_types_as_recovery(category
 
 def test_formatted_result_pending_review_covers_both_distinct_views():
     source = "Please use the requested standard WCAG 2.2 AA."
-    text = "<p>Please confirm the requested standard: WCAG 2.2 AA.</p>"
+    text = (
+        '<p title="Please confirm the agreed terms.">'
+        "Please confirm the requested standard: WCAG 2.2 AA.</p>"
+    )
     with pytest.raises(ContextualReviewRequired) as exc:
         _require_result_language(text, "html", {"notes": source}, "en")
     assert {item.fragment for item in exc.value.literals} == {"WCAG 2.2 AA"}
     assert [item.text for item in exc.value.literals] == [
-        text,
         "\nPlease confirm the requested standard: WCAG 2.2 AA.\n",
+        "\nPlease confirm the requested standard: WCAG 2.2 AA.\n\nPlease confirm the agreed terms.",
     ]
 
 
-def test_formatted_result_hard_reader_error_precedes_pending_raw_review():
+def test_formatted_result_hard_hidden_content_error_precedes_pending_reader_review():
     source = "Please use the requested standard WCAG 2.2 AA."
     encoded = "".join(
         f"&#{ord(char)};" if char.isalpha() else char
         for char in "Por favor confirme la moneda del pago."
     )
-    text = f"<p>Please confirm the requested standard: WCAG 2.2 AA.</p><p>{encoded}</p>"
+    reader = "Please confirm the requested standard: WCAG 2.2 AA."
+    text = f"<p>{reader}</p><!-- {encoded} -->"
     with pytest.raises(ContextualReviewRequired):
-        require_language(text, "en", field="text", sources=(source,))
+        require_language(reader, "en", field="text", sources=(source,))
     with pytest.raises(StructuredOutputValidationError) as exc:
         _require_result_language(text, "html", {"notes": source}, "en")
     assert type(exc.value) is StructuredOutputValidationError

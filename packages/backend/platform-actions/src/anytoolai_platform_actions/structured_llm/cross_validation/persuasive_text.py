@@ -15,7 +15,7 @@ from ._markup import (
     _has_html_tag,
     _has_list,
     _has_visible_text,
-    _reader_text,
+    _language_views,
 )
 from ._shared import (
     _coerce_integer_valued,
@@ -162,11 +162,10 @@ def _compile_forbidden_pattern(pattern: str) -> re2._Regexp:
 
 
 def _require_result_language(text: str, text_format: Any, context: Any, expected: str) -> None:
-    # Artifacts and Copy deliver the raw text verbatim. Retain the format-reader
-    # check for callers that interpret Markdown/HTML, but never let it hide raw text.
+    # Copy also delivers source-only authored content, not just the reader view.
     sources = tuple(_context_strings(context))
     reviews: list[ContextualReviewRequired] = []
-    for view in dict.fromkeys((text, _reader_text(text, text_format))):
+    for view in _language_views(text, text_format):
         try:
             require_language(view, expected, field="text", sources=sources)
         except ContextualReviewRequired as exc:

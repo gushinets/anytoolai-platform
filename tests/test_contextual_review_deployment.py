@@ -213,7 +213,7 @@ def test_deployed_contextual_gate(
     )
 
 
-def _validate_mapped_language(registry, path, source, text, explicit=None):
+def _validate_mapped_language(registry, path, source, text, explicit=None, output_format=None):
     product, workflow_id, index, policy = path
     workflow = registry.get_workflow(workflow_id)
     step = workflow.steps[index]
@@ -227,6 +227,8 @@ def _validate_mapped_language(registry, path, source, text, explicit=None):
         }
         if explicit:
             values["constraints"] = {"language": explicit}
+        if output_format:
+            values.setdefault("constraints", {})["output_format"] = output_format
     else:
         values = {
             "result_contract": "proposal_ai.field_errors_v1",
@@ -268,6 +270,34 @@ PAYMENT = "Please confirm the agreed payment terms before starting the project."
 FOREIGN_REQUEST = (
     "Le solicito que pague el anticipo antes de que comience a trabajar en el proyecto."
 )
+
+
+@pytest.mark.parametrize("output_format", ["html", "markdown"])
+@pytest.mark.parametrize(
+    "language,body",
+    [
+        ("en", PAYMENT),
+        ("ru", "Пожалуйста подтвердите согласованные условия оплаты."),
+        ("es", "Por favor confirme las condiciones acordadas del pago."),
+    ],
+)
+def test_deployed_prepaid_format_metadata_and_authored_content(
+    live_registry, output_format, language, body,
+):
+    valid = f'<p lang="{language}" class="message" style="color: red;">{body}</p>'
+    foreign = (
+        "Por favor confirme la moneda del pago." if language != "es"
+        else "Please confirm the agreed payment terms before starting the project."
+    )
+    _validate_mapped_language(
+        live_registry, PATHS[-1], body, valid, explicit=language, output_format=output_format,
+    )
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        _validate_mapped_language(
+            live_registry, PATHS[-1], body, f"{valid}<!-- {foreign} -->",
+            explicit=language, output_format=output_format,
+        )
+    assert exc.value.reason.startswith("language_mismatch:text:")
 
 
 @pytest.mark.parametrize("path", PATHS)

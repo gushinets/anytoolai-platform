@@ -1141,3 +1141,55 @@ diff (SHA-256 20d5d8b2f3e5c83d809c7859fc8d2248e845da6f82bae459b2d00592c0f059ac):
   evidence archives are to be attached to the authorized Linear
   comment after committing the tested source. New remote CI is
   pending push; no actual production deployment performed.
+
+### Review round 20 — format-aware authored evidence
+
+Confirmed on 255baee2 using the real Prepaid mapping: EN/RU HTML lang
+attributes and ES class metadata cause false language rejection in the raw
+serialization view, while the reader view accepts them. Round 19 covered
+plain tags and rejection of hidden text, not legitimate metadata. Approved
+scope: keep the detector and public formats unchanged; extract author-bearing
+content structurally in the existing markup layer, retaining both the reader
+view and a complete content view. Exclude only syntactically identified
+markup and typed metadata; check comments, non-rendered text, human-bearing
+attributes and Markdown reference/fence content. Preserve raw artifact and
+Copy behavior and hard error precedence. Verify paired controls on the real
+workflow, all prior regressions and both browser smoke suites; no paid live
+calls. Commit and push to the existing PR.
+
+Implementation:
+- Plain text remains exactly the existing language input. HTML/Markdown
+  share a structural content projection based on HTMLParser and the
+  existing CommonMark renderer. The two views cover reader text and
+  all author-bearing source fields without using tag or attribute syntax
+  as language evidence. Comments, hidden element content, decoded text,
+  unknown/free-text attributes and Markdown source-only fields are
+  retained. Reference definitions include duplicates; image descendants
+  are read before the renderer discards inline code or nested attributes.
+- Typed identifier/locale/URL/MIME metadata is structural by its role
+  and value grammar, not by language. Simple CSS scalar declarations are
+  metadata; quoted literals are checked. More complex unclassified CSS
+  remains content rather than being silently exempted. No new dependency,
+  detector, prompt, schema or UI change. The stored/copied serialization
+  is unchanged; hard rejection still precedes contextual review.
+- Final targeted checks: 35 real API/worker, effective deployed-mapping
+  and contextual-format tests; 577 neighboring A06/markup/placeholder
+  tests. Positive/negative cases include EN/RU/ES HTML and Markdown,
+  metadata, plain and encoded foreign comments, hidden blocks, attribute
+  text and invalid locale metadata, CSS text values, unused/duplicate
+  references, link titles, fence metadata and nested image content.
+  Attached-artifact UI/Copy test passed.
+- Both archived live sets replayed without provider calls: 98 texts
+  and 104 gap descriptions. Both complete browser suites passed on
+  final imported source hashes (ProposalAI 12/12, Client Update Writer
+  7/7); the earlier iteration passed too. Isolated ledger: 88 fake calls,
+  no live calls, temporary services stopped. Doctor, config, architecture,
+  docs and generated docs passed with local LiteLLM cost map.
+- Historical regression run: 8,198 passed, 12 skipped, 435 deselected.
+  Four runner failures are the same baseline environment failures
+  recorded in round 19. Two review subprocess cases initially lacked
+  the local source import path; both passed on the targeted rerun
+  (8,200 successful cases total across that set). The broad run began
+  before the final image-source supplement; the affected 35 workflow
+  cases and 577 A06/markup cases above were rerun on final sources.
+  No new functional failure. No new paid acceptance series.
