@@ -1,12 +1,12 @@
 import { expect, it } from "vitest";
-import { LOCALES } from "../src/i18n";
+import { OUTPUT_LANGUAGES } from "../src/products/shared/outputLanguages";
 import { proposalAiDefinition, type ProposalAIValues } from "../src/products/proposalAi/ProposalAIProduct";
 
 const values: ProposalAIValues = { taskText: "\u0085Write a landing page.\u001f", freelancerPositioning: " I write landing pages. ", tone: "firm", language: "auto", profileLanguage: "auto" };
 const wire = proposalAiDefinition.toInput(values);
 
-it.each(["auto", ...LOCALES] as const)("recovers normalized submitted values with %s language", (language) => {
-  const submitted = { ...values, language, profileLanguage: language === "es" ? "ru" as const : "es" as const };
+it.each(["auto", ...OUTPUT_LANGUAGES] as const)("recovers normalized submitted values with %s language", (language) => {
+  const submitted = { ...values, language, profileLanguage: language === "nl" ? "tr" as const : "nl" as const };
   const input = proposalAiDefinition.toInput(submitted);
   const savedInput = structuredClone(input);
   const recovered = proposalAiDefinition.parseInputValues?.(input);
@@ -49,7 +49,7 @@ it("counts Unicode code points consistently with submission validation", () => {
   expect(proposalAiDefinition.parseInputValues?.(input)?.taskText).toBe(input.task_text);
 });
 
-it.each(["auto", ...LOCALES] as const)("adds only the contract to legacy %s input without mutating it", language => {
+it.each(["auto", ...OUTPUT_LANGUAGES] as const)("adds only the contract to legacy %s input without mutating it", language => {
   const compatible = proposalAiDefinition.toInput({ ...values, language });
   const legacy = { ...compatible };
   delete legacy.result_contract;

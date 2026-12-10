@@ -1057,6 +1057,22 @@ def _mask_embedded_quotes(
     return independent
 
 
+def _collect_source_grounding(
+    source_texts: Sequence[str],
+    literal: str,
+) -> tuple[tuple[str, ...], tuple[LiteralSourceSpan, ...]]:
+    matches: list[str] = []
+    source_spans: list[LiteralSourceSpan] = []
+    for source in source_texts:
+        spans = tuple(_grounded_human_spans(source, literal))
+        if spans:
+            source_spans.extend(
+                LiteralSourceSpan(len(matches), left, right) for left, right in spans
+            )
+            matches.append(source)
+    return tuple(matches), tuple(source_spans)
+
+
 def _build_short_fragment_literal(
     *,
     field: str,
@@ -1067,6 +1083,7 @@ def _build_short_fragment_literal(
     start: int,
     boundaries: Sequence[int | None],
     output_opaque: Sequence[tuple[int, int]],
+    source_texts: Sequence[str],
     reason: str,
 ) -> DisputedLiteral:
     (word_start, word_end, literal), *_ = _word_spans(span)
@@ -1080,18 +1097,19 @@ def _build_short_fragment_literal(
         or _overlaps_opaque(raw_start, raw_end, output_opaque)
     ):
         raise _cross_validation_error(reason)
+    matches, source_spans = _collect_source_grounding(source_texts, literal)
     return DisputedLiteral(
         field,
         expected,
         text,
         literal,
-        (),
+        matches,
         authored,
         literal_start,
         literal_end,
         raw_start,
         raw_end,
-        (),
+        source_spans,
         review_kind="short_fragment",
     )
 
@@ -1124,15 +1142,7 @@ def _build_grounded_literal(
     ):
         raise _cross_validation_error(reason)
     # Human identity is canonical, but provenance is always in the raw text.
-    matches: list[str] = []
-    source_spans: list[LiteralSourceSpan] = []
-    for source in source_texts:
-        spans = tuple(_grounded_human_spans(source, literal))
-        if spans:
-            source_spans.extend(
-                LiteralSourceSpan(len(matches), left, right) for left, right in spans
-            )
-            matches.append(source)
+    matches, source_spans = _collect_source_grounding(source_texts, literal)
     if not matches:
         raise _cross_validation_error(reason)
     return DisputedLiteral(
@@ -1140,13 +1150,13 @@ def _build_grounded_literal(
         expected,
         text,
         literal,
-        tuple(matches),
+        matches,
         authored,
         literal_start,
         literal_end,
         raw_start,
         raw_end,
-        tuple(source_spans),
+        source_spans,
     )
 
 
@@ -1181,13 +1191,12 @@ def require_language(
         end: int,
         *,
         fragment: bool = False,
-        check_unconfirmed: bool = False,
     ) -> None:
         span = "".join(projected[start:end])
         if _low_information(span):
             return
         if not _span_conflicts(span, expected, fragment=fragment):
-            if not (check_unconfirmed and _unconfirmed_short_fragment(span, expected)):
+            if not _unconfirmed_short_fragment(span, expected):
                 return
             pending.append(
                 _build_short_fragment_literal(
@@ -1199,6 +1208,7 @@ def require_language(
                     start=start,
                     boundaries=boundaries,
                     output_opaque=output_opaque,
+                    source_texts=source_texts,
                     reason=reason,
                 )
             )
@@ -1232,26 +1242,18 @@ def require_language(
     # Analyze independent clauses before their containing passage, then require
     # positive authored-language evidence after excluding *provisional* literals.
     # Those exclusions become valid only if the executor confirms every item.
-    seen_opening = False
     for start, end in _passage_spans(authored):
         passage = authored[start:end]
         if _low_information(passage):
             continue
-        is_opening = not seen_opening
-        seen_opening = True
         clauses = [
             (start + left, start + right) for left, right in _clause_spans(passage)
             if not _low_information(passage[left:right])
         ]
         if len(clauses) > 1:
-            for clause_idx, (left, right) in enumerate(clauses):
-                check_span(
-                    left,
-                    right,
-                    fragment=True,
-                    check_unconfirmed=is_opening and clause_idx == 0,
-                )
-        check_span(start, end, check_unconfirmed=True)
+            for left, right in clauses:
+                check_span(left, right, fragment=True)
+        check_span(start, end)
     remaining = "".join(projected)
     if _low_information(remaining) or not _matches_language(_identify(remaining), expected):
         raise _cross_validation_error(reason)

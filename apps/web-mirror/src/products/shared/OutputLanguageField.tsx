@@ -1,13 +1,18 @@
 import { Select } from "@anytoolai/shared-ui";
 import { FieldErrorMessage } from "../../components/FieldErrorMessage";
 import type { FieldError } from "../runtime/fieldValidation";
-import { LOCALES, LOCALE_NAMES, type Locale } from "../../i18n";
+import {
+  isExplicitOutputLanguage,
+  OUTPUT_LANGUAGE_NAMES,
+  OUTPUT_LANGUAGES,
+  type ExplicitOutputLanguage,
+} from "./outputLanguages";
 
 export const AUTO_LANGUAGE = "auto";
-export type OutputLanguage = typeof AUTO_LANGUAGE | Locale;
+export type OutputLanguage = typeof AUTO_LANGUAGE | ExplicitOutputLanguage;
 
 export function isOutputLanguage(value: unknown): value is OutputLanguage {
-  return value === AUTO_LANGUAGE || (typeof value === "string" && (LOCALES as readonly string[]).includes(value));
+  return value === AUTO_LANGUAGE || isExplicitOutputLanguage(value);
 }
 
 type Props = {
@@ -33,7 +38,7 @@ export function OutputLanguageField({ id, label, autoLabel, help, value, disable
           if (isOutputLanguage(event.target.value)) onChange(event.target.value);
         }}>
         <option value={AUTO_LANGUAGE}>{autoLabel}</option>
-        {LOCALES.map(code => <option key={code} value={code}>{LOCALE_NAMES[code]}</option>)}
+        {OUTPUT_LANGUAGES.map(code => <option key={code} value={code} lang={code}>{OUTPUT_LANGUAGE_NAMES[code]}</option>)}
       </Select>
       <p id={`${id}-help`} className={helpClassName}>{help}</p>
       <FieldErrorMessage id={`${id}-error`} className={errorClassName} label={label} error={error} />

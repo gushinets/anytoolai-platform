@@ -63,11 +63,17 @@ def review_rejected() -> StructuredOutputValidationError:
     )
 
 
-def _required_roles(expected: int | Sequence[DisputedLiteral]) -> tuple[str, ...]:
+def _allowed_roles(expected: int | Sequence[DisputedLiteral]) -> tuple[frozenset[str], ...]:
     if isinstance(expected, int):
-        return ("neutral_data",) * expected
+        return (frozenset(("neutral_data",)),) * expected
     return tuple(
-        "expected_language" if item.review_kind == "short_fragment" else "neutral_data"
+        (
+            frozenset(("expected_language", "neutral_data"))
+            if item.sources and item.source_spans
+            else frozenset(("expected_language",))
+        )
+        if item.review_kind == "short_fragment"
+        else frozenset(("neutral_data",))
         for item in expected
     )
 
@@ -82,8 +88,8 @@ def require_affirmative_review(raw: str, expected: int | Sequence[DisputedLitera
             result[key] = value
         return result
 
-    required_roles = _required_roles(expected)
-    count = len(required_roles)
+    allowed_roles = _allowed_roles(expected)
+    count = len(allowed_roles)
     if len(raw) > MAX_REVIEW_CHARS:
         raise review_rejected()
     try:
@@ -102,7 +108,7 @@ def require_affirmative_review(raw: str, expected: int | Sequence[DisputedLitera
             or set(decision) != {"id", "role"}
             or type(decision["id"]) is not int
             or not (0 <= decision["id"] < count)
-            or decision["role"] != required_roles[decision["id"]]
+            or decision["role"] not in allowed_roles[decision["id"]]
             or decision["id"] in ids
         ):
             raise review_rejected()

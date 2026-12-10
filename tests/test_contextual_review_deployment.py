@@ -595,6 +595,108 @@ def test_deployed_short_fragment_greeting_review_gate(
     assert evidence[0]["sources"] == []
 
 
+@pytest.mark.parametrize(("product", "workflow_id", "index", "generation_policy"), PATHS)
+@pytest.mark.parametrize(
+    ("text", "expected_fragment"),
+    [
+        ("Please confirm the payment currency; merci.", "merci"),
+        ("Please confirm the payment currency, Danke, before Friday.", "Danke"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("role", "should_pass"),
+    [
+        ("expected_language", True),
+        ("neutral_data", False),
+        ("authored_text", False),
+        ("uncertain", False),
+    ],
+)
+def test_deployed_short_fragment_closing_and_middle_clauses_require_review(
+    live_registry,
+    product,
+    workflow_id,
+    index,
+    generation_policy,
+    text,
+    expected_fragment,
+    role,
+    should_pass,
+):
+    source_body = "Please request the agreed deposit before starting the project."
+    if product == "proposal_ai":
+        values = {
+            "task_text": source_body,
+            "freelancer_positioning": source_body,
+            "tone": "neutral",
+            "result_contract": "proposal_ai.field_errors_v1",
+            "language": "en",
+            "profile_language": "en",
+        }
+    else:
+        values = {
+            "billing_context": {"notes": source_body, "amount": "100 EUR"},
+            "tone": "neutral",
+            "ui_locale": "en",
+            "constraints": {"language": "en"},
+        }
+    workflow = live_registry.get_workflow(workflow_id)
+    assert workflow is not None
+    step = workflow.steps[index]
+    action = live_registry.get_action_configuration(step.action_config_id)
+    assert action is not None and action.provider_policy_ref == generation_policy
+    mapped = resolve_step_input(
+        input_mapping=step.input_mapping,
+        scenario_input=values,
+        step_outputs={"detect_gaps": {"issues": []}},
+        context={},
+    )
+    if product == "proposal_ai" and index == 0:
+        output = {
+            "issues": [{"category": "experience_gap", "severity": "high", "description": text}]
+        }
+        validator = DetectIssuesByTaxonomyCrossValidator()
+    else:
+        output = {"text": text}
+        validator = PersuasiveTextCrossValidator()
+    gateway = ReviewSpy(output, role)
+    executor = StructuredLlmActionExecutor(
+        config_registry=live_registry,
+        provider_gateway=gateway,
+        output_cross_validators={action.action_type: validator},
+    )
+    request = StructuredLlmActionRequest(
+        tenant_id="tenant",
+        region="default",
+        product_id=product,
+        frontend_id="web_mirror",
+        scenario_session_id="session",
+        job_id="job",
+        workflow_id=workflow_id,
+        workflow_version=workflow.version,
+        step_id=step.step_id,
+        action_run_id="action",
+        action_type=action.action_type,
+        action_config_id=step.action_config_id,
+        input_payload=mapped,
+    )
+    if should_pass:
+        result = asyncio.run(executor.execute(request, session=None))
+        assert result.structured_output == output
+    else:
+        with pytest.raises(StructuredOutputValidationError) as exc:
+            asyncio.run(executor.execute(request, session=None))
+        assert exc.value.reason == "contextual_language_review_not_confirmed"
+    generated, reviewed = gateway.requests
+    assert generated.call_purpose == "generation"
+    assert reviewed.call_purpose == CONTEXTUAL_REVIEW_PURPOSE
+    evidence = json.loads(reviewed.prompt.split("Evidence JSON:\n", 1)[1])["items"]
+    assert len(evidence) == 1
+    assert evidence[0]["review_kind"] == "short_fragment"
+    assert evidence[0]["fragment"] == expected_fragment
+    assert evidence[0]["sources"] == []
+
+
 @pytest.mark.parametrize("path", PATHS)
 @pytest.mark.parametrize("delimiters", ['""', "“”", "«»", "„“"])
 @pytest.mark.parametrize(

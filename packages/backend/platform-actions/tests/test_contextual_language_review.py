@@ -7,6 +7,7 @@ import pytest
 from anytoolai_platform_actions.structured_llm.contextual_review import (
     ContextualReviewRequired,
     DisputedLiteral,
+    LiteralSourceSpan,
     require_affirmative_review,
 )
 from anytoolai_platform_actions.structured_llm.cross_validation import (
@@ -512,4 +513,40 @@ def test_require_affirmative_review_enforces_mixed_review_kinds() -> None:
     with pytest.raises(StructuredOutputValidationError) as exc:
         require_affirmative_review(swapped, literals)
     assert exc.value.reason == "contextual_language_review_not_confirmed"
+
+
+@pytest.mark.parametrize(
+    ("role", "accepted"),
+    [
+        ("expected_language", True),
+        ("neutral_data", True),
+        ("authored_text", False),
+        ("uncertain", False),
+    ],
+)
+def test_require_affirmative_review_allows_neutral_data_for_source_grounded_short_fragment(
+    role: str,
+    accepted: bool,
+) -> None:
+    literal = DisputedLiteral(
+        field="text",
+        expected="en",
+        text="Please share the files (Figma).",
+        fragment="Figma",
+        sources=("Client uses Figma for mockups.",),
+        evidence_text="Please share the files (Figma).",
+        span_start=24,
+        span_end=29,
+        raw_span_start=24,
+        raw_span_end=29,
+        source_spans=(LiteralSourceSpan(source_index=0, raw_start=12, raw_end=17),),
+        review_kind="short_fragment",
+    )
+    raw = json.dumps({"decisions": [{"id": 0, "role": role}]})
+    if accepted:
+        require_affirmative_review(raw, (literal,))
+    else:
+        with pytest.raises(StructuredOutputValidationError) as exc:
+            require_affirmative_review(raw, (literal,))
+        assert exc.value.reason == "contextual_language_review_not_confirmed"
 

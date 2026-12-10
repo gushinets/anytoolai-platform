@@ -32,6 +32,7 @@ import { simulateBrowserTranslation } from "@anytoolai/shared-ui/test/support/si
 import type { ProductRunEvent } from "../src/products/runtime/productDefinition";
 import { LOCALES } from "../src/i18n";
 import { LOCALE_STORAGE_KEY } from "../src/i18n/localeStorage";
+import { OUTPUT_LANGUAGES } from "../src/products/shared/outputLanguages";
 
 const render = makeRender(PROPOSAL_AI_MESSAGES);
 
@@ -501,11 +502,12 @@ describe("ProposalAI product definition", () => {
     fireEvent.change(screen.getByLabelText(/^Your experience and strengths/), { target: { value: "  Frontend freelancer.\n\n" } });
     const language = screen.getByLabelText("Proposal language") as HTMLSelectElement;
     expect(language.value).toBe("auto");
-    expect(within(language).getAllByRole("option")).toHaveLength(8);
-    fireEvent.change(language, { target: { value: "de" } });
+    expect(within(language).getAllByRole("option")).toHaveLength(OUTPUT_LANGUAGES.length + 1);
+    fireEvent.change(language, { target: { value: "nl" } });
     const profileLanguage = screen.getByLabelText("Language of experience gaps") as HTMLSelectElement;
     expect(profileLanguage.value).toBe("auto");
-    fireEvent.change(profileLanguage, { target: { value: "es" } });
+    expect(within(profileLanguage).getAllByRole("option")).toHaveLength(OUTPUT_LANGUAGES.length + 1);
+    fireEvent.change(profileLanguage, { target: { value: "sv" } });
     fireEvent.click(screen.getByRole("button", { name: "Generate proposal" }));
 
     await waitFor(() => expect(calls.some((call) => call.key === ROUTES.START)).toBe(true));
@@ -515,8 +517,8 @@ describe("ProposalAI product definition", () => {
         task_text: "Build a landing page.",
         freelancer_positioning: "Frontend freelancer.",
         tone: "warm",
-        language: "de",
-        profile_language: "es",
+        language: "nl",
+        profile_language: "sv",
       },
     });
   });

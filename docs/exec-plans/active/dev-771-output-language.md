@@ -1264,3 +1264,25 @@ Implementation:
   - `packages/backend/product-platforms/freelancer-suite/tests/`: **1,770 passed, 0 failed**.
   - `validate-configs`, `validate-architecture`, `validate-docs`, and `generate-docs --check`: passed. No new dependencies or paid live calls.
 
+### Review round 25 — full explicit output-language recovery UI and clause-wide short-fragment review
+
+Confirmed both P2 findings on `e3e032b4`:
+1. `apps/web-mirror/src/products/shared/OutputLanguageField.tsx` aliased `OutputLanguage` and its `<Select>` options to the 7 host UI `LOCALES`, leaving users unable to select non-UI backend-supported languages (such as `nl`, `sv`, `tr`) after `language_source_unresolved`.
+2. `require_language` in `packages/backend/platform-actions/src/anytoolai_platform_actions/structured_llm/cross_validation/_language.py` enabled `check_unconfirmed` only on `is_opening and clause_idx == 0`, allowing unconfirmed 1-word foreign closing and middle clauses (e.g. `Please confirm the payment currency; merci.`, `, Danke,`) to bypass contextual review across Prepaid and both ProposalAI paths.
+
+Implementation:
+- **Decoupled explicit output languages (`outputLanguages.ts`, `OutputLanguageField.tsx`)**:
+  - Added closed 76-code `OUTPUT_LANGUAGE_NAMES` / `OUTPUT_LANGUAGES` / `isExplicitOutputLanguage` (matching `_SUPPORTED_LANGUAGE_CODES` and both product input JSON schemas 1-for-1, using canonical native endonyms with `<option lang={code}>`) while keeping host UI `LOCALES` untouched at 7.
+  - Added schema-drift and cross-layer contract tests in `apps/web-mirror/test/outputLanguage.test.tsx` and `tests/architecture/test_web_renderer_output_contracts.py`, plus non-UI language selection/recovery/replay coverage in `ProposalAIProduct.test.tsx`, `ClientUpdateWriterProduct.test.tsx`, and `proposalAiInputRecovery.test.ts`.
+- **Clause-wide unconfirmed short-fragment review (`_language.py`, `contextual_review.py`, `language_literal_review.v1.md`)**:
+  - Removed the opening-clause-only restriction so every independently separated clause (opening, middle, closing) and independent quote runs `_unconfirmed_short_fragment` uniformly in `require_language`.
+  - Shared `_collect_source_grounding` across `grounded_literal` and `short_fragment` so source-grounded 1-word clauses (e.g. tool/proper names such as `Figma` in `Please share the files (Figma).`) carry exact source provenance and allow `neutral_data` or `expected_language`, while ungrounded `short_fragment` items remain strictly `expected_language`-only (never `neutral_data`) and `grounded_literal` items remain strictly `neutral_data`-only.
+  - Updated `test_same_language_clauses_and_token_joiners_are_preserved` (`Hola, Elena: ...`) with explicit declared-name provenance (`sources=("Client name: Elena.",)`) and added opening/middle/closing clause regression tests across `test_css_language_extraction.py`, `test_contextual_language_review.py`, `test_contextual_review_deployment.py` (all 3 deployed workflow mappings), and `test_client_update_writer_bundle.py` (real Prepaid API/worker).
+- Verification:
+  - Ruff check on all modified Python files: **0 errors**.
+  - Full architecture + platform-actions + deployment + API/worker suite (`tests/architecture/`, `packages/backend/platform-actions/tests/`, `tests/test_contextual_review_deployment.py`, `tests/test_proposal_ai_a06_path.py`, `apps/platform-api/tests/test_client_update_writer_bundle.py`, `apps/platform-api/tests/test_proposal_ai_bundle.py`): **4,959 passed, 7 skipped, 0 failed**.
+  - `packages/backend/product-platforms/freelancer-suite/tests/`: **1,770 passed, 0 failed**.
+  - Frontend `@anytoolai/web-mirror` (`typecheck`, `lint`, `test`, `build`): **43 test files, 1,452 passed, 0 failed**; Next.js production build succeeded.
+  - `doctor`, `validate-configs`, `validate-architecture`, `validate-docs`, and `generate-docs --check`: passed. No new dependencies or paid live calls.
+
+

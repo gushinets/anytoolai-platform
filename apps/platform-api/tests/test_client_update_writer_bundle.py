@@ -1412,6 +1412,21 @@ def test_prepaid_metadata_mapping_preserves_canonical_duplicate_and_raw_context(
             "Merhaba:\n\nPlease send the agreed deposit before work begins.",
             False,
         ),
+        (
+            "en", "plain_text",
+            "Please confirm the payment currency; merci.",
+            False,
+        ),
+        (
+            "en", "plain_text",
+            "Please confirm the payment currency, Danke, before Friday.",
+            False,
+        ),
+        (
+            "en", "plain_text",
+            "Please confirm the payment currency — Danke.",
+            False,
+        ),
     ],
 )
 def test_prepaid_language_guards_the_verbatim_published_format(

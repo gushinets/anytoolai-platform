@@ -1846,10 +1846,14 @@ it("rechecks only actual Prepaid language dependencies after a rejected Auto sou
     expect(language.getAttribute("aria-invalid")).toBe("true");
     expect(submit.disabled).toBe(true);
   }
-  fireEvent.change(language, { target: { value: "en" } });
+  fireEvent.change(language, { target: { value: "nl" } });
   fireEvent.click(submit);
   await screen.findByText(byExactText("Please confirm the payment currency."));
-  expect(calls.filter(call => call.key === routes.START)).toHaveLength(2);
+  const starts = calls.filter(call => call.key === routes.START);
+  expect(starts).toHaveLength(2);
+  const recoveredInput = (JSON.parse(starts[1]!.init.body as string) as { input: Record<string, unknown> }).input;
+  expect(recoveredInput).toMatchObject({ constraints: { language: "nl" } });
+  expect(prepaidRequestDefinition.parseInputValues?.(recoveredInput)?.language).toBe("nl");
 });
 
 it("renders and copies the verbatim formatted Prepaid artifact when attached", async () => {

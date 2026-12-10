@@ -391,13 +391,28 @@ def test_html_cross_block_css_declared_symbols_are_shared_with_inline_style() ->
     assert any("Brand Sans" in view for view in undeclared_font_views), undeclared_font_views
 
 
-@pytest.mark.parametrize("word", ["Hoi", "Hej", "Merhaba", "Danke", "Merci"])
-@pytest.mark.parametrize("template", ["{word}:\n\n{body}", "{word}. {body}", "{word}, {body}"])
-def test_unconfirmed_short_foreign_greetings_route_to_short_fragment_review(
+@pytest.mark.parametrize("word", ["Hoi", "Hej", "Merhaba", "Danke", "merci"])
+@pytest.mark.parametrize(
+    "template",
+    [
+        "{word}:\n\n{body}",
+        "{word}. {body}",
+        "{word}, {body}",
+        "{body}; {word}.",
+        "{body}, {word}.",
+        "{body} — {word}.",
+        "{body} ({word}).",
+        "{prefix}, {word}, {suffix}",
+        '{body}; "{word}".',
+    ],
+)
+def test_unconfirmed_short_foreign_clauses_route_to_short_fragment_review(
     word: str, template: str
 ) -> None:
-    body = "I build accessible landing pages and will share the agreed layout soon."
-    text = template.format(word=word, body=body)
+    body = "Please confirm the payment currency before starting the project"
+    prefix = "Please confirm the payment currency"
+    suffix = "before Friday."
+    text = template.format(word=word, body=body, prefix=prefix, suffix=suffix)
     with pytest.raises(ContextualReviewRequired) as exc:
         require_language(text, "en", field="text")
     assert exc.value.reason.startswith("language_mismatch:text:expected_en;")
@@ -408,6 +423,20 @@ def test_unconfirmed_short_foreign_greetings_route_to_short_fragment_review(
     assert literal.source_spans == ()
     assert literal.text[literal.raw_span_start : literal.raw_span_end] == word
     assert literal.evidence_text[literal.span_start : literal.span_end] == word
+
+
+def test_source_grounded_short_fragment_carries_source_provenance() -> None:
+    source = "Client uses Figma for mockups."
+    text = "Please share the files (Figma)."
+    with pytest.raises(ContextualReviewRequired) as exc:
+        require_language(text, "en", field="text", sources=(source,))
+    (literal,) = exc.value.literals
+    assert literal.review_kind == "short_fragment"
+    assert literal.fragment == "Figma"
+    assert literal.sources == (source,)
+    assert len(literal.source_spans) == 1
+    span = literal.source_spans[0]
+    assert source[span.raw_start : span.raw_end] == "Figma"
 
 
 def test_unconfirmed_short_fragment_alone_fails_closed_without_review() -> None:

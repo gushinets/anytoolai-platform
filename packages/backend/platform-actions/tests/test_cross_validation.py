@@ -2910,27 +2910,29 @@ def test_separated_foreign_clause_never_becomes_copyable(separator: str, tail: s
 
 
 @pytest.mark.parametrize(
-    ("text", "language"),
+    ("text", "language", "sources"),
     [
-        ("Здравствуйте! Уточните, пожалуйста, в какой валюте указана сумма 10. Буду ждать вашего подтверждения в ответе.", "ru"),
-        ("I can develop the integration with Node.js and HubSpot CRM, then deliver PDF/PPTX files.", "en"),
-        ("I will review keyboard use, focus, labels and contrast against WCAG 2.2 AA; the report will include reproduction steps.", "en"),
-        ("Payment is 1,500.50 EUR (50% of the agreed total); the balance is due after delivery.", "en"),
-        ("Hola, Elena: Por favor, abona el anticipo de 15 000 RUB; los datos de pago estarán en una factura aparte.", "es"),
-        ("Please pay the deposit; I'll send payment details in a separate invoice.", "en"),
-        ("I have no Shopify Plus experience; however, I can document limitations.", "en"),
-        ("I will document limitations, risks, and exclusions.", "en"),
-        ("Veuillez confirmer la devise du paiement ; les coordonnées de paiement figureront sur une facture séparée.", "fr"),
-        ("Bitte bestätigen Sie die Währung der Zahlung; die Zahlungsdaten stehen auf einer separaten Rechnung.", "de"),
-        ("Per favore, confermi la valuta del pagamento; i dati di pagamento saranno indicati in una fattura separata.", "it"),
-        ("Por favor, confirme a moeda do pagamento; os dados bancários serão enviados numa fatura separada.", "pt"),
-        ("Kunt u de valuta van de betaling bevestigen; de betalingsgegevens staan op een aparte factuur.", "nl"),
+        ("Здравствуйте! Уточните, пожалуйста, в какой валюте указана сумма 10. Буду ждать вашего подтверждения в ответе.", "ru", ()),
+        ("I can develop the integration with Node.js and HubSpot CRM, then deliver PDF/PPTX files.", "en", ()),
+        ("I will review keyboard use, focus, labels and contrast against WCAG 2.2 AA; the report will include reproduction steps.", "en", ()),
+        ("Payment is 1,500.50 EUR (50% of the agreed total); the balance is due after delivery.", "en", ()),
+        ("Hola, Elena: Por favor, abona el anticipo de 15 000 RUB; los datos de pago estarán en una factura aparte.", "es", ("Client name: Elena.",)),
+        ("Please pay the deposit; I'll send payment details in a separate invoice.", "en", ()),
+        ("I have no Shopify Plus experience; however, I can document limitations.", "en", ()),
+        ("I will document limitations, risks, and exclusions.", "en", ()),
+        ("Veuillez confirmer la devise du paiement ; les coordonnées de paiement figureront sur une facture séparée.", "fr", ()),
+        ("Bitte bestätigen Sie die Währung der Zahlung; die Zahlungsdaten stehen auf einer separaten Rechnung.", "de", ()),
+        ("Per favore, confermi la valuta del pagamento; i dati di pagamento saranno indicati in una fattura separata.", "it", ()),
+        ("Por favor, confirme a moeda do pagamento; os dados bancários serão enviados numa fatura separada.", "pt", ()),
+        ("Kunt u de valuta van de betaling bevestigen; de betalingsgegevens staan op een aparte factuur.", "nl", ()),
     ],
 )
-def test_same_language_clauses_and_token_joiners_are_preserved(text: str, language: str) -> None:
+def test_same_language_clauses_and_token_joiners_are_preserved(
+    text: str, language: str, sources: tuple[str, ...]
+) -> None:
     from anytoolai_platform_actions.structured_llm.cross_validation._language import require_language
 
-    require_language(text, language, field="text")
+    require_language(text, language, field="text", sources=sources)
 
 
 def test_gap_description_rejects_foreign_clause() -> None:
