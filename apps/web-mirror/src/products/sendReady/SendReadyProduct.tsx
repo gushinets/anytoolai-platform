@@ -3,7 +3,6 @@
 import { useRef, useState } from "react";
 import type { PlatformApiClient } from "@anytoolai/ce-kit";
 import { Button } from "@anytoolai/shared-ui";
-import { FieldErrorMessage } from "../../components/FieldErrorMessage";
 import { useProductT } from "../../i18n";
 import type { AttachProps } from "../runtime/attachSession";
 import { collectFieldErrors, type FieldError } from "../runtime/fieldValidation";
@@ -29,15 +28,14 @@ function DiagnosisFields({ values, errors, disabled, onChange }: ProductFieldsPr
     help={t("fields.help")} value={values.sourceText} error={errors.sourceText}
     disabled={disabled} onChange={(value) => onChange("sourceText", value)} />;
 }
-function RewriteFields({ values, errors }: ProductFieldsProps<RewriteValues>) {
+function hasRewriteInputs(values: RewriteValues): boolean {
+  return validSource(values.sourceText) && authored(values.selectedGap);
+}
+function RewriteFields({ values }: ProductFieldsProps<RewriteValues>) {
   const t = useProductT();
   // A rewrite artifact intentionally does not echo the original draft. An attached result can
   // be copied, but cannot be regenerated from an invented or empty source.
-  if (!validSource(values.sourceText) || !authored(values.selectedGap)) return <div className={styles.result}>
-    <p>{t("fields.reattachHint")}</p>
-    <FieldErrorMessage id="send-ready-source-error" error={errors.sourceText} label={t("fields.source")} />
-    <FieldErrorMessage id="send-ready-gap-error" error={errors.selectedGap} label={t("fields.gap")} />
-  </div>;
+  if (!hasRewriteInputs(values)) return <p>{t("fields.reattachHint")}</p>;
   return <div className={styles.result}>
     <section className={styles.section}><h3>{t("fields.source")}</h3><p className={styles.source}>{values.sourceText}</p></section>
     <section className={styles.section}><h3>{t("fields.gap")}</h3><p className={styles.source}>{values.selectedGap}</p></section>
@@ -64,6 +62,7 @@ export const rewriteDefinition: ProductDefinition<RewriteValues, Rewrite> = {
   outputSchema: { schemaRef: "send_ready.rewrite_output_v1", schemaVersion: 1 },
   messageScope: "rewrite",
   emptyValues: { sourceText: "", selectedGap: "" },
+  canStartFromValues: hasRewriteInputs,
   validate: (values) => collectFieldErrors<RewriteValues>([
     ["sourceText", sourceError(values.sourceText)],
     ["selectedGap", authored(values.selectedGap) ? undefined : { code: "required" }],

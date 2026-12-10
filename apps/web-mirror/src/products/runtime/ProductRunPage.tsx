@@ -430,6 +430,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   const [values, setValues] = useState<V>(
     selection.kind === "form" ? initialVisitForm?.values ?? definition.emptyValues : definition.emptyValues,
   );
+  const canStartFromValues = definition.canStartFromValues?.(values) ?? true;
   const valuesRef = useLatest(values);
   const initialRejection = selection.kind === "form" ? initialVisitForm?.rejectedInput ?? null : null;
   const rejectedInputRef = useRef(initialRejection);
@@ -1239,6 +1240,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     // can't bypass it and mint a doomed prepared start/Idempotency-Key that only loops the user on
     // the same failure.
     if (
+      !canStartFromValues ||
       boot.kind !== "ready" ||
       startInFlightRef.current ||
       phase.kind === "submitting" ||
@@ -1303,37 +1305,45 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     submitCurrentValues();
   }
 
-  function handleRetry() {
-    if (phase.kind !== "retryable-error") {
-      return;
-    }
+  // The same resolution governs whether Retry is offered and what it does. Recovery
+  // can continue without editable values; starting from the form cannot.
+  function resolveRetryAction(): (() => void) | undefined {
+    if (phase.kind !== "retryable-error") return undefined;
     if (recoveryState.failed || phase.reason === "savedOperationPending") {
-      window.location.reload();
-      return;
+      return () => window.location.reload();
     }
-    if (attachActiveRef.current && attachedSessionRef.current) {
-      setPhase({ kind: "running", scenarioSessionId: attachedSessionRef.current });
-      void runPoll(attachedSessionRef.current);
-      return;
+    const attached = attachedSessionRef.current;
+    if (attachActiveRef.current && attached) {
+      return () => {
+        setPhase({ kind: "running", scenarioSessionId: attached });
+        void runPoll(attached);
+      };
     }
     if (paid && pendingStart && pendingStart.prepared === restoredStartRef.current) {
       // A reload restored the frozen wire request, not editable product form values.
-      // Validating the empty form here would strand the original paid operation.
-      const sessionId = startedSessionsRef.current.get(pendingStart.prepared);
-      if (sessionId) {
-        setPhase({ kind: "running", scenarioSessionId: sessionId });
-        void runPoll(sessionId);
-      } else {
-        beginStart(pendingStart.prepared);
-      }
-      return;
+      const prepared = pendingStart.prepared;
+      return () => {
+        const sessionId = startedSessionsRef.current.get(prepared);
+        if (sessionId) {
+          setPhase({ kind: "running", scenarioSessionId: sessionId });
+          void runPoll(sessionId);
+        } else {
+          beginStart(prepared);
+        }
+      };
     }
-    if (resumedRunRef.current !== null) {
-      setPhase({ kind: "running", scenarioSessionId: resumedRunRef.current });
-      void runPoll(resumedRunRef.current);
-      return;
+    const resumed = resumedRunRef.current;
+    if (resumed !== null) {
+      return () => {
+        setPhase({ kind: "running", scenarioSessionId: resumed });
+        void runPoll(resumed);
+      };
     }
-    submitCurrentValues();
+    return canStartFromValues ? submitCurrentValues : undefined;
+  }
+
+  function handleRetry() {
+    resolveRetryAction()?.();
   }
 
   function handleRetryResult() {
@@ -1591,9 +1601,9 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
           }}>{th("workspace.restoreDraft")}</Button>
         ) : null}
         <Fields values={values} errors={fieldErrors} disabled={locked || identityUnavailable || recoveryOnly} onChange={updateField} />
-        <DataProcessingNotice />
+        {canStartFromValues ? <DataProcessingNotice /> : null}
         <div className={styles.footer}>
-          <Button
+          {canStartFromValues ? <Button
             type="submit"
             aria-describedby={DATA_NOTICE_ID}
             loading={phase.kind === "submitting" || phase.kind === "running"}
@@ -1606,7 +1616,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
                 : displayedResult?.input
                   ? tp(`${definition.messageScope}.regenerate`)
                   : tp(`${definition.messageScope}.submit`)}
-          </Button>
+          </Button> : null}
           <div className={styles.statusRegion}>
             {identityUnavailable ? <p role="alert">{th("identityUnavailable")}</p> : null}
             {!busy && quotaSnapshot.status === "checking" ? <p role="status">{th("quotaChecking")}</p> : null}
@@ -1667,10 +1677,10 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       break;
     }
     case "retryable-error":
-      error = <ErrorState message={th(`errors.${phase.reason}`, { product: title })} onRetry={identityUnavailable && !attachActiveRef.current ? undefined : handleRetry} embedded />;
+      error = <ErrorState message={th(`errors.${phase.reason}`, { product: title })} onRetry={(identityUnavailable && !attachActiveRef.current) || !resolveRetryAction() ? undefined : handleRetry} embedded />;
       break;
     case "unknown-error":
-      error = <ErrorState message={tp(`${definition.messageScope}.runFailed`)} onRetry={() => setPhase({ kind: "idle" })} embedded />;
+      error = <ErrorState message={tp(`${definition.messageScope}.runFailed`)} onRetry={canStartFromValues ? () => setPhase({ kind: "idle" }) : undefined} embedded />;
       break;
     default:
       return assertNever(phase);

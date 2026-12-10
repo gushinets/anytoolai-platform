@@ -231,12 +231,27 @@ describe("Send-Ready result and recovery edges", () => {
     route[SESSION2] = [rewritten(), rewritten()];
     const made = makeClientCapturingRequests(route);
     render(<SendReadyProduct client={made.client} attachSessionId={mode === "diagnosis" ? "session_1" : "session_2"} attachFromUrl />);
-    if (mode === "diagnosis") await screen.findByRole("radio", { name: GAP });
-    else {
+    if (mode === "diagnosis") {
+      await screen.findByRole("radio", { name: GAP });
+      // Editable restored forms must still allow a fresh submit and visible validation.
+      const check = screen.getByRole("button", { name: "Check draft" }) as HTMLButtonElement;
+      expect(check.disabled).toBe(false);
+      fireEvent.click(check);
+      expect(screen.getByText("Your draft: required.")).toBeTruthy();
+    } else {
       await screen.findByRole("heading", { name: "Variant 2 — Recommended" });
       expect(screen.getByText(SEND_READY_MESSAGES.en.fields.reattachHint)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /Generate (rewrites|again)/ })).toBeNull();
+      fireEvent.submit(screen.getByRole("form"));
+      expect(screen.queryByText("Your draft: required.")).toBeNull();
+      expect(screen.queryByText("Selected improvement: required.")).toBeNull();
+      fireEvent.click(screen.getAllByRole("button", { name: "Copy" })[0]);
+      await screen.findByRole("button", { name: "Copied" });
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(rewriteOutput.rewrites[0].text);
       fireEvent.click(screen.getByRole("button", { name: "Back to diagnosis" }));
-      await screen.findByLabelText("Your draft");
+      const field = await screen.findByLabelText("Your draft") as HTMLTextAreaElement;
+      expect(field.value).toBe("");
+      expect(screen.getByRole("button", { name: "Check draft" })).toBeTruthy();
     }
     expect(made.calls.filter((c) => c.key === d.START || c.key === r.START)).toHaveLength(0);
   });
@@ -463,4 +478,47 @@ it("does not autofocus a fresh visit or steal focus moved during confirmation", 
   await act(async () => made.resolveCall(ACK, 0, completed()));
   await screen.findByRole("button", { name: "Generate rewrites" });
   expect(document.activeElement).toBe(outside);
+});
+
+describe("restored rewrite is read-only, but existing execution recovery remains available", () => {
+  it.each(["poll", "artifact"])("retries the existing %s without offering a new start", async (stage) => {
+    const route = routes();
+    route[SESSION2] = [rewritten(), ...(stage === "poll" ? [errorResponse(503, "unavailable")] : []), rewritten()];
+    if (stage === "artifact") route[RESULT2].unshift(errorResponse(503, "unavailable"));
+    const made = makeClientCapturingRequests(route);
+    render(<SendReadyProduct client={made.client} attachSessionId="session_2" attachFromUrl />);
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    expect(screen.queryByRole("button", { name: /Generate (rewrites|again)/ })).toBeNull();
+    expect((screen.getByRole("button", { name: "Back to diagnosis" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(retry);
+    await screen.findByRole("heading", { name: "Variant 2 — Recommended" });
+    expect(made.calls.filter((c) => c.key === SESSION2)).toHaveLength(stage === "poll" ? 3 : 2);
+    expect(made.calls.filter((c) => c.key === RESULT2)).toHaveLength(stage === "artifact" ? 2 : 1);
+    expect(screen.getAllByRole("button", { name: "Copy" })).toHaveLength(3);
+    expect(screen.queryByRole("button", { name: /Generate (rewrites|again)/ })).toBeNull();
+    expect(made.calls.some((c) => c.key === r.START || c.key === d.START)).toBe(false);
+  });
+  it.each(["failed", "expired", "missing session", "missing artifact", "malformed artifact"])("exposes no impossible submit or fresh retry after %s", async (failure) => {
+    const route = routes();
+    const terminal = failure === "failed" || failure === "expired";
+    route[SESSION2] = [rewritten(), terminal ? rewritten({ status: failure, result_artifact_id: null })
+      : failure === "missing session" ? errorResponse(404, "scenario_session_not_found") : rewritten()];
+    if (failure === "missing artifact") route[RESULT2] = [errorResponse(404, "result_artifact_not_found")];
+    if (failure === "malformed artifact") route[RESULT2] = [resultResponse(rewriteDefinition, {
+      scenario_session_id: "session_2", result_artifact_id: "result_2", output: {},
+    })];
+    const made = makeClientCapturingRequests(route);
+    render(<SendReadyProduct client={made.client} attachSessionId="session_2" attachFromUrl />);
+    await screen.findByText(SEND_READY_MESSAGES.en.rewrite.runFailed);
+    expect(screen.queryByRole("button", { name: /Generate (rewrites|again)/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
+    const back = screen.getByRole("button", { name: "Back to diagnosis" }) as HTMLButtonElement;
+    expect(back.disabled).toBe(false);
+    fireEvent.submit(screen.getByRole("form"));
+    expect(screen.queryByText("Your draft: required.")).toBeNull();
+    fireEvent.click(back);
+    expect((await screen.findByLabelText("Your draft") as HTMLTextAreaElement).value).toBe("");
+    expect(made.calls.some((c) => c.key === r.START || c.key === d.START)).toBe(false);
+  });
 });

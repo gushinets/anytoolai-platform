@@ -31,6 +31,18 @@ describe("Send-Ready contracts", () => {
     expect(diagnoseDefinition.validate({ sourceText: "😀".repeat(4001) })).toEqual({ sourceText: { code: "max_length", maxLength: 4000 } });
     expect(diagnoseDefinition.validate({ sourceText: "\u200b\ufeff\n" })).toEqual({ sourceText: { code: "required" } });
   });
+  it("requires a complete immutable input pair for a new rewrite, not for ordinary editable diagnosis", () => {
+    const canStart = rewriteDefinition.canStartFromValues!;
+    expect(canStart({ sourceText: SOURCE, selectedGap: GAP })).toBe(true);
+    for (const values of [
+      { sourceText: "", selectedGap: GAP },
+      { sourceText: SOURCE, selectedGap: "" },
+      { sourceText: "\u200b\ufeff", selectedGap: GAP },
+      { sourceText: SOURCE, selectedGap: "\u200b" },
+      { sourceText: "😀".repeat(4001), selectedGap: GAP },
+    ]) expect(canStart(values)).toBe(false);
+    expect(diagnoseDefinition.canStartFromValues).toBeUndefined();
+  });
   it("retains canonical source and optional evidence, deduplicates literal gaps and preserves tied axes", () => {
     const happy = parseDiagnosis(output())!;
     expect(happy.source).toBe(SOURCE);

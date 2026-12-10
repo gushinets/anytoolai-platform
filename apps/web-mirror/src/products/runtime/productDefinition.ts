@@ -120,6 +120,9 @@ export type ProductDefinition<V extends Record<string, unknown>, R> = {
   emptyValues: V;
   /** Client-side, for immediate feedback only -- the backend's schema stays authoritative. */
   validate: (values: V) => Partial<Record<keyof V, FieldError>>;
+  /** False for a read-only form whose required inputs cannot be supplied. Does not gate
+   * recovery of an existing operation or ordinary validation of editable fields. */
+  canStartFromValues?: (values: V) => boolean;
   /** Form values -> the scenario-start `input` payload (the product's own input schema shape). */
   toInput: (values: V) => Record<string, unknown>;
   /** Frozen wire input -> submitted form values for recovery, independently of a newer draft.

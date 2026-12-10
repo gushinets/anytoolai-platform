@@ -7,6 +7,7 @@ import { getPaidPersistence, getPortalIdentity, installPortalSession, requirePor
 import { chooseAttachSession, rememberAttachSession, readAttachSessionId, useAttachSession } from "../src/products/runtime/attachSession";
 import { ProductRunPage } from "../src/products/runtime/ProductRunPage";
 import { MultiModeProduct } from "../src/products/shared/MultiModeProduct";
+import rewriteFixture from "../../../tests/fixtures/provider/fake_provider_outputs/send_ready.rewrite_v1.json";
 import { SendReadyProduct, diagnoseDefinition, rewriteDefinition } from "../src/products/sendReady/SendReadyProduct";
 import { SEND_READY_MESSAGES } from "../src/products/sendReady/messages";
 import { PortalIdentityBoundary } from "../src/components/PortalIdentityBoundary";
@@ -545,7 +546,11 @@ it.each(["pending", "historical"])("Send-Ready uses the selected operation lock,
   fetcher.mockImplementation(async (url, init) => {
     const path = fetchUrl(url).pathname;
     if (path.endsWith("runtime-config")) return new Promise<Response>((resolve) => { boot = resolve; });
-    if (path.endsWith("/start")) { starts.push(init!); return new Promise<Response>((resolve) => { finishStart = resolve; }); }
+    if (path.endsWith("/start")) {
+      starts.push(init!);
+      if (starts.length === 2) return errorResponse(503, "unavailable");
+      return new Promise<Response>((resolve) => { finishStart = resolve; });
+    }
     if (path.startsWith("/v1/scenario-sessions/")) return sessionResponse({ scenario_id: scenarioId,
       scenario_session_id: mode === "historical" ? "historical_rewrite" : "session_1", status: "failed", result_artifact_id: null });
     throw new Error("unexpected request");
@@ -570,9 +575,20 @@ it.each(["pending", "historical"])("Send-Ready uses the selected operation lock,
     expect(back.disabled).toBe(true);
     expect(new Headers(starts[0].headers).get("Idempotency-Key")).toBe("rewrite_pending_key");
     expect(starts[0].body).toContain('"source_text":"Frozen source"');
+    expect(screen.queryByRole("button", { name: /Generate (rewrites|again)/ })).toBeNull();
+    await act(async () => finishStart(errorResponse(503, "unavailable")));
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    expect(back.disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: /Generate (rewrites|again)/ })).toBeNull();
+    fireEvent.click(retry);
+    await waitFor(() => expect(starts).toHaveLength(3));
+    expect(new Set(starts.map((start) => new Headers(start.headers).get("Idempotency-Key")))).toEqual(new Set(["rewrite_pending_key"]));
+    expect(new Set(starts.map((start) => start.body)).size).toBe(1);
     await act(async () => finishStart(startResponse()));
   }
   await screen.findByText(SEND_READY_MESSAGES.en.rewrite.runFailed);
+  expect(screen.queryByRole("button", { name: /Generate (rewrites|again)/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   await waitFor(() => expect(back.disabled).toBe(false));
   if (mode === "historical") {
     expect(readPaidStartRecovery(persistence, productId)).toEqual(pending);
@@ -581,4 +597,64 @@ it.each(["pending", "historical"])("Send-Ready uses the selected operation lock,
   fireEvent.click(back);
   const field = await screen.findByLabelText("Your draft") as HTMLTextAreaElement;
   expect(field.value).toBe("");
+});
+
+it.each([false, true])("accepted rewrite recovery retries the existing session and artifact without a new submit (config unavailable=%s)", async (unavailable) => {
+  const client = createPlatformApiClient();
+  const persistence = getPaidPersistence(client)!;
+  const { productId, scenarioId } = rewriteDefinition;
+  const sessionId = "accepted_rewrite";
+  const artifactId = "accepted_artifact";
+  persistPaidStartRecovery(persistence, { version: 1, kind: "accepted", owner, productId, scenarioId, scenarioSessionId: sessionId });
+  let polls = 0;
+  let results = 0;
+  fetcher.mockImplementation(async (url) => {
+    const path = fetchUrl(url).pathname;
+    fetched.push(path);
+    if (path.endsWith("runtime-config")) return unavailable ? errorResponse(404, "product_not_found")
+      : runtimeConfigResponse({ productId, scenarioId }, {
+        quota_summary: null, scenario_ids: [diagnoseDefinition.scenarioId, scenarioId],
+        scenarios: [diagnoseDefinition, rewriteDefinition].map((def) => ({
+          scenario_id: def.scenarioId, version: 1, allowed_next_actions: [def === diagnoseDefinition ? "select_gap" : "copy_result"],
+          input_renderer_hint: { renderer: "json_schema", schema_ref: def.scenarioId, schema_version: 1 },
+          output_renderer_hint: { renderer: "json_schema", schema_ref: def.outputSchema.schemaRef, schema_version: 1 },
+        })),
+      });
+    if (path.endsWith(`/${sessionId}`)) {
+      polls++;
+      if (polls === 2) return errorResponse(503, "unavailable");
+      return sessionResponse({ scenario_id: scenarioId, scenario_session_id: sessionId, result_artifact_id: artifactId });
+    }
+    if (path.endsWith(`/${artifactId}`)) {
+      results++;
+      if (results === 1) return errorResponse(503, "unavailable");
+      return resultResponse({ productId, scenarioId }, { scenario_session_id: sessionId, result_artifact_id: artifactId,
+        schema_ref: rewriteDefinition.outputSchema.schemaRef, output: { selected_gap: "Confirmed gap", ...rewriteFixture.response_json } });
+    }
+    throw new Error("unexpected request");
+  });
+  makeRender(SEND_READY_MESSAGES)(<SendReadyProduct client={client} />);
+  const retryPoll = await screen.findByRole("button", { name: "Try again" });
+  const back = screen.getByRole("button", { name: "Back to diagnosis" }) as HTMLButtonElement;
+  expect(back.disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: /Generate (rewrites|again)/ })).toBeNull();
+  fireEvent.click(retryPoll);
+  await waitFor(() => expect(results).toBe(1));
+  const retryArtifact = await screen.findByRole("button", { name: "Try again" });
+  expect(back.disabled).toBe(true);
+  fireEvent.click(retryArtifact);
+  await screen.findByRole("heading", { name: "Variant 2 — Recommended" });
+  expect(screen.getAllByRole("button", { name: "Copy" })).toHaveLength(3);
+  expect(screen.queryByRole("button", { name: /Generate (rewrites|again)/ })).toBeNull();
+  expect(polls).toBe(3);
+  expect(results).toBe(2);
+  expect(back.disabled).toBe(false);
+  expect(fetched.some((path) => path.endsWith("/start"))).toBe(false);
+  fireEvent.click(back);
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Back to diagnosis" })).toBeNull());
+  if (!unavailable) {
+    expect((await screen.findByLabelText("Your draft") as HTMLTextAreaElement).value).toBe("");
+    expect((screen.getByRole("button", { name: "Check draft" }) as HTMLButtonElement).disabled).toBe(false);
+  }
+  expect(fetched.some((path) => path.endsWith("/start"))).toBe(false);
 });

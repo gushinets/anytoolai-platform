@@ -119,6 +119,20 @@ test("real two-run journey: canonical artifacts, checkpoint, explicit rewrite, c
   await page.getByRole("button", { name: "New task" }).press("Enter");
   await expect(page.getByLabel("Your draft")).toHaveValue("");
   await expect(page.getByLabel("Your draft")).toBeFocused();
+
+  // A real session deep link has a canonical rewrite result but no editable original draft.
+  await page.goto(`${PRODUCT}?session=${encodeURIComponent(second.scenario_session_id)}`);
+  await expect(page.getByRole("heading", { name: "Variant 2 — Recommended" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Generate (rewrites|again)/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Copy", exact: true })).toHaveCount(3);
+  await page.getByRole("button", { name: "Copy", exact: true }).first().click();
+  await expect(page.getByRole("button", { name: "Copied" })).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(expected.rewrites[0].text);
+  await page.getByRole("button", { name: "Back to diagnosis" }).click();
+  await expect(page.getByLabel("Your draft")).toHaveValue("");
+  await expect(page.getByRole("button", { name: "Check draft" })).toBeEnabled();
+  await expect(page.getByLabel("Your draft")).toBeFocused();
+  expect(starts).toHaveLength(2);
 });
 test("weak canonical fixture rendering (intercepted result only)", async ({ page }) => {
   const starts = trackScenarioStarts(page);

@@ -176,3 +176,33 @@ intent from round 1. No shared runtime or backend change.
   Isolated smoke stack stopped without removing its volumes.
 - Production web build passed through smoke. Full backend check was not rerun for this
   UI-only P3; prior full-check environment failures remain documented.
+
+## Review round 3 — new submission versus recovery
+
+A direct session attachment can display a rewrite without supplying the original immutable
+source and confirmed gap. A new start requires both; continuing an existing execution or
+reading/copying its result does not. Use the same product-owned input predicate for the
+read-only field presentation and the shared submit guard, including direct form submission.
+Resolve Retry from the existing recovery operation first, then from the ability to submit
+new values. The default for editable products is unchanged: ordinary field validation
+still applies to a fresh form. No new recovery mechanism or backend change.
+
+| State | New submission | Recovery / exit |
+|---|---|---|
+| Fresh or attached editable diagnosis | Available with ordinary validation | Existing attachment rules |
+| Confirmed rewrite with valid source and gap | Available subject to the existing operation lock and quota | Back preserves current-visit source; New task clears it |
+| Attached or recovered rewrite without the input pair | Not offered; direct form submission ignored | Copy valid result; Back to blank diagnosis once unlocked |
+| Unresolved saved start without the input pair | Not offered | Replay exact frozen request/key; Back locked while unresolved |
+| Attached or accepted session with transient poll/artifact failure | Not offered without the input pair | Retry same session/artifact; Back locked until safe |
+| Terminal failure or missing/unusable artifact without the input pair | Not offered; no fresh Retry | Error remains visible; Back once safe |
+| Recovery-only boot (runtime config unavailable) | Not offered for missing input | Existing recovery remains usable without new admission |
+
+- Eight regressions failed on the original code; the editable diagnosis case stayed green.
+- Final focused suites: 256 passed. Full web-mirror suite: 44 files, 1,321 passed.
+  Web-mirror and Send-Ready smoke lint/typechecks passed.
+- Production web build and all six Chromium smoke tests passed (34.1 s). The real two-run
+  case now reopens the rewrite via `?session=`, verifies no generation control, copies the
+  canonical variant, and returns to the focused blank diagnosis without a third start.
+  Controlled recovery failures also verify identical request/key, session and artifact IDs.
+- Full backend check not rerun for this frontend-only change; no provider, workflow,
+  dependency or production configuration changes. Isolated smoke stack stopped, volumes kept.
