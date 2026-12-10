@@ -18,6 +18,7 @@
     "regenerate": "Erneut prüfen"
   },
   "rewrite": {
+    "backToDiagnosis": "Zurück zur Analyse",
     "submit": "Varianten erstellen",
     "running": "Varianten werden erstellt…",
     "runFailed": "Varianten konnten nicht erstellt werden. Versuche es erneut.",

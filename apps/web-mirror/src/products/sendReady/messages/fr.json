@@ -18,6 +18,7 @@
     "regenerate": "Vérifier à nouveau"
   },
   "rewrite": {
+    "backToDiagnosis": "Retour à l’analyse",
     "submit": "Générer des variantes",
     "running": "Génération en cours…",
     "runFailed": "Impossible de générer les variantes. Réessayez.",

@@ -75,6 +75,7 @@ test("real two-run journey: canonical artifacts, checkpoint, explicit rewrite, c
   expect(acknowledgement.ok()).toBe(true);
   expect(acknowledgement.request().postDataJSON()).toEqual({ checkpoint_id: "result_ready" });
   await expect(page.getByRole("button", { name: "Generate rewrites" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Generate rewrites" })).toBeFocused();
   expect(starts).toHaveLength(1);
   await expect.poll(() => actionEvents(first.scenario_session_id)).toEqual([{ checkpoint_id: "result_ready", next_action_id: "select_gap" }]);
   await expect.poll(() => countEvents("web.gap_selected", first.scenario_session_id)).toBe(1);
@@ -83,7 +84,7 @@ test("real two-run journey: canonical artifacts, checkpoint, explicit rewrite, c
   )).rows);
   expect(JSON.stringify(gapEvents)).not.toContain(GAP);
   expect(JSON.stringify(gapEvents)).not.toContain("You ignored my message.");
-  const second = await startAndResult(page, REWRITE, () => page.getByRole("button", { name: "Generate rewrites" }).press("Enter"));
+  const second = await startAndResult(page, REWRITE, () => page.keyboard.press("Enter"));
   expect(second.input).toEqual({ source_text: DRAFT, selected_gap: GAP });
   const expected = { selected_gap: GAP, ...fixture<Omit<Rewrites, "selected_gap">>("rewrite") };
   expect(second.artifact).toMatchObject({ schema_ref: "send_ready.rewrite_output_v1", schema_version: 1, output: expected });
@@ -115,8 +116,9 @@ test("real two-run journey: canonical artifacts, checkpoint, explicit rewrite, c
     rewrite: { sessionId: second.scenario_session_id, jobId: second.job_id, artifactId: second.artifact.result_artifact_id },
     activatedSessions: activated,
   }) });
-  await page.getByRole("button", { name: "New task" }).click();
+  await page.getByRole("button", { name: "New task" }).press("Enter");
   await expect(page.getByLabel("Your draft")).toHaveValue("");
+  await expect(page.getByLabel("Your draft")).toBeFocused();
 });
 test("weak canonical fixture rendering (intercepted result only)", async ({ page }) => {
   const starts = trackScenarioStarts(page);
@@ -155,4 +157,20 @@ test("terminal failure (intercepted session) retains draft and suppresses select
   await expect(page.getByText("Could not check the draft. Please try again.")).toBeVisible();
   await expect(page.getByLabel("Your draft")).toHaveValue(DRAFT);
   await expect(page.getByRole("radio")).toHaveCount(0);
+});
+
+test("Back before rewrite restores the canonical draft and keyboard focus without another start", async ({ page }) => {
+  const starts = trackScenarioStarts(page);
+  await page.goto(PRODUCT);
+  await fillAndCheck(page);
+  await expect(page.getByRole("radio", { name: GAP })).toBeVisible();
+  await page.getByLabel("Your draft").fill("Edited after diagnosis");
+  await page.getByRole("radio", { name: GAP }).press("Space");
+  await page.getByRole("button", { name: "Confirm improvement" }).press("Enter");
+  await expect(page.getByRole("button", { name: "Generate rewrites" })).toBeFocused();
+  await page.getByRole("button", { name: "Back to diagnosis" }).press("Enter");
+  await expect(page.getByLabel("Your draft")).toHaveValue(DRAFT);
+  await expect(page.getByLabel("Your draft")).toBeFocused();
+  await expect(page.getByRole("radio")).toHaveCount(0);
+  expect(starts).toHaveLength(1);
 });

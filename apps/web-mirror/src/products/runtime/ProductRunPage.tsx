@@ -5,6 +5,7 @@ import { useIsomorphicLayoutEffect } from "../../lib/useIsomorphicLayoutEffect";
 import { Button, Card } from "@anytoolai/shared-ui";
 import {
   copyResultAndRecordActivation,
+  COPY_RESULT_NEXT_ACTION_ID,
   createHandoff,
   createWindowNavigator,
   getResult,
@@ -65,7 +66,8 @@ export type ProductRunPageProps<V extends Record<string, unknown>, R> = AttachPr
   /**
    * Fires whenever this mount's locked state changes: a run in flight (submitting/running, an ambiguous
    * failure that may still be running server-side), a handoff being created or navigated to, or an
-   * attached session that is still booting. A multi-mode caller disables its mode switch while `true`.
+   * attached session or selected pending recovery that is still booting. A multi-mode caller disables
+   * its mode switch while `true`.
    * (It is not what the shell's "a run is in progress" warning follows: that one is driven by the run
    * alone.)
    *
@@ -301,7 +303,7 @@ type Phase<R> =
 export function ProductRunPage<V extends Record<string, unknown>, R>(props: ProductRunPageProps<V, R>) {
   const selection = useProductSelection(props.client, [props.definition], props);
   if (selection.state.kind !== "ready") return <ProductSelectionStatus selection={selection} />;
-  return <ResolvedProductRunPage {...props} selection={selection.state.selection} />;
+  return <ResolvedProductRunPage {...props} selection={selection.state.selection} takeFormFocus={selection.takeFormFocus} />;
 }
 
 type RejectedInput<V> = { input: V; errors: Partial<Record<keyof V, FieldError>> };
@@ -331,8 +333,10 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   onAttachEnd,
   initialVisitForm,
   onVisitFormChange,
+  takeFormFocus,
 }: ProductRunPageProps<V, R> & {
   selection: ProductSelection;
+  takeFormFocus?: (scenarioId: string) => boolean;
   initialVisitForm?: VisitFormSnapshot<V>;
   /** Merge edits and known-input verdicts; null resets the active form. */
   onVisitFormChange?: (change: VisitFormSnapshot<V> | null) => void;
@@ -410,6 +414,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // replay, its own independent, un-aborted controller.
   const controllerRef = useRef<AbortController | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
+  const formHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const pendingErrorFocusRef = useRef<(() => boolean) | null>(null);
   const resultHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const lastFocusedResultRef = useRef<string | null>(null);
@@ -582,16 +587,32 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // session (`useAttachSession`), so a reload still retries it.
   const attachBooting = Boolean(attachSessionId) && !attachBegun && boot.kind !== "boot-error";
   // What disables the form and locks the mode switch (`onLockedChange`): a run in flight, an attached
-  // session about to start, or a handoff being created or navigated to (its navigation must not race a new
-  // run). Kept apart from `busy`, which alone drives the shell's "a run is in progress" warning: neither a
+  // session or selected replay about to start, or a handoff being created or navigated to (its navigation
+  // must not race a new run). Kept apart from `busy`, which alone drives the shell's "a run is in progress" warning: neither a
   // booting attach nor a handoff request is a run on screen yet.
-  const locked = busy || attachBooting || handoffLocked;
+  // A selected durable pending start is protected even before the replay effect claims it.
+  // An explicitly selected historical session may have its own background pending recovery.
+  const pendingReplayBooting = selection.kind === "pending" && recovery?.kind === "pending" && restoredStartRef.current === null;
+  const locked = busy || attachBooting || pendingReplayBooting || handoffLocked;
   useIsomorphicLayoutEffect(() => {
     if (locked || !pendingErrorFocusRef.current) return;
     const shouldFocus = pendingErrorFocusRef.current;
     pendingErrorFocusRef.current = null;
     if (shouldFocus()) formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
   }, [fieldErrors, locked]);
+  // The destination consumes the visit-owned request only after its own controls mount.
+  useIsomorphicLayoutEffect(() => {
+    if (selection.kind !== "form" || !takeFormFocus) return;
+    if (boot.kind === "boot-error") {
+      takeFormFocus(selection.scenarioId);
+      return;
+    }
+    const form = formRef.current;
+    if (locked || !form || !takeFormFocus(selection.scenarioId)) return;
+    const target = form.querySelector<HTMLElement>('textarea:not(:disabled):not([readonly]), input:not([type="hidden"]):not(:disabled):not([readonly])') ??
+      form.querySelector<HTMLElement>('button[type="submit"]:not(:disabled)') ?? formHeadingRef.current;
+    target?.focus();
+  }, [selection, boot.kind, locked, takeFormFocus]);
   // Always-current, same reasoning as `onEventRef` above -- `onLockedChange` itself is not a
   // dependency of the effect below (a new identity every render must not re-fire it).
   const onLockedChangeRef = useLatest(onLockedChange);
@@ -1327,7 +1348,8 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     const controller = controllerRef.current;
     const current = () => target !== null && actionableResultRef.current === target &&
       !controller?.signal.aborted && (!client.portalIdentity || client.portalIdentity.isCurrent());
-    if (!target?.checkpointId || !current() || !target.allowedNextActions.includes(nextActionId) ||
+    if (!target?.checkpointId || !current() || nextActionId === COPY_RESULT_NEXT_ACTION_ID ||
+      !target.allowedNextActions.includes(nextActionId) ||
       acknowledgementInFlight.current === target) return false;
     acknowledgementInFlight.current = target;
     try {
@@ -1349,7 +1371,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   }
 
   // The clipboard write always happens; the `copy_result` activation is only recorded when the
-  // session has an active checkpoint to record it against (`currentCheckpointId` is legitimately
+  // displayed session permits it and has an active checkpoint to record it against (`currentCheckpointId` is legitimately
   // nullable on a completed session -- there is nothing to validate the next action against).
   // Either way, a failed activation-record must never make an already-copied, already-displayed
   // result look broken (ANY-243): `copied` reflects only the clipboard write, never the
@@ -1370,7 +1392,8 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     if (!displayedResult) {
       return Promise.resolve(false);
     }
-    const { scenarioSessionId, checkpointId } = displayedResult;
+    const { scenarioSessionId, allowedNextActions } = displayedResult;
+    const checkpointId = allowedNextActions.includes(COPY_RESULT_NEXT_ACTION_ID) ? displayedResult.checkpointId : null;
 
     setCopyActivationsInFlight((count) => count + 1);
     return new Promise<boolean>((resolve) => {
@@ -1484,11 +1507,9 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     setDisplayedResult(null);
     setHandoffStatus("idle");
     setPhase({ kind: "idle" });
-    // Focus contract: the first field of every product's form is a `textarea` or `input`.
-    requestAnimationFrame(() => formRef.current?.querySelector<HTMLElement>("textarea, input")?.focus());
-
     quotaAdmission?.refresh("advisory");
-    onStartAnother?.();
+    if (onStartAnother) onStartAnother();
+    else requestAnimationFrame(() => formRef.current?.querySelector<HTMLElement>("textarea, input")?.focus());
   }
 
   function updateField<K extends keyof V>(field: K, value: V[K]) {
@@ -1551,7 +1572,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   const recoveryOnly = boot.kind === "recovery";
   const formCard = (
     <Card className={styles.formCard}>
-      <h2 id="product-input-heading" className={styles.workspaceHeading}>{th("workspace.inputTitle")}</h2>
+      <h2 ref={formHeadingRef} tabIndex={-1} id="product-input-heading" className={styles.workspaceHeading}>{th("workspace.inputTitle")}</h2>
       <form
         ref={formRef}
         aria-label={th("formLabel", { product: title })}
@@ -1720,8 +1741,8 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
                   key={displayedResult.scenarioSessionId}
                   result={displayedResult.result}
                   onCopy={handleCopy}
-                  resultActions={phase.kind === "result" && displayedResult.checkpointId ? {
-                    allowed: displayedResult.allowedNextActions,
+                  checkpointActions={phase.kind === "result" && displayedResult.checkpointId ? {
+                    allowed: displayedResult.allowedNextActions.filter((id) => id !== COPY_RESULT_NEXT_ACTION_ID),
                     acknowledge: acknowledgeResultAction,
                   } : undefined}
                   secondaryAction={showNewTask ? (

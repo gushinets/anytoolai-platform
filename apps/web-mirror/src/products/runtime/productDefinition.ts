@@ -62,7 +62,7 @@ export type ProductHandoff = {
 export type ProductResultProps<R> = {
   result: R;
   /**
-   * Writes `text` to the clipboard and, when a checkpoint is active, records the `copy_result`
+   * Writes `text` to the clipboard and, when the displayed artifact permits it, records the `copy_result`
    * next action -- write, then record, exactly once per call (ce-kit's
    * `copyResultAndRecordActivation`). Resolves `true` iff the clipboard write itself succeeded; a
    * failed activation-record never flips this back to `false` (the text is already copied).
@@ -70,8 +70,8 @@ export type ProductResultProps<R> = {
   onCopy: (text: string) => Promise<boolean>;
   /** The runtime's result actions ("New task", the handoff button). The renderer must place them next to its own copy action. */
   secondaryAction?: ReactNode;
-  /** Present only for the current completed artifact and its backend-permitted actions. */
-  resultActions?: {
+  /** Current completed artifact's permitted non-copy acknowledgements; never gates copying displayed text. */
+  checkpointActions?: {
     allowed: readonly string[];
     acknowledge: (nextActionId: string, onAcknowledged: () => void) => Promise<boolean>;
   };

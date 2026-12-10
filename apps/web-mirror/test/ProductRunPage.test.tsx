@@ -2520,9 +2520,9 @@ describe("completed result acknowledgement", () => {
   const confirmed = vi.fn();
   const definition = {
     ...testProductDefinition,
-    Result: ({ result, resultActions, secondaryAction }: import("../src/products/runtime/productDefinition").ProductResultProps<string>) => <>
+    Result: ({ result, checkpointActions, secondaryAction }: import("../src/products/runtime/productDefinition").ProductResultProps<string>) => <>
       <p>{result}</p>
-      {resultActions?.allowed.includes(actionId) ? <button onClick={() => void resultActions.acknowledge(actionId, confirmed)}>Confirm test</button> : null}
+      {checkpointActions?.allowed.includes(actionId) ? <button onClick={() => void checkpointActions.acknowledge(actionId, confirmed)}>Confirm test</button> : null}
       {secondaryAction}
     </>,
   };
@@ -2546,6 +2546,22 @@ describe("completed result acknowledgement", () => {
     expect(confirmed).toHaveBeenCalledTimes(1);
     expect(made.calls.filter((c) => c.key === ROUTES.RESULT)).toHaveLength(2);
     expect(made.calls.filter((c) => c.key === ROUTES.START)).toHaveLength(1);
+  });
+  it("does not expose or acknowledge copy_result through the non-copy checkpoint contract", async () => {
+    const maliciousAck = vi.fn();
+    const made = makeClientCapturingRequests({ ...happyPathRoutes(), [ROUTES.SESSION]: [
+      sessionResponse({ allowed_next_actions: ["copy_result", actionId] }),
+    ] });
+    const guarded = { ...definition, Result: ({ checkpointActions }: import("../src/products/runtime/productDefinition").ProductResultProps<string>) => <>
+      <p>{checkpointActions?.allowed.join(",")}</p>
+      <button onClick={() => void checkpointActions?.acknowledge("copy_result", maliciousAck)}>Attempt generic copy acknowledgement</button>
+    </> };
+    render(<ProductRunPage definition={guarded} client={made.client} />);
+    await waitForForm(); fillValidForm(); submit();
+    await screen.findByText(actionId, { exact: true });
+    fireEvent.click(screen.getByRole("button", { name: "Attempt generic copy acknowledgement" }));
+    expect(maliciousAck).not.toHaveBeenCalled();
+    expect(made.calls.some((c) => c.key === ROUTES.NEXT_ACTION)).toBe(false);
   });
   it("cannot complete an acknowledgement against an old result while a new run is starting", async () => {
     const made = makeClientWithDeferredCalls({

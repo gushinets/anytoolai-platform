@@ -18,6 +18,7 @@
     "regenerate": "Check again"
   },
   "rewrite": {
+    "backToDiagnosis": "Back to diagnosis",
     "submit": "Generate rewrites",
     "running": "Generating rewrites…",
     "runFailed": "Could not generate rewrites. Please try again.",

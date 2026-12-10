@@ -24,7 +24,7 @@ const COPY = "POST /v1/scenario-sessions/session_2/next-actions/copy_result";
 const SESSION2 = "GET /v1/scenario-sessions/session_2";
 const RESULT2 = "GET /v1/results/result_2";
 const completed = (overrides = {}) => sessionResponse({ scenario_id: diagnoseDefinition.scenarioId, allowed_next_actions: ["select_gap"], ...overrides });
-const rewritten = () => sessionResponse({ scenario_id: rewriteDefinition.scenarioId, scenario_session_id: "session_2", job_id: "job_2", result_artifact_id: "result_2", current_checkpoint_id: "checkpoint_2" });
+const rewritten = (overrides = {}) => sessionResponse({ scenario_id: rewriteDefinition.scenarioId, scenario_session_id: "session_2", job_id: "job_2", result_artifact_id: "result_2", current_checkpoint_id: "checkpoint_2", ...overrides });
 function routes(output: Record<string, unknown> = diagnosis): RouteQueues {
   return {
     [d.RUNTIME_CONFIG]: [runtimeConfigResponse(diagnoseDefinition, {
@@ -211,7 +211,7 @@ describe("Send-Ready result and recovery edges", () => {
     else {
       await screen.findByRole("heading", { name: "Variant 2 — Recommended" });
       expect(screen.getByText(SEND_READY_MESSAGES.en.fields.reattachHint)).toBeTruthy();
-      fireEvent.click(screen.getByRole("button", { name: "Back to details" }));
+      fireEvent.click(screen.getByRole("button", { name: "Back to diagnosis" }));
       await screen.findByLabelText("Your draft");
     }
     expect(made.calls.filter((c) => c.key === d.START || c.key === r.START)).toHaveLength(0);
@@ -227,7 +227,12 @@ it("retries the same prepared rewrite input and idempotency key after an ambiguo
   await submitDiagnosis();
   await choose();
   await submitRewrite();
-  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  const retry = await screen.findByRole("button", { name: "Try again" });
+  const back = screen.getByRole("button", { name: "Back to diagnosis" }) as HTMLButtonElement;
+  expect(back.disabled).toBe(true);
+  fireEvent.click(back);
+  expect(screen.queryByLabelText("Your draft")).toBeNull();
+  fireEvent.click(retry);
   await screen.findByRole("heading", { name: "Variant 2 — Recommended" });
   const starts = made.calls.filter((c) => c.key === r.START);
   expect(starts).toHaveLength(3);
@@ -236,4 +241,202 @@ it("retries the same prepared rewrite input and idempotency key after an ambiguo
     expect(idempotencyKeyOf(start)).toBe(idempotencyKeyOf(starts[0]));
     expect(start.init.body).toBe(starts[0].init.body);
   }
+});
+
+describe("artifact and visit lifetimes", () => {
+  it("returns the exact diagnosed source before rewrite submit, with destination focus and no starts", async () => {
+    const source = "  Draft 😀\nPlease confirm.  ";
+    const route = routes({ ...diagnosis, source_text: source });
+    route[d.START].push(startResponse({ scenario_session_id: "second_diagnosis" }));
+    route["GET /v1/scenario-sessions/second_diagnosis"] = [completed({ scenario_session_id: "second_diagnosis", result_artifact_id: "second_diagnosis_artifact" })];
+    route["GET /v1/results/second_diagnosis_artifact"] = [resultResponse(diagnoseDefinition, { scenario_session_id: "second_diagnosis", result_artifact_id: "second_diagnosis_artifact", output: { ...diagnosis, source_text: source } })];
+    route["GET /v1/scenario-sessions/missing_after_reset"] = [errorResponse(404, "session_not_found")];
+    const made = makeClientCapturingRequests(route);
+    const view = render(<SendReadyProduct client={made.client} />);
+    await submitDiagnosis(source);
+    await screen.findByRole("radio", { name: GAP });
+    fireEvent.change(screen.getByLabelText("Your draft"), { target: { value: "edited after diagnosis" } });
+    await choose();
+    const generate = await screen.findByRole("button", { name: "Generate rewrites" });
+    await waitFor(() => expect(document.activeElement).toBe(generate));
+    const back = screen.getByRole("button", { name: "Back to diagnosis" });
+    back.focus(); fireEvent.click(back);
+    const field = await screen.findByLabelText("Your draft") as HTMLTextAreaElement;
+    expect(field.value).toBe(source);
+    await waitFor(() => expect(document.activeElement).toBe(field));
+    expect(made.calls.filter((c) => c.key === d.START)).toHaveLength(1);
+    expect(made.calls.filter((c) => c.key === r.START)).toHaveLength(0);
+    expect(screen.queryByRole("radio")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Check draft" }));
+    await waitFor(() => expect(made.calls.filter((c) => c.key === d.START)).toHaveLength(2));
+    expect((JSON.parse(made.calls.filter((c) => c.key === d.START)[1].init.body as string) as { input: unknown }).input)
+      .toEqual({ source_text: source });
+    await screen.findByRole("radio", { name: GAP });
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    expect((screen.getByLabelText("Your draft") as HTMLTextAreaElement).value).toBe("");
+    // A subsequent selection remount must not restore the original Back prefill.
+    view.rerender(<SendReadyProduct client={made.client} attachFromUrl attachSessionId="missing_after_reset" />);
+    await screen.findByRole("button", { name: "New task" });
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    expect((await screen.findByLabelText("Your draft") as HTMLTextAreaElement).value).toBe("");
+  });
+  it.each(["422", "quota", "terminal", "malformed"])("retains copy during replacement and after %s", async (failure) => {
+    const route = routes();
+    route["GET /v1/scenario-sessions/session_3"] = [rewritten({
+      scenario_session_id: "session_3", result_artifact_id: failure === "terminal" ? null : "result_3",
+      status: failure === "terminal" ? "failed" : "completed",
+    })];
+    route["GET /v1/results/result_3"] = [resultResponse(rewriteDefinition, { scenario_session_id: "session_3", result_artifact_id: "result_3", output: {} })];
+    const made = makeClientWithDeferredCalls(route, { [r.START]: 2 });
+    render(<SendReadyProduct client={made.client} />);
+    await submitDiagnosis(); await choose(); await submitRewrite();
+    await act(async () => made.resolveCall(r.START, 0, startResponse({ scenario_session_id: "session_2", job_id: "job_2" })));
+    await screen.findByRole("heading", { name: "Variant 2 — Recommended" });
+    fireEvent.click(screen.getByRole("button", { name: "Generate again" }));
+    await waitFor(() => expect(made.calls.filter((c) => c.key === r.START)).toHaveLength(2));
+    expect(screen.getAllByRole("button", { name: "Copy" })).toHaveLength(3);
+    const back = screen.getByRole("button", { name: "Back to diagnosis" }) as HTMLButtonElement;
+    expect(back.disabled).toBe(true);
+    fireEvent.click(back);
+    expect(screen.queryByLabelText("Your draft")).toBeNull();
+    fireEvent.click(screen.getAllByRole("button", { name: "Copy" })[0]);
+    await waitFor(() => expect(made.calls.filter((c) => c.key === COPY)).toHaveLength(1));
+    await act(async () => made.resolveCall(r.START, 1, failure === "422" ? errorResponse(422, "scenario_input_invalid")
+      : failure === "quota" ? errorResponse(429, "quota_exhausted") : startResponse({ scenario_session_id: "session_3" })));
+    await waitFor(() => expect(back.disabled).toBe(false));
+    expect(screen.getAllByRole("button", { name: /^(Copy|Copied)$/ })).toHaveLength(3);
+  });
+  it("focuses the new empty diagnosis after New task switches runtime", async () => {
+    const made = makeClientCapturingRequests(routes());
+    render(<SendReadyProduct client={made.client} />);
+    await submitDiagnosis(); await choose(); await submitRewrite();
+    await screen.findByRole("heading", { name: "Variant 2 — Recommended" });
+    const reset = screen.getByRole("button", { name: "New task" });
+    reset.focus(); fireEvent.click(reset);
+    const field = await screen.findByLabelText("Your draft") as HTMLTextAreaElement;
+    expect(field.value).toBe("");
+    await waitFor(() => expect(document.activeElement).toBe(field));
+  });
+});
+
+describe("rewrite exit safety", () => {
+  it.each(["422", "quota", "capacity", "terminal", "malformed"])("allows Back after definite %s without losing the canonical draft", async (failure) => {
+    const route = routes();
+    if (failure === "422") route[r.START] = [errorResponse(422, "scenario_input_invalid")];
+    if (failure === "quota") route[r.START] = [errorResponse(429, "quota_exhausted")];
+    if (failure === "capacity") route[r.START] = [errorResponse(429, "quota_capacity_reserved")];
+    if (failure === "terminal") route[SESSION2] = [rewritten({ status: "failed", result_artifact_id: null })];
+    if (failure === "malformed") route[RESULT2] = [resultResponse(rewriteDefinition, {
+      scenario_session_id: "session_2", result_artifact_id: "result_2", output: {},
+    })];
+    const made = makeClientCapturingRequests(route);
+    render(<SendReadyProduct client={made.client} />);
+    await submitDiagnosis(); await choose(); await submitRewrite();
+    await waitFor(() => expect(made.calls.filter((c) => c.key === r.START)).toHaveLength(1));
+    const back = screen.getByRole("button", { name: "Back to diagnosis" }) as HTMLButtonElement;
+    await waitFor(() => expect(back.disabled).toBe(false));
+    back.focus(); fireEvent.click(back);
+    const field = await screen.findByLabelText("Your draft") as HTMLTextAreaElement;
+    expect(field.value).toBe(SOURCE);
+    await waitFor(() => expect(document.activeElement).toBe(field));
+    expect(made.calls.filter((c) => c.key === d.START || c.key === r.START)).toHaveLength(2);
+  });
+  it.each(["quota_exhausted", "quota_capacity_reserved"])("does not release an earlier uncertain attempt on subsequent %s", async (code) => {
+    const made = makeClientCapturingRequests({ ...routes(), [r.START]: [errorResponse(503, "unavailable"), errorResponse(429, code)] });
+    render(<SendReadyProduct client={made.client} />);
+    await submitDiagnosis(); await choose(); await submitRewrite();
+    await screen.findByRole("button", { name: "Try again" });
+    const back = screen.getByRole("button", { name: "Back to diagnosis" }) as HTMLButtonElement;
+    expect(back.disabled).toBe(true);
+    fireEvent.click(back);
+    expect(screen.queryByLabelText("Your draft")).toBeNull();
+    const starts = made.calls.filter((c) => c.key === r.START);
+    expect(starts).toHaveLength(2);
+    expect(idempotencyKeyOf(starts[0])).toBe(idempotencyKeyOf(starts[1]));
+  });
+  it("keeps the old artifact during poll/result-fetch failure and switches attribution only when replayed result commits", async () => {
+    const SESSION3 = "GET /v1/scenario-sessions/session_3";
+    const RESULT3 = "GET /v1/results/result_3";
+    const COPY3 = "POST /v1/scenario-sessions/session_3/next-actions/copy_result";
+    const thirdSession = () => rewritten({ scenario_session_id: "session_3", result_artifact_id: "result_3", job_id: "job_3", current_checkpoint_id: "checkpoint_3" });
+    const thirdOutput = { ...rewriteOutput, rewrites: rewriteOutput.rewrites.map((entry, index) => ({ ...entry, text: `Replacement ${index + 1}` })) };
+    const route = routes();
+    route[r.START].push(startResponse({ scenario_session_id: "session_3", job_id: "job_3" }));
+    route[RESULT3] = [errorResponse(503, "unavailable"), resultResponse(rewriteDefinition, {
+      scenario_session_id: "session_3", result_artifact_id: "result_3", job_id: "job_3", output: thirdOutput,
+    })];
+    route[COPY3] = [thirdSession()];
+    const made = makeClientWithDeferredCalls(route, { [SESSION3]: 1 });
+    render(<SendReadyProduct client={made.client} />);
+    await submitDiagnosis(); await choose(); await submitRewrite();
+    await screen.findByRole("heading", { name: "Variant 2 — Recommended" });
+    fireEvent.click(screen.getByRole("button", { name: "Generate again" }));
+    await waitFor(() => expect(made.calls.some((c) => c.key === SESSION3)).toBe(true));
+    const back = screen.getByRole("button", { name: "Back to diagnosis" }) as HTMLButtonElement;
+    expect(back.disabled).toBe(true);
+    expect(screen.getAllByRole("button", { name: "Copy" })).toHaveLength(3);
+    fireEvent.click(screen.getAllByRole("button", { name: "Copy" })[0]);
+    await waitFor(() => expect(made.calls.filter((c) => c.key === COPY)).toHaveLength(1));
+    await act(async () => made.resolveCall(SESSION3, 0, thirdSession()));
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    expect(back.disabled).toBe(true);
+    let finishCopy!: () => void;
+    vi.mocked(navigator.clipboard.writeText).mockImplementationOnce(() => new Promise<void>((resolve) => { finishCopy = resolve; }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Copy" })[0]);
+    expect(finishCopy).toBeDefined();
+    fireEvent.click(retry);
+    await screen.findByText("Replacement 1");
+    await act(async () => finishCopy());
+    await waitFor(() => expect(made.calls.filter((c) => c.key === COPY)).toHaveLength(2));
+    expect(made.calls.filter((c) => c.key === COPY3)).toHaveLength(0);
+    fireEvent.click(screen.getAllByRole("button", { name: "Copy" })[0]);
+    await waitFor(() => expect(made.calls.filter((c) => c.key === COPY3)).toHaveLength(1));
+    expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith("Replacement 1");
+    expect(made.calls.filter((c) => c.key === r.START)).toHaveLength(2);
+    expect(made.calls.filter((c) => c.key === RESULT3)).toHaveLength(2);
+    expect(back.disabled).toBe(false);
+  });
+  it("copies a valid rewrite even with no copy capability, without posting activation", async () => {
+    const made = makeClientCapturingRequests({ ...routes(), [SESSION2]: [rewritten({ allowed_next_actions: [] })] });
+    render(<SendReadyProduct client={made.client} />);
+    await submitDiagnosis(); await choose(); await submitRewrite();
+    await screen.findByRole("heading", { name: "Variant 2 — Recommended" });
+    fireEvent.click(screen.getAllByRole("button", { name: "Copy" })[0]);
+    await screen.findByRole("button", { name: "Copied" });
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(rewriteOutput.rewrites[0].text);
+    expect(made.calls.some((c) => c.key === COPY)).toBe(false);
+  });
+  it("keeps a selected attached rewrite locked before its poll completes", async () => {
+    const made = makeClientWithDeferredCalls(routes(), { [SESSION2]: 2 });
+    render(<SendReadyProduct client={made.client} attachSessionId="session_2" attachFromUrl />);
+    await act(async () => made.resolveCall(SESSION2, 0, rewritten()));
+    const back = await screen.findByRole("button", { name: "Back to diagnosis" }) as HTMLButtonElement;
+    await waitFor(() => expect(made.calls.filter((c) => c.key === SESSION2)).toHaveLength(2));
+    expect(back.disabled).toBe(true);
+    await act(async () => made.resolveCall(SESSION2, 1, rewritten()));
+    await screen.findByRole("heading", { name: "Variant 2 — Recommended" });
+    expect(back.disabled).toBe(false);
+    fireEvent.click(back);
+    const field = await screen.findByLabelText("Your draft") as HTMLTextAreaElement;
+    expect(field.value).toBe("");
+    expect(made.calls.filter((c) => c.key === r.START || c.key === d.START)).toHaveLength(0);
+  });
+});
+
+it("does not autofocus a fresh visit or steal focus moved during confirmation", async () => {
+  const made = makeClientWithDeferredCalls(routes(), { [ACK]: 1 });
+  render(<><button type="button">Outside control</button><SendReadyProduct client={made.client} /></>);
+  const outside = screen.getByRole("button", { name: "Outside control" });
+  outside.focus();
+  await screen.findByLabelText("Your draft");
+  expect(document.activeElement).toBe(outside);
+  await submitDiagnosis();
+  fireEvent.click(await screen.findByRole("radio", { name: GAP }));
+  const confirm = screen.getByRole("button", { name: "Confirm improvement" });
+  confirm.focus(); fireEvent.click(confirm);
+  await waitFor(() => expect(made.calls.some((c) => c.key === ACK)).toBe(true));
+  outside.focus();
+  await act(async () => made.resolveCall(ACK, 0, completed()));
+  await screen.findByRole("button", { name: "Generate rewrites" });
+  expect(document.activeElement).toBe(outside);
 });

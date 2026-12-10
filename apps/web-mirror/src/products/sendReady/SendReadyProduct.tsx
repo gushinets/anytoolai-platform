@@ -1,13 +1,13 @@
 "use client";
 
-import { useContext, useState } from "react";
+import { useRef, useState } from "react";
 import type { PlatformApiClient } from "@anytoolai/ce-kit";
 import { Button } from "@anytoolai/shared-ui";
 import { FieldErrorMessage } from "../../components/FieldErrorMessage";
-import { useHostT, useProductT } from "../../i18n";
+import { useProductT } from "../../i18n";
 import type { AttachProps } from "../runtime/attachSession";
 import { collectFieldErrors, type FieldError } from "../runtime/fieldValidation";
-import { ResolvedProductRunPage } from "../runtime/ProductRunPage";
+import { ResolvedProductRunPage, type VisitFormSnapshot } from "../runtime/ProductRunPage";
 import type { ProductDefinition, ProductFieldsProps, ProductRunEvent } from "../runtime/productDefinition";
 import { ProductSelectionStatus, useProductSelection } from "../runtime/useProductSelection";
 import { TextAreaField } from "../shared/TextAreaField";
@@ -29,17 +29,14 @@ function DiagnosisFields({ values, errors, disabled, onChange }: ProductFieldsPr
     help={t("fields.help")} value={values.sourceText} error={errors.sourceText}
     disabled={disabled} onChange={(value) => onChange("sourceText", value)} />;
 }
-function RewriteFields({ values, errors, disabled }: ProductFieldsProps<RewriteValues>) {
+function RewriteFields({ values, errors }: ProductFieldsProps<RewriteValues>) {
   const t = useProductT();
-  const th = useHostT();
-  const { reset } = useContext(SendReadyNavigation);
   // A rewrite artifact intentionally does not echo the original draft. An attached result can
   // be copied, but cannot be regenerated from an invented or empty source.
   if (!validSource(values.sourceText) || !authored(values.selectedGap)) return <div className={styles.result}>
     <p>{t("fields.reattachHint")}</p>
     <FieldErrorMessage id="send-ready-source-error" error={errors.sourceText} label={t("fields.source")} />
     <FieldErrorMessage id="send-ready-gap-error" error={errors.selectedGap} label={t("fields.gap")} />
-    <Button type="button" variant="secondary" disabled={disabled} onClick={reset}>{th("workspace.backToInputs")}</Button>
   </div>;
   return <div className={styles.result}>
     <section className={styles.section}><h3>{t("fields.source")}</h3><p className={styles.source}>{values.sourceText}</p></section>
@@ -82,22 +79,40 @@ export const rewriteDefinition: ProductDefinition<RewriteValues, Rewrite> = {
 export function SendReadyProduct({ client, onEvent, visitId, ...attach }: AttachProps & {
   client: PlatformApiClient; onEvent?: (event: ProductRunEvent) => void; visitId?: string;
 }) {
+  const t = useProductT();
   const selection = useProductSelection(client, [diagnoseDefinition, rewriteDefinition], attach);
   const [confirmed, setConfirmed] = useState<RewriteValues | undefined>();
+  const [locked, setLocked] = useState(false);
+  const diagnosisForm = useRef<VisitFormSnapshot<DiagnosisValues> | undefined>(undefined);
   const { state } = selection;
   if (state.kind !== "ready") return <ProductSelectionStatus selection={selection} />;
-  const props = { client, onEvent, visitId, selection: state.selection, onAttachBegin: attach.onAttachBegin, onAttachEnd: attach.onAttachEnd };
-  const reset = () => { setConfirmed(undefined); selection.selectForm(diagnoseDefinition.scenarioId); };
+  const activeSelection = state.selection;
+  const props = { client, onEvent, visitId, selection: activeSelection, onAttachBegin: attach.onAttachBegin, onAttachEnd: attach.onAttachEnd,
+    onLockedChange: setLocked, takeFormFocus: selection.takeFormFocus };
+  function returnToDiagnosis(preserveSource: boolean) {
+    if (locked || (client.portalIdentity && !client.portalIdentity.isCurrent())) return;
+    diagnosisForm.current = preserveSource && activeSelection.kind === "form" && confirmed ? { values: { sourceText: confirmed.sourceText } } : undefined;
+    setConfirmed(undefined);
+    selection.selectForm(diagnoseDefinition.scenarioId, document.activeElement);
+  }
   return <SendReadyNavigation.Provider value={{
-    confirmGap: (sourceText, selectedGap) => {
+    confirmGap: (sourceText, selectedGap, origin) => {
+      if (locked || (client.portalIdentity && !client.portalIdentity.isCurrent())) return;
+      diagnosisForm.current = undefined;
       setConfirmed({ sourceText, selectedGap });
-      selection.selectForm(rewriteDefinition.scenarioId);
+      selection.selectForm(rewriteDefinition.scenarioId, origin);
     },
-    reset,
   }}>
-    {state.selection.scenarioId === rewriteDefinition.scenarioId ?
+    {activeSelection.scenarioId === rewriteDefinition.scenarioId ? <>
+      <Button type="button" variant="secondary" disabled={locked} onClick={() => returnToDiagnosis(true)}>{t("rewrite.backToDiagnosis")}</Button>
       <ResolvedProductRunPage key="rewrite" definition={rewriteDefinition} {...props}
-        initialVisitForm={{ values: confirmed }} onStartAnother={reset} /> :
-      <ResolvedProductRunPage key="diagnose" definition={diagnoseDefinition} {...props} />}
+        initialVisitForm={{ values: confirmed }} onStartAnother={() => returnToDiagnosis(false)} />
+    </> :
+      <ResolvedProductRunPage key="diagnose" definition={diagnoseDefinition} {...props}
+        initialVisitForm={diagnosisForm.current}
+        onVisitFormChange={(change) => {
+          if (change === null) diagnosisForm.current = undefined;
+          else if (change.values) diagnosisForm.current = { values: change.values };
+        }} />}
   </SendReadyNavigation.Provider>;
 }

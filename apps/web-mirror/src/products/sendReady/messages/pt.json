@@ -18,6 +18,7 @@
     "regenerate": "Revisar novamente"
   },
   "rewrite": {
+    "backToDiagnosis": "Voltar ao diagnóstico",
     "submit": "Gerar versões",
     "running": "Gerando versões…",
     "runFailed": "Não foi possível gerar versões. Tente novamente.",

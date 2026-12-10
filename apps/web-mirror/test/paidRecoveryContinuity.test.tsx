@@ -7,6 +7,8 @@ import { getPaidPersistence, getPortalIdentity, installPortalSession, requirePor
 import { chooseAttachSession, rememberAttachSession, readAttachSessionId, useAttachSession } from "../src/products/runtime/attachSession";
 import { ProductRunPage } from "../src/products/runtime/ProductRunPage";
 import { MultiModeProduct } from "../src/products/shared/MultiModeProduct";
+import { SendReadyProduct, diagnoseDefinition, rewriteDefinition } from "../src/products/sendReady/SendReadyProduct";
+import { SEND_READY_MESSAGES } from "../src/products/sendReady/messages";
 import { PortalIdentityBoundary } from "../src/components/PortalIdentityBoundary";
 import ProductPage from "../src/app/products/[productId]/page";
 import { testProductDefinition, TEST_PRODUCT_MESSAGES_EN } from "./fixtures/testProductDefinition";
@@ -433,6 +435,7 @@ it.each([false, true])("explicit discard of an unavailable paid session preserve
     expect(starts[0].body).toContain('"input":{"text":"Frozen newer request"}');
   } else {
     await screen.findByRole("form");
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("radio", { name: "Draft" })));
     expect(readPaidStartRecovery(persistence, productId)).toBeNull();
     expect(starts).toHaveLength(0);
   }
@@ -456,4 +459,126 @@ it("an obsolete mode resolver leaves the current owner's pending request intact"
   expect(readPaidStartRecovery(persistence, ids.productId)).toEqual(pending);
   expect(fetcher).not.toHaveBeenCalled();
   expect(screen.queryByRole("form")).toBeNull();
+});
+
+it("protects a selected pending recovery even before boot begins its replay", async () => {
+  const client = createPlatformApiClient();
+  const productId = "acceptance_builder";
+  const scenarioId = "acceptance_builder.check_v1";
+  const persistence = getPaidPersistence(client)!;
+  const pending = { version: 1 as const, kind: "pending" as const, owner, productId, scenarioId, idempotencyKey: "pending_boot_key",
+    request: { productId, scenarioId, frontendId: "web_mirror", input: { text: "Frozen check input" } } };
+  persistPaidStartRecovery(persistence, pending);
+  let boot!: (response: Response) => void;
+  const starts: RequestInit[] = [];
+  fetcher.mockImplementation(async (url, init) => {
+    const path = fetchUrl(url).pathname;
+    if (path.endsWith("runtime-config")) return new Promise<Response>((resolve) => { boot = resolve; });
+    if (path.endsWith("/start")) {
+      starts.push(init!);
+      if (starts.length === 1) return errorResponse(503, "unavailable");
+      if (starts.length === 2) return errorResponse(429, "quota_capacity_reserved");
+      return startResponse();
+    }
+    if (path.startsWith("/v1/scenario-sessions/")) return sessionResponse({ status: "failed", result_artifact_id: null });
+    throw new Error("unexpected request");
+  });
+  render(<MultiModeProduct client={client} legend="Mode" name="pending-mode" modes={[
+    { id: "draft", label: "Draft", definition: { ...testProductDefinition, productId, scenarioId: "acceptance_builder.draft_v1" } },
+    { id: "check", label: "Check", definition: { ...testProductDefinition, productId, scenarioId } },
+  ]} />);
+  const draft = await screen.findByRole("radio", { name: "Draft" }) as HTMLInputElement;
+  await waitFor(() => expect(boot).toBeDefined());
+  expect(draft.disabled).toBe(true);
+  fireEvent.click(draft);
+  expect(starts).toHaveLength(0);
+  expect(readPaidStartRecovery(persistence, productId)).toEqual(pending);
+  await act(async () => boot(runtimeConfigResponse({ productId, scenarioId })));
+  const retry = await screen.findByRole("button", { name: "Try again" });
+  expect(draft.disabled).toBe(true);
+  expect(starts).toHaveLength(2);
+  expect(readPaidStartRecovery(persistence, productId)).toEqual(pending);
+  fireEvent.click(retry);
+  await screen.findByText(TEST_PRODUCT_MESSAGES_EN.run.runFailed);
+  expect(starts).toHaveLength(3);
+  expect(new Set(starts.map((start) => new Headers(start.headers).get("Idempotency-Key")))).toEqual(new Set(["pending_boot_key"]));
+  await waitFor(() => expect(draft.disabled).toBe(false));
+});
+
+it.each([false, true])("unavailable attachment discard focuses the actual fresh form unless focus moved (moved=%s)", async (moved) => {
+  const client = createPlatformApiClient();
+  window.history.replaceState(null, "", "/products/proposal_ai?session=missing_session");
+  let boot!: (response: Response) => void;
+  fetcher.mockImplementation(async (url) => {
+    const path = fetchUrl(url).pathname;
+    if (path.endsWith("/missing_session")) return errorResponse(404, "session_not_found");
+    if (path.endsWith("runtime-config")) return new Promise<Response>((resolve) => { boot = resolve; });
+    throw new Error("unexpected request");
+  });
+  function Attached() {
+    const attach = useAttachSession(ids.productId, "missing_session");
+    return <><button type="button">Outside control</button><ProductRunPage client={client} definition={definition} {...attach} /></>;
+  }
+  render(<Attached />);
+  const discard = await screen.findByRole("button", { name: "New task" });
+  discard.focus();
+  fireEvent.click(discard);
+  await waitFor(() => expect(boot).toBeDefined());
+  const outside = screen.getByRole("button", { name: "Outside control" });
+  if (moved) outside.focus();
+  await act(async () => boot(runtimeConfigResponse(ids)));
+  const field = await screen.findByLabelText("Text");
+  await waitFor(() => expect(document.activeElement).toBe(moved ? outside : field));
+  expect(window.location.search).toBe("");
+});
+
+it.each(["pending", "historical"])("Send-Ready uses the selected operation lock, not a background pending recovery (%s)", async (mode) => {
+  const client = createPlatformApiClient();
+  const persistence = getPaidPersistence(client)!;
+  const { productId, scenarioId } = rewriteDefinition;
+  const pending = { version: 1 as const, kind: "pending" as const, owner, productId, scenarioId, idempotencyKey: "rewrite_pending_key",
+    request: { productId, scenarioId, frontendId: "web_mirror", input: { source_text: "Frozen source", selected_gap: "Frozen gap" } } };
+  persistPaidStartRecovery(persistence, pending);
+  let boot!: (response: Response) => void;
+  let finishStart!: (response: Response) => void;
+  const starts: RequestInit[] = [];
+  fetcher.mockImplementation(async (url, init) => {
+    const path = fetchUrl(url).pathname;
+    if (path.endsWith("runtime-config")) return new Promise<Response>((resolve) => { boot = resolve; });
+    if (path.endsWith("/start")) { starts.push(init!); return new Promise<Response>((resolve) => { finishStart = resolve; }); }
+    if (path.startsWith("/v1/scenario-sessions/")) return sessionResponse({ scenario_id: scenarioId,
+      scenario_session_id: mode === "historical" ? "historical_rewrite" : "session_1", status: "failed", result_artifact_id: null });
+    throw new Error("unexpected request");
+  });
+  const renderSendReady = makeRender(SEND_READY_MESSAGES);
+  renderSendReady(<SendReadyProduct client={client} {...(mode === "historical" ? { attachFromUrl: true, attachSessionId: "historical_rewrite" } : {})} />);
+  const back = await screen.findByRole("button", { name: "Back to diagnosis" }) as HTMLButtonElement;
+  await waitFor(() => expect(boot).toBeDefined());
+  expect(back.disabled).toBe(true);
+  fireEvent.click(back);
+  expect(starts).toHaveLength(0);
+  await act(async () => boot(runtimeConfigResponse({ productId, scenarioId }, {
+    quota_summary: null, scenario_ids: [diagnoseDefinition.scenarioId, rewriteDefinition.scenarioId],
+    scenarios: [diagnoseDefinition, rewriteDefinition].map((def) => ({
+      scenario_id: def.scenarioId, version: 1, allowed_next_actions: [def === diagnoseDefinition ? "select_gap" : "copy_result"],
+      input_renderer_hint: { renderer: "json_schema", schema_ref: def.scenarioId, schema_version: 1 },
+      output_renderer_hint: { renderer: "json_schema", schema_ref: def.outputSchema.schemaRef, schema_version: 1 },
+    })),
+  })));
+  if (mode === "pending") {
+    await waitFor(() => expect(finishStart).toBeDefined());
+    expect(back.disabled).toBe(true);
+    expect(new Headers(starts[0].headers).get("Idempotency-Key")).toBe("rewrite_pending_key");
+    expect(starts[0].body).toContain('"source_text":"Frozen source"');
+    await act(async () => finishStart(startResponse()));
+  }
+  await screen.findByText(SEND_READY_MESSAGES.en.rewrite.runFailed);
+  await waitFor(() => expect(back.disabled).toBe(false));
+  if (mode === "historical") {
+    expect(readPaidStartRecovery(persistence, productId)).toEqual(pending);
+    expect(starts).toHaveLength(0);
+  }
+  fireEvent.click(back);
+  const field = await screen.findByLabelText("Your draft") as HTMLTextAreaElement;
+  expect(field.value).toBe("");
 });

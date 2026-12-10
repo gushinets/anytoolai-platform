@@ -9,23 +9,23 @@ import { readyToSend, selectableGaps, type Diagnosis, type Rewrite } from "./par
 import styles from "./SendReadyProduct.module.css";
 
 export const SendReadyNavigation = createContext<{
-  confirmGap: (source: string, gap: string) => void;
-  reset: () => void;
-}>({ confirmGap: () => {}, reset: () => {} });
+  confirmGap: (source: string, gap: string, origin: Element | null) => void;
+}>({ confirmGap: () => {} });
 
-export function DiagnosisResult({ result, resultActions, secondaryAction }: ProductResultProps<Diagnosis>) {
+export function DiagnosisResult({ result, checkpointActions, secondaryAction }: ProductResultProps<Diagnosis>) {
   const t = useProductT();
   const th = useHostT();
   const { confirmGap } = useContext(SendReadyNavigation);
   const [selected, setSelected] = useState<string | null>(null);
   const [status, setStatus] = useState<"idle" | "pending" | "failed">("idle");
   const gaps = selectableGaps(result);
-  const actionable = resultActions?.allowed.includes("select_gap") ?? false;
+  const actionable = checkpointActions?.allowed.includes("select_gap") ?? false;
   async function confirm() {
-    if (!selected || !actionable || !resultActions || status === "pending") return;
+    if (!selected || !actionable || !checkpointActions || status === "pending") return;
+    const origin = document.activeElement;
     setStatus("pending");
     try {
-      const ok = await resultActions.acknowledge("select_gap", () => confirmGap(result.source, selected));
+      const ok = await checkpointActions.acknowledge("select_gap", () => confirmGap(result.source, selected, origin));
       setStatus(ok ? "idle" : "failed");
     } catch {
       setStatus("failed");
@@ -72,7 +72,7 @@ export function DiagnosisResult({ result, resultActions, secondaryAction }: Prod
   </div>;
 }
 
-export function RewriteResult({ result, onCopy, resultActions, secondaryAction }: ProductResultProps<Rewrite>) {
+export function RewriteResult({ result, onCopy, secondaryAction }: ProductResultProps<Rewrite>) {
   const t = useProductT();
   return <div className={styles.result}>
     <section className={styles.section}>
@@ -81,8 +81,7 @@ export function RewriteResult({ result, onCopy, resultActions, secondaryAction }
     </section>
     {result.variants.map((variant, index) => <section className={styles.section} key={index}>
       <h3>{t("result.variant", { number: index + 1 })}{index === result.bestPick ? <> — {t("result.recommended")}</> : null}</h3>
-      {resultActions?.allowed.includes("copy_result") ?
-        <ResultView text={variant.text} onCopy={onCopy} embedded /> : <p className={styles.source}>{variant.text}</p>}
+      <ResultView text={variant.text} onCopy={onCopy} embedded />
       <p>{t("result.explanation")}: {variant.explanation}</p>
       <p>{t("result.change")}: {variant.change}</p>
     </section>)}

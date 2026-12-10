@@ -114,3 +114,48 @@ None.
 ## Follow-up debt
 
 None required by this ticket.
+
+## Review round 1 — lifecycle remediation
+
+The owner approved Back to a prefilled source without an automatic diagnosis. Implement the
+reviewed three-lifetime design: displayed-artifact copy, current-operation checkpoint and
+safe-exit protection (including selected pending recovery before replay), and visit-owned
+destination focus. Keep direct attached/reloaded recovery without a current-visit confirmed
+source blank; preserve execution recovery. Add deterministic regression coverage and strengthen
+actual browser keyboard transition evidence. No backend, provider or workflow changes.
+
+- Red reproduction: all three new product regressions failed before source changes
+  (retained Copy, Back/forward focus, New task focus).
+- Implementation separates displayed copy from live, non-copy checkpoint acknowledgement,
+  uses the shared navigation lock including selected pending replay boot, and carries a
+  one-shot focus request through the visit's selection controller. Product Back retains
+  exact confirmed source only within the current visit, with blank fallback for attachment
+  or reload recovery. Same-mode reset clears the prefill snapshot.
+- Focused shared/product/recovery/i18n suites: 231 passed. Final product suite: 33 passed,
+  including snapshot reset and remount. Package lint/typecheck and production smoke build
+  verified; a first build exposed a nested-callback TypeScript narrowing issue, corrected
+  before the final run.
+- Final Send-Ready smoke: 5 passed (21.9 s), real backend/worker/PostgreSQL. Assertions use
+  actual browser focus before keyboard submit and verify Back before submit produces no
+  new start and retains canonical source, even after editing the draft.
+  Real two-run correlation:
+  - Diagnosis: `scenario_session_01796894796697215058_0000000002_d36aeec037704dd89f890b8bb2e31a86`;
+    `job_01796894796706306174_0000000004_940e92e6362642fb83c47652bd865e09`;
+    `artifact_01796894797391221717_0000000021_8e1bb49c55534b7abd3b453b5b8c21d6`.
+  - Rewrite: `scenario_session_01796894799287605940_0000000006_793f3b784b224953bd44e89c76f44a9e`;
+    `job_01796894799293072276_0000000008_c7d2fe2fc324435dba106a23d5faaf3b`;
+    `artifact_01796894799508385716_0000000037_91896f30c6784f2f81bb33b7137f3a79`.
+  - Two clipboard copies, one distinct activated rewrite session. Weak/terminal fixture
+    intercepts remain clearly labelled. Isolated smoke stack stopped without deleting data.
+- Final sequential frontend-check passed: frozen dependencies, all lint/typechecks,
+  426 CE-kit tests, 55 shared-ui tests, 349 Atom Lab browser tests, 1,310 web-mirror
+  tests across 44 suites (23 more than the original implementation), generated API
+  drift check and builds. The final 26 paid recovery continuity cases are green,
+  including retained multi-mode radio focus.
+- Full-check baseline: 4,574 passed, 3 failed, 12 skipped, 782 deselected. The same
+  three unchanged local deployment tests failed as before (both prod-stack tests
+  encountering an existing production environment file and activation marker requiring
+  passwordless sudo). Config, architecture, docs and generated-doc checks passed.
+  Independent downstream Python product suite: 1,789 passed. No production files,
+  credentials, permissions or unrelated tests were changed.
+- All review-specific acceptance and real browser checks passed; await owner push approval.
