@@ -38,6 +38,9 @@ def _normalize_excerpt(text: str, opaque: Mapping[str, str]) -> str:
 
 
 def _grounded_excerpt(evidence: str, source: str) -> bool:
+    # A verbatim excerpt need not identify a complete data token.
+    if evidence in source:
+        return True
     # Assign one collision-free comparison character per exact raw data
     # token; human excerpt matching cannot cross/change an opaque token.
     values = opaque_values(source) | opaque_values(evidence)

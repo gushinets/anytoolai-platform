@@ -1082,3 +1082,92 @@ def test_prepaid_metadata_mapping_preserves_canonical_duplicate_and_raw_context(
     PersuasiveTextCrossValidator().validate(
         input_payload=payload, output={"text": "Пожалуйста, уточните условия предоплаты."},
     )
+
+
+@pytest.mark.parametrize(
+    ("language", "format", "text", "accepted"),
+    [
+        ("en", "html", "<p>Please confirm the payment currency.</p>", True),
+        (
+            "ru", "html",
+            "<p><strong>Пожалуйста подтвердите согласованные условия оплаты.</strong></p>",
+            True,
+        ),
+        ("es", "markdown", "**Por favor confirme las condiciones acordadas del pago.**", True),
+        (
+            "en", "html",
+            "<p>Please confirm the payment currency.</p>"
+            "<!-- Por favor, confirme la moneda del pago. -->",
+            False,
+        ),
+        (
+            "en", "html",
+            '<p title="Por favor confirme la moneda del pago.">'
+            "Please confirm the payment currency.</p>",
+            False,
+        ),
+        (
+            "en", "html",
+            "<p>Please confirm the payment currency.</p>"
+            "<template>Por favor, confirme la moneda del pago.</template>",
+            False,
+        ),
+        (
+            "en", "markdown",
+            "Please confirm the payment currency.\n\n"
+            '[ref]: https://example.com "Por favor confirme la moneda del pago."',
+            False,
+        ),
+        (
+            "en", "html",
+            "<p>Please confirm the payment currency.</p><p>"
+            + "".join(f"&#{ord(char)};" if char.isalpha() else char
+                      for char in "Por favor confirme la moneda del pago.")
+            + "</p>",
+            False,
+        ),
+    ],
+)
+def test_prepaid_language_guards_the_verbatim_published_format(
+    app, request_platform_api, session_factory, tmp_path, language, format, text, accepted,
+):
+    payload = {
+        "billing_context": {
+            "notes": "Please request the agreed deposit before starting the project.",
+            "amount": "100 EUR",
+        },
+        "tone": "neutral",
+        "constraints": {"language": language, "output_format": format},
+    }
+    response = asyncio.run(request_platform_api(
+        app, "POST",
+        "/v1/products/client_update_writer/scenarios/client_update_writer.prepaid_request_v1/start",
+        json={"frontend_id": "web_mirror", "guest_id": GUEST_ID, "input": payload},
+        request_id=REQUEST_ID,
+    ))
+    assert response.status_code == HTTPStatus.OK, response.text
+    fixture = tmp_path / "client_update_writer.prepaid_request_compose_persuasive_text_v1.json"
+    fixture.write_text(json.dumps({
+        "response_json": {"text": text}, "input_tokens": 20, "output_tokens": 20,
+        "latency_ms": 1, "estimated_cost": 0,
+    }, ensure_ascii=False), encoding="utf-8")
+    worker = build_worker(
+        session_factory=session_factory, config_registry=app.state.runtime.config_registry,
+        provider_adapters={"fake": FakeProviderAdapter(tmp_path)},
+    )
+    try:
+        processed = asyncio.run(worker.process_next_job())
+    finally:
+        worker.dispose()
+    assert processed is not None and processed.id == response.json()["job_id"]
+    if not accepted:
+        assert processed.status is JobStatus.failed
+        assert processed.error_code == "structured_output_validation_failed"
+        assert processed.result_artifact_id is None
+        return
+    assert processed.status is JobStatus.succeeded, processed.error_code
+    result = asyncio.run(request_platform_api(
+        app, "GET", f"/v1/results/{processed.result_artifact_id}", request_id=REQUEST_ID,
+    ))
+    assert result.status_code == HTTPStatus.OK
+    assert result.json()["output"]["text"] == text

@@ -456,6 +456,54 @@ def test_short_authored_conflict_does_not_depend_on_separator_or_order(
     _validate_mapped_language(live_registry, path, source, PAYMENT, explicit="en")
 
 
+@pytest.mark.parametrize(
+    "workflow_id",
+    ["brief_decoder.decode_v1", "acceptance_builder.draft_v1"],
+)
+@pytest.mark.parametrize(
+    ("reference", "excerpt", "altered"),
+    [
+        ("docs/checkout.xlsx", "checkout.xlsx", "CHECKOUT.xlsx"),
+        ("https://example.com/docs/checkout.xlsx", "docs/checkout.xlsx", "docs/Checkout.xlsx"),
+        (
+            "https://example.com/François?version=2",
+            "https://example.com/François",
+            "https://example.com/François",
+        ),
+    ],
+)
+def test_generic_a04_accepts_exact_excerpt_without_equating_opaque_tokens(
+    live_registry,
+    workflow_id,
+    reference,
+    excerpt,
+    altered,
+):
+    workflow = live_registry.get_workflow(workflow_id)
+    step = next(step for step in workflow.steps if step.step_id == "detect_issues")
+    source = f"Review the requirements in {reference}. The acceptance criteria are unclear."
+    mapped = resolve_step_input(
+        input_mapping=step.input_mapping,
+        scenario_input={"brief_text": source},
+        step_outputs={},
+        context={},
+    )
+    assert not mapped.get("description_language_from_context")
+    issue = {
+        "category": "ambiguity",
+        "description": "The acceptance criteria for the referenced item are unclear.",
+        "severity": "high",
+        "evidence": excerpt,
+    }
+    validator = DetectIssuesByTaxonomyCrossValidator()
+    validator.validate(input_payload=mapped, output={"issues": [issue]})
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        validator.validate(
+            input_payload=mapped, output={"issues": [{**issue, "evidence": altered}]}
+        )
+    assert exc.value.reason == "issue_evidence_must_be_contiguous_source_excerpt"
+
+
 def _mutate_review_manifest(config_root, mutation):
     if mutation in {"missing_prompt", "wrong_prompt_schema"}:
         manifest_path = config_root / "products" / "kernel_demo" / "prompts.yaml"

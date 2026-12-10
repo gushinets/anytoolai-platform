@@ -3005,7 +3005,8 @@ def _prod_up_locked() -> int:
     # No timeout: `--build` can legitimately take minutes on a cold image build.
     # finally, not `except Exception`: Ctrl+C is BaseException and must stop the
     # candidate until active-profile is replaced. After that commit, leave the stack up.
-    if env.get("ANYTOOLAI_API_IMAGE") and stack_running and _prod_quiesce_locked() != 0:
+    # Both deployment modes replace the active workflow/schema registry.
+    if stack_running and _prod_quiesce_locked() != 0:
         return 1
     committed = False
 

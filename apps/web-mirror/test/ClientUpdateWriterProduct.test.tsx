@@ -1851,3 +1851,20 @@ it("rechecks only actual Prepaid language dependencies after a rejected Auto sou
   await screen.findByText(byExactText("Please confirm the payment currency."));
   expect(calls.filter(call => call.key === routes.START)).toHaveLength(2);
 });
+
+it("renders and copies the verbatim formatted Prepaid artifact when attached", async () => {
+  const text = "<p>Please confirm the payment currency.</p>";
+  const ids = MODE_IDS.prepaid_request;
+  const { routes, queues } = bootAndHappyPathRoutes(ids, { text });
+  const { client } = makeClient({
+    ...queues,
+    [routes.SESSION]: [
+      sessionResponse({ scenario_id: ids.scenarioId }),
+      sessionResponse({ scenario_id: ids.scenarioId }),
+    ],
+  });
+  render(<AttachedClientUpdateWriterProduct client={client} sessionId="session_1" />);
+  await screen.findByText(byExactText(text));
+  fireEvent.click(await screen.findByRole("button", { name: "Copy" }));
+  await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith(text));
+});

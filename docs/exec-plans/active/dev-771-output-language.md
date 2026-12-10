@@ -1060,3 +1060,84 @@ Verification:
   or detector threshold change. Windows CI on the previous revision is green;
   actual Windows CI for these changes requires a push. Production policy
   tests use deterministic provider responses, not fresh credentialed eval.
+
+### Review round 19 — publication, excerpt and rollout boundaries
+
+Verified on 2e360e96 against merge base 0f271c9f: real Prepaid worker
+accepted and published an HTML string containing a Spanish comment; the
+web renderer and Copy consume the literal stored string. Real Brief
+Decoder A04 mapping rejects an exact raw filename excerpt inside a path.
+Both prior-schema API admissions of km-KH create jobs that the current
+worker fails at workflow input validation before generation. Source-built
+in-place prod-up skips the existing queue drain. All findings confirmed;
+the rollout issue is compatibility rather than a direct language AC.
+
+Approved plan: leave the detector unchanged. Validate the canonical raw
+result text as well as the existing format-reader view when different
+(one contextual gate, hard errors take precedence); this preserves
+formatted API behavior without discarding user-delivered text. Accept
+exact contiguous raw excerpts in generic A04, retaining normalized human
+matching and exact opaque comparison for transformed text. Apply the
+existing quiesce gate to every in-place prod-up, including source builds,
+without new job state or workflow versioning. Test the three boundaries,
+run the historical corpus and both browser sets once on final sources,
+check each Linear AC and commit/push. Fresh live acceptance needs current
+credentials; historical evidence cannot establish exact-head live coverage.
+
+Implementation and regression verification:
+- A06 now validates both the published string and, if different, the
+  existing format-reader projection with one contextual gate. Exact
+  canonical UI and clipboard equality is covered by the attached-result
+  browser component test; real worker tests cover HTML comments,
+  attributes, templates, encoded text, Markdown references and valid
+  EN/RU/ES formatting. No detector, prompt or dependency change.
+- A04 accepts exact raw contiguous evidence excerpts independently of
+  opaque identity matching. Both neighboring production mappings (Brief
+  Decoder and Acceptance Builder) have positive and altered-excerpt
+  controls. Source-built and image-based in-place rollout use the same
+  existing quiesce gate, including failure before candidate startup.
+- Final regression corpus: 6,227 passed. Additional core/runtime/offline
+  eval set: 1,412 passed, 12 skipped; four local-environment failures
+  reproduced on the unchanged baseline runner (two local .env.prod
+  compose mocks, managed venv bootstrap, non-root readability requiring
+  passwordless sudo). Changed rollout tests pass. Archived output replay:
+  49 texts and 50 gap descriptions accepted.
+- Both browser smoke suites passed on the frozen final sources:
+  ProposalAI 12/12; Client Update Writer 7/7. Imported validator hashes
+  match the checkout; 44 fake provider calls. Attached formatted-result
+  UI/Copy test passed. Doctor, configs, architecture, docs and generated
+  docs checks passed. No paid call was used for the smoke tests.
+
+Fresh live acceptance, 2026-12-10, on the same frozen runtime source
+diff (SHA-256 20d5d8b2f3e5c83d809c7859fc8d2248e845da6f82bae459b2d00592c0f059ac):
+- ProposalAI, deployed default_text_generation_v1 / gpt-6-luna:
+  P02 20/20; P04 1/1; mandatory EN 1/1, RU 3/3, ES 3/3;
+  mixed RU task / EN profile 1/1; explicit es-MX / RU profile 1/1.
+  All 30 texts and 54 gap descriptions have the expected languages
+  after independent full-output reading. Browser text and Copy match
+  the same artifact in 29/29 runs; one regional override is API-only.
+- Prepaid Request, deployed sol_text_generation_v1 / gpt-6.1-sol:
+  original EN 10/10, equivalent RU 3/3 and ES 3/3, EN notes with RU
+  UI 1/1, S8 Russian clarification 1/1, and explicit es-MX 1/1.
+  All 18 payment messages retain the request for 15,000 RUB, 50%
+  of agreed 30,000 RUB, prepayment before work, balance after the
+  final PDF and PPTX, future separate invoice, and no invented
+  urgency. S8 requests currency in Russian without invented details.
+  All 18 browser outputs match the artifact and Copy exactly;
+  one regional override is API-only.
+- Both products used a frozen effective deployment profile
+  676e2dc4557b9a4207214b7cc48d5997f70ae7b290b7295e57b7618c413fded1.
+  Router config sets medium effort; ledger has no observed effort.
+  The contextual reviewer is configured as gpt-6.1-terra but was not
+  needed in this series; its failure-path checks are deterministic.
+  All 79 physical calls succeeded (60 Luna, 19 Sol), recorded cost
+  estimate $0.17821332. No attempt was discarded or replaced.
+  All inputs match the frozen fixtures, sessions are distinct, and
+  the output/session/job/artifact/provider ledger correlations match.
+- DEV-771 language and payment AC are met by this series together
+  with deterministic pre-publication rejection tests. Scope is
+  language and payment conditions, not independent acceptance of
+  every ProposalAI claim or delivery promise. Separate full product
+  evidence archives are to be attached to the authorized Linear
+  comment after committing the tested source. New remote CI is
+  pending push; no actual production deployment performed.

@@ -7,6 +7,7 @@ from typing import Any, Iterator, Mapping
 import re2
 from anytoolai_platform_core.actions.runner import ActionInputValidationError
 
+from ..contextual_review import ContextualReviewRequired
 from ._language import persuasive_language, require_language
 from ._markup import (
     _find_unfilled_placeholder,
@@ -160,6 +161,24 @@ def _compile_forbidden_pattern(pattern: str) -> re2._Regexp:
     return re2.compile(pattern, options)
 
 
+def _require_result_language(text: str, text_format: Any, context: Any, expected: str) -> None:
+    # Artifacts and Copy deliver the raw text verbatim. Retain the format-reader
+    # check for callers that interpret Markdown/HTML, but never let it hide raw text.
+    sources = tuple(_context_strings(context))
+    reviews: list[ContextualReviewRequired] = []
+    for view in dict.fromkeys((text, _reader_text(text, text_format))):
+        try:
+            require_language(view, expected, field="text", sources=sources)
+        except ContextualReviewRequired as exc:
+            reviews.append(exc)
+    if reviews:
+        # Like A04, adjudicate all pending views once, only after every hard check.
+        raise ContextualReviewRequired(
+            reviews[0].reason,
+            tuple(literal for review in reviews for literal in review.literals),
+        )
+
+
 class PersuasiveTextInputValidator:
     """Reject caller errors in opted-in language constraints and forbidden patterns before calls."""
 
@@ -259,7 +278,4 @@ class PersuasiveTextCrossValidator:
         if "language_source_field" in constraints:
             context = input_payload.get("context")
             expected = persuasive_language(context, constraints)
-            require_language(
-                _reader_text(text, text_format), expected,
-                field="text", sources=_context_strings(context),
-            )
+            _require_result_language(text, text_format, context, expected)

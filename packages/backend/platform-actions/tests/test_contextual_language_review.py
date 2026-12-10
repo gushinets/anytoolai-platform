@@ -19,6 +19,9 @@ from anytoolai_platform_actions.structured_llm.cross_validation._language import
     require_language,
     source_language,
 )
+from anytoolai_platform_actions.structured_llm.cross_validation.persuasive_text import (
+    _require_result_language,
+)
 from anytoolai_platform_core.actions.input_validation import LanguageSourceUnresolvedError
 from anytoolai_platform_core.structured_output.errors import StructuredOutputValidationError
 
@@ -173,7 +176,7 @@ def test_pending_review_identifies_each_occurrence_and_requires_other_authored_t
 
 @pytest.mark.parametrize("source_form", ["NFC", "NFD"])
 @pytest.mark.parametrize("evidence_form", ["NFC", "NFD"])
-def test_a04_excerpt_accepts_canonical_human_equivalence_but_not_changed_opaque_id(
+def test_a04_excerpt_accepts_raw_substrings_and_canonical_human_equivalence(
     source_form, evidence_form
 ):
     validator = DetectIssuesByTaxonomyCrossValidator()
@@ -189,11 +192,12 @@ def test_a04_excerpt_accepts_canonical_human_equivalence_but_not_changed_opaque_
                 input_payload={"source_text": url},
                 output={"issues": [{**issue, "evidence": wrong_url}]},
             )
-    with pytest.raises(StructuredOutputValidationError):
-        validator.validate(
-            input_payload={"source_text": url + "?version=2"},
-            output={"issues": [{**issue, "evidence": url}]},
-        )
+    # An exact excerpt of a longer URL is evidence, not a claim that both
+    # complete opaque tokens have the same identity.
+    validator.validate(
+        input_payload={"source_text": url + "?version=2"},
+        output={"issues": [{**issue, "evidence": url}]},
+    )
 
 
 def test_later_ungrounded_clause_rejects_a_candidate_instead_of_sending_a_review():
@@ -406,3 +410,30 @@ def test_notice_only_never_treats_other_json_category_types_as_recovery(category
     assert notice_only([notice], ["notice"])
     assert not notice_only([notice, {"category": category}], ["notice"])
     assert not notice_only([notice, {}], ["notice"])
+
+
+def test_formatted_result_pending_review_covers_both_distinct_views():
+    source = "Please use the requested standard WCAG 2.2 AA."
+    text = "<p>Please confirm the requested standard: WCAG 2.2 AA.</p>"
+    with pytest.raises(ContextualReviewRequired) as exc:
+        _require_result_language(text, "html", {"notes": source}, "en")
+    assert {item.fragment for item in exc.value.literals} == {"WCAG 2.2 AA"}
+    assert [item.text for item in exc.value.literals] == [
+        text,
+        "\nPlease confirm the requested standard: WCAG 2.2 AA.\n",
+    ]
+
+
+def test_formatted_result_hard_reader_error_precedes_pending_raw_review():
+    source = "Please use the requested standard WCAG 2.2 AA."
+    encoded = "".join(
+        f"&#{ord(char)};" if char.isalpha() else char
+        for char in "Por favor confirme la moneda del pago."
+    )
+    text = f"<p>Please confirm the requested standard: WCAG 2.2 AA.</p><p>{encoded}</p>"
+    with pytest.raises(ContextualReviewRequired):
+        require_language(text, "en", field="text", sources=(source,))
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        _require_result_language(text, "html", {"notes": source}, "en")
+    assert type(exc.value) is StructuredOutputValidationError
+    assert exc.value.reason.startswith("language_mismatch:text:expected_en")
