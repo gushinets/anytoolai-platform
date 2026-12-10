@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any
 
 from anytoolai_platform_actions.structured_llm.contextual_review import (
@@ -12,6 +13,9 @@ from anytoolai_platform_actions.structured_llm.contextual_review import (
     require_affirmative_review,
     review_input,
     review_rejected,
+)
+from anytoolai_platform_actions.structured_llm.cross_validation._markup import (
+    prepare_paragraphs_and_lists,
 )
 from anytoolai_platform_actions.structured_llm.pydanticai_runner import (
     PydanticAIStructuredRunner,
@@ -47,6 +51,7 @@ from anytoolai_platform_core.structured_output.service import (
     StructuredOutputPersistenceContext,
 )
 from anytoolai_platform_core.structured_output.validator import (
+    PrepareOutput,
     validate_structured_output,
 )
 from sqlalchemy.orm import Session
@@ -99,6 +104,21 @@ class StructuredLlmActionExecutor:
             response_schema = replace(
                 response_schema, schema=publication_schema(response_schema.schema)
             )
+        prepare_output = None
+        prompt_input = request.input_payload
+        constraints = prompt_input.get("constraints")
+        if (
+            action_config.action_type == "text.compose_persuasive_text"
+            and action_config.metadata.get("paragraphs_and_lists") is True
+            and isinstance(constraints, Mapping)
+            and constraints.get("format") in ("html", "markdown")
+        ):
+            prepare_output = partial(
+                prepare_paragraphs_and_lists, text_format=constraints["format"],
+            )
+            # A06 already asks for copy-ready paragraphs/lists in plain_text. Only the
+            # generation prompt sees this format; validation uses the original delivery limits.
+            prompt_input = {**prompt_input, "constraints": {**constraints, "format": "plain_text"}}
         provider_request = ProviderRequest(
             provider_policy_ref=action_config.provider_policy_ref,
             tenant_id=request.tenant_id,
@@ -115,7 +135,7 @@ class StructuredLlmActionExecutor:
             action_config_id=request.action_config_id,
             prompt=self._render_prompt(
                 prompt.content if run_local_settings is None else run_local_settings.prompt,
-                request.input_payload,
+                prompt_input,
             ),
             prompt_ref=prompt.prompt_ref,
             response_schema=None if response_schema is None else response_schema.schema,
@@ -151,6 +171,7 @@ class StructuredLlmActionExecutor:
                 validation_max_attempts=provider_policy.retry_policy.validation.max_attempts,
                 input_payload=request.input_payload,
                 cross_validator=cross_validator,
+                prepare_output=prepare_output,
                 allow_contextual_review=(
                     action_config.metadata.get("contextual_language_review") is True
                 ),
@@ -159,6 +180,7 @@ class StructuredLlmActionExecutor:
             return self._to_executor_response(
                 self._finalize_response(
                     response=exc.last_response,
+                    prepare_output=prepare_output,
                     request=request,
                     action_type=action_config.action_type,
                     response_schema=response_schema,
@@ -180,6 +202,7 @@ class StructuredLlmActionExecutor:
         return self._to_executor_response(
             self._finalize_response(
                 response=result.last_response,
+                prepare_output=prepare_output,
                 request=request,
                 action_type=action_config.action_type,
                 response_schema=response_schema,
@@ -271,6 +294,7 @@ class StructuredLlmActionExecutor:
         action_type: str,
         response_schema: Any,
         session: Session,
+        prepare_output: PrepareOutput | None = None,
         approval: tuple[Mapping[str, Any] | None, tuple[DisputedLiteral, ...]] | None = None,
         review_failure: StructuredOutputValidationError | None = None,
     ) -> ProviderResponse:
@@ -303,6 +327,7 @@ class StructuredLlmActionExecutor:
                         schema=schema_mapping,
                         schema_ref=response_schema.schema_ref,
                         schema_version=response_schema.version,
+                        prepare_output=prepare_output,
                     )
                     _check_cross_validation(validation_result)
             except StructuredOutputError as exc:
@@ -348,6 +373,7 @@ class StructuredLlmActionExecutor:
             schema=schema_mapping,
             schema_ref=None if response_schema is None else response_schema.schema_ref,
             schema_version=None if response_schema is None else response_schema.version,
+            prepare_output=prepare_output,
             post_schema_validation=_check_cross_validation,
         )
         return replace(

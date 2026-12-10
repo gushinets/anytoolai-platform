@@ -15,6 +15,7 @@ from ._css import (
     style_attribute_language_parts,
     stylesheet_language_parts,
 )
+from ._shared import _cross_validation_error
 
 # A hand-rolled tag-name allowlist keeps missing real constructs (svg/math, custom
 # elements like <x-card>, comments, doctypes) no matter how many names get added, and a
@@ -530,7 +531,10 @@ def _has_disallowed_plain_text_markup(value: str) -> bool:
     # tokenizes it as an ordinary list item (see `_TASK_LIST_CHECKBOX_RE`).
     if _has_html_construct(value):
         return True
-    tokens = _tokenize_markdown(value)
+    return _disallowed_list_tokens(_tokenize_markdown(value))
+
+
+def _disallowed_list_tokens(tokens: list[Any]) -> bool:
     for index, token in enumerate(tokens):
         if token.type not in _PLAIN_TEXT_WITH_LISTS_TOKEN_TYPES:
             return True
@@ -546,6 +550,24 @@ def _has_disallowed_plain_text_markup(value: str) -> bool:
                 if inline_token.type == "inline" and _TASK_LIST_CHECKBOX_RE.match(inline_token.content):
                     return True
     return False
+
+
+def prepare_paragraphs_and_lists(output: dict[str, Any], *, text_format: str) -> dict[str, Any]:
+    # The model supplies literal text and CommonMark list markers. Protect literal escapes,
+    # entities and arithmetic before parsing so formatting cannot change payment details.
+    source = output["text"].replace("\\", "\\\\")
+    source = re.sub(r"&(?=(?:#[0-9]+|#[xX][\da-fA-F]+|[A-Za-z][A-Za-z0-9]*);)", "&amp;", source)
+    source = _escape_alnum_flanked_asterisks(source)
+    env: dict[str, Any] = {}
+    blocks = _HTML_RENDERER.parse(source, env)
+    # markdown-it drops the remaining block at its nesting limit.
+    too_deep = any(token.level + 1 >= _HTML_RENDERER.options["maxNesting"] for token in blocks)
+    if too_deep or env.get("references") or _disallowed_list_tokens(list(_flatten_tokens(blocks))):
+        raise _cross_validation_error("return_only_plain_paragraphs_and_numbered_or_bulleted_lists")
+    if text_format == "html":
+        rendered = _HTML_RENDERER.renderer.render(blocks, _HTML_RENDERER.options, env)
+        source = rendered.removesuffix("\n")
+    return {**output, "text": source}
 
 
 # Plain-text list markers a CommonMark parser does not treat as lists. A bullet character at the

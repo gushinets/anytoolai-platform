@@ -1297,3 +1297,13 @@ Implementation:
   - Ruff check on `contextual_review.py`, `test_contextual_language_review.py`, `test_contextual_review_deployment.py`: **0 errors**.
   - Pytest on `test_contextual_language_review.py`, `test_contextual_review_deployment.py`, `test_css_language_extraction.py`, `tests/architecture/`, and `apps/platform-api/tests/test_client_update_writer_bundle.py`: **1,247 passed, 0 failed**.
   - `validate-configs`, `validate-architecture`, `validate-docs`, and `generate-docs --check`: passed. No new dependencies or paid live calls.
+
+### Prepaid paragraphs and lists
+
+The Prepaid A06 configuration opts into backend formatting for HTML and Markdown. The executor sends a copy of the input with `format=plain_text` to the existing prompt and retains the requested delivery format for validation. A normal A06 run can therefore still select the Prepaid prompt in Atom Lab and request model-authored HTML.
+
+Semantic attempts and final persistence prepare the same canonical text from the raw provider response. The formatter accepts paragraphs and ordinary lists and preserves literal payment text through serialization. Both the output schema and the caller's length limit apply to the delivered string. An invalid attempt keeps the original response available for diagnostics. Stored workflow results use their existing read path.
+
+The API/worker regression starts a Prepaid job with a 160-character limit. Its first response has 159 characters and produces 178 characters of HTML or 163 characters of Markdown. The recorded second generation either supplies a shorter message or exhausts the validation budget. The success case compares the action artifact, workflow artifact and repeated result API reads; the failure case verifies absence of a published result. The formatted-result web test also exercises copying the canonical string.
+
+Verification: 4,879 backend regression tests passed; the 25 PostgreSQL-only cases were skipped because the maintenance database URL was unavailable. The expanded HTML/Markdown length matrix separately passed all four cases. All 249 architecture tests, the web component's formatted-result copy test, config/architecture/docs validation and generated-doc checks passed. Workflow runs used the real API, worker and SQLite with controlled provider responses.

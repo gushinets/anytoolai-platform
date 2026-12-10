@@ -15,3 +15,4 @@ action_configs:
     provider_policy_ref: default_fake_provider_v1
     metadata:
       contextual_language_review: true
+      paragraphs_and_lists: true

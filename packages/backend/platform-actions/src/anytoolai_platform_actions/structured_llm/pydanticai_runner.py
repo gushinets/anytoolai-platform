@@ -15,6 +15,7 @@ from anytoolai_platform_core.structured_output.errors import (
     StructuredOutputValidationError,
 )
 from anytoolai_platform_core.structured_output.validator import (
+    PrepareOutput,
     validate_structured_output,
 )
 from jsonschema import ValidationError as JsonSchemaValidationError
@@ -79,6 +80,7 @@ class PydanticAIStructuredRunner:
         validation_max_attempts: int,
         input_payload: Mapping[str, Any] | None = None,
         cross_validator: ActionOutputCrossValidator | None = None,
+        prepare_output: PrepareOutput | None = None,
         allow_contextual_review: bool = False,
     ) -> PydanticAIValidationResult:
         state = PydanticAIValidationState(
@@ -162,8 +164,9 @@ class PydanticAIStructuredRunner:
                     validation_result = validate_structured_output(
                         last_response.output_text,
                         schema=dict(ctx.deps.request.response_schema),
+                        prepare_output=prepare_output,
                     )
-                except StructuredOutputError as exc:
+                except (StructuredOutputError, StructuredOutputValidationError) as exc:
                     raise ModelRetry(_retry_message(exc)) from exc
                 normalized_output = validation_result.normalized_output
                 ctx.deps.normalized_output = normalized_output
@@ -223,9 +226,11 @@ class PydanticAIStructuredRunner:
         )
 
 
-def _retry_message(exc: StructuredOutputError) -> str:
+def _retry_message(exc: StructuredOutputError | StructuredOutputValidationError) -> str:
     """What the model sees after a failed attempt. A schema mismatch names the offending path and
     the rule (the exception message alone is generic), a malformed reply says what to return."""
+    if isinstance(exc, StructuredOutputValidationError):
+        return exc.reason
     detail = ""
     cause = exc.__cause__
     if isinstance(cause, JsonSchemaValidationError):

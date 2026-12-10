@@ -20,6 +20,7 @@ from anytoolai_platform_core.structured_output.errors import (
     to_safe_validation_error,
 )
 from anytoolai_platform_core.structured_output.validator import (
+    PrepareOutput,
     StructuredOutputValidationResult,
     validate_structured_output,
 )
@@ -70,6 +71,7 @@ class StructuredOutputFinalizer:
         schema: dict[str, object] | None,
         schema_ref: str | None = None,
         schema_version: int | None = None,
+        prepare_output: PrepareOutput | None = None,
         post_schema_validation: Callable[[StructuredOutputValidationResult], None] | None = None,
     ) -> StructuredOutputFinalizationResult:
         try:
@@ -78,6 +80,7 @@ class StructuredOutputFinalizer:
                 schema=schema,
                 schema_ref=schema_ref,
                 schema_version=schema_version,
+                prepare_output=prepare_output,
             )
             if post_schema_validation is not None:
                 post_schema_validation(validation_result)

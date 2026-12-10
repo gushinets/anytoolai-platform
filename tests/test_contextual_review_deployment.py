@@ -90,7 +90,10 @@ class ReviewSpy:
         )
 
 
-@pytest.mark.parametrize("product,workflow_id,index,generation_policy", PATHS)
+@pytest.mark.parametrize(
+    "product,workflow_id,index,generation_policy,output_format",
+    [(*path, None) for path in PATHS] + [(*PATHS[-1], "html")],
+)
 @pytest.mark.parametrize(
     ("source_form", "output_form", "role", "declared_name"),
     [
@@ -107,6 +110,7 @@ def test_deployed_contextual_gate(
     workflow_id,
     index,
     generation_policy,
+    output_format,
     source_form,
     output_form,
     role,
@@ -144,6 +148,8 @@ def test_deployed_contextual_gate(
             "tone": "neutral",
             "ui_locale": "en",
         }
+    if output_format:
+        values["constraints"] = {"output_format": output_format}
     workflow = live_registry.get_workflow(workflow_id)
     assert workflow is not None
     step = workflow.steps[index]
@@ -192,7 +198,8 @@ def test_deployed_contextual_gate(
     )
     if role == "neutral_data":
         result = asyncio.run(executor.execute(request, session=None))
-        assert result.structured_output == output
+        expected = {"text": f"<p>{output_text}</p>"} if output_format else output
+        assert result.structured_output == expected
         assert result.provider_call.provider_policy_ref == generation_policy
     else:
         with pytest.raises(StructuredOutputValidationError) as exc:
@@ -330,6 +337,8 @@ FOREIGN_REQUEST = (
 )
 
 
+# These tests exercise the common A06 cross-validator on the final delivery format.
+# The Prepaid executor prepares model output before it reaches that validator.
 @pytest.mark.parametrize("output_format", ["html", "markdown"])
 @pytest.mark.parametrize(
     "language,body",
@@ -339,7 +348,7 @@ FOREIGN_REQUEST = (
         ("es", "Por favor confirme las condiciones acordadas del pago."),
     ],
 )
-def test_deployed_prepaid_format_metadata_and_authored_content(
+def test_a06_validator_format_metadata_and_authored_content(
     live_registry, output_format, language, body,
 ):
     valid = f'<p lang="{language}" class="message" style="color: red;">{body}</p>'
@@ -387,7 +396,7 @@ def test_deployed_prepaid_format_metadata_and_authored_content(
         "font: italic 600 14px/1.5 'Times New Roman', serif; color: rgba(0, 0, 0, 0.8);",
     ],
 )
-def test_deployed_prepaid_css_metadata_and_authored_controls(
+def test_a06_validator_css_metadata_and_authored_controls(
     live_registry, output_format, language, body, foreign, style_attr,
 ):
     valid = f'<p style="{style_attr}">{body}</p>'
@@ -447,7 +456,7 @@ def test_deployed_prepaid_css_metadata_and_authored_controls(
         ),
     ],
 )
-def test_deployed_prepaid_css_declared_symbols_pass_and_undeclared_fail(
+def test_a06_validator_css_declared_symbols_pass_and_undeclared_fail(
     live_registry, output_format, language, body, foreign,
 ):
     for valid in (

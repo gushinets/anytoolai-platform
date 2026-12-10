@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from functools import partial
 from html.parser import HTMLParser
 
 import pytest
@@ -18,8 +20,13 @@ from anytoolai_platform_actions.structured_llm.cross_validation._markup import (
     _HtmlLanguageExtractor,
     _is_markup_metadata,
     _language_views,
+    prepare_paragraphs_and_lists,
 )
-from anytoolai_platform_core.structured_output.errors import StructuredOutputValidationError
+from anytoolai_platform_core.structured_output.errors import (
+    StructuredOutputSchemaMismatchError,
+    StructuredOutputValidationError,
+)
+from anytoolai_platform_core.structured_output.validator import validate_structured_output
 
 
 @pytest.mark.parametrize(
@@ -445,3 +452,36 @@ def test_unconfirmed_short_fragment_alone_fails_closed_without_review() -> None:
     assert not isinstance(exc.value, ContextualReviewRequired)
     assert exc.value.reason.startswith("language_mismatch:text:expected_en;")
 
+
+
+def test_paragraph_list_delivery_preserves_literal_text_and_list_start() -> None:
+    body = r"R&D owes 100 EUR for 2*3*4 by Friday at C:\work and uses literal &amp;."
+    body += "\n\n3. Pay the deposit\n4. Confirm receipt"
+    html = prepare_paragraphs_and_lists({"text": body}, text_format="html")["text"]
+    assert html == (
+        r"<p>R&amp;D owes 100 EUR for 2*3*4 by Friday at C:\work and uses literal &amp;amp;.</p>"
+        '\n<ol start="3">\n<li>Pay the deposit</li>\n<li>Confirm receipt</li>\n</ol>'
+    )
+    markdown = prepare_paragraphs_and_lists({"text": body}, text_format="markdown")["text"]
+    assert [view.split() for view in _language_views(markdown, "markdown")] == [
+        view.split() for view in _language_views(html, "html")
+    ]
+
+
+def test_paragraph_list_delivery_rejects_truncated_nested_lists() -> None:
+    body = "\n".join("  " * depth + "- payment" for depth in range(60))
+    with pytest.raises(StructuredOutputValidationError):
+        prepare_paragraphs_and_lists({"text": body}, text_format="html")
+
+
+def test_html_delivery_validates_schema_limit_after_rendering() -> None:
+    schema = {"type": "object", "properties": {"text": {"type": "string", "maxLength": 4000}}}
+    # Each ampersand takes five characters in HTML; the paragraph tags add seven.
+    body = "&" * 798 + "end"
+    prepare = partial(prepare_paragraphs_and_lists, text_format="html")
+    result = validate_structured_output(json.dumps({"text": body}), schema=schema,
+                                        prepare_output=prepare)
+    assert len(result.normalized_output["text"]) == schema["properties"]["text"]["maxLength"]
+    with pytest.raises(StructuredOutputSchemaMismatchError):
+        validate_structured_output(json.dumps({"text": body + "."}), schema=schema,
+                                   prepare_output=prepare)

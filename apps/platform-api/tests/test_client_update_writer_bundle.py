@@ -1085,144 +1085,153 @@ def test_prepaid_metadata_mapping_preserves_canonical_duplicate_and_raw_context(
 
 
 @pytest.mark.parametrize(
-    ("language", "format", "text", "accepted"),
+    ("language", "format", "text", "expected"),
     [
-        ("en", "html", "<p>Please confirm the payment currency.</p>", True),
+        ("ru", "html", "Пожалуйста подтвердите условия оплаты.",
+         "<p>Пожалуйста подтвердите условия оплаты.</p>"),
+        ("es", "markdown", "Por favor confirme las condiciones de pago.",
+         "Por favor confirme las condiciones de pago."),
+        ("en", "html",
+         "Please confirm the payment terms.\n\n- Deposit of 100 EUR\n- Balance due Friday",
+         "<p>Please confirm the payment terms.</p>\n<ul>\n<li>Deposit of 100 EUR</li>\n"
+         "<li>Balance due Friday</li>\n</ul>"),
+        ("es", "html", "Please confirm the agreed deposit before starting the project.", None),
+        ("en", "html", "<p>Please confirm the payment currency.</p>", None),
         (
             "en", "html",
             '<p lang="en" class="message primary" id="payment-request">'
             "Please confirm the payment terms agreed for the project.</p>",
-            True,
+            None,
         ),
         (
             "ru", "html",
             '<p lang="ru" style="font-weight: bold; color: red;" data-testid="payment-message">'
             "<strong>Пожалуйста подтвердите согласованные условия оплаты.</strong></p>",
-            True,
+            None,
         ),
         (
             "es", "html",
             '<p class="message">Por favor confirme las condiciones acordadas del pago.</p>',
-            True,
+            None,
         ),
         (
             "es", "html",
             '<p style="color: red; content: &quot;Por favor confirme el pago.&quot;;">'
             "Por favor confirme las condiciones acordadas del pago.</p>",
-            True,
+            None,
         ),
         (
             "es", "markdown",
             '<p lang="es" class="message">'
             "Por favor confirme las condiciones acordadas del pago.</p>",
-            True,
+            None,
         ),
-        ("es", "markdown", "**Por favor confirme las condiciones acordadas del pago.**", True),
+        ("es", "markdown", "**Por favor confirme las condiciones acordadas del pago.**", None),
         (
             "en", "html",
             '<p title="Please confirm the agreed payment terms.">'
             "Please confirm the payment currency.</p>"
             "<!-- Please confirm the agreed terms before we begin. -->",
-            True,
+            None,
         ),
         (
             "ru", "markdown",
             "Пожалуйста подтвердите согласованные условия оплаты.\n\n"
             '[ref]: https://example.com "Пожалуйста подтвердите условия оплаты."',
-            True,
+            None,
         ),
         (
             "ru", "markdown",
             "Пожалуйста подтвердите согласованные условия оплаты.\n\n"
             "![`Пожалуйста подтвердите условия оплаты.`](https://example.com/icon.png)",
-            True,
+            None,
         ),
         (
             "en", "html",
             "<p>Please confirm the payment currency.</p>"
             "<!-- Por favor, confirme la moneda del pago. -->",
-            False,
+            None,
         ),
         (
             "en", "html",
             '<p title="Por favor confirme la moneda del pago.">'
             "Please confirm the payment currency.</p>",
-            False,
+            None,
         ),
         (
             "en", "html",
             '<p aria-label="Por favor confirme la moneda del pago.">'
             "Please confirm the payment currency.</p>",
-            False,
+            None,
         ),
         (
             "en", "html",
             '<p data-note="Por favor confirme la moneda del pago.">'
             "Please confirm the payment currency.</p>",
-            False,
+            None,
         ),
         (
             "en", "html",
             '<p style="content: &quot;Por favor confirme la moneda del pago.&quot;;">'
             "Please confirm the payment currency.</p>",
-            False,
+            None,
         ),
         (
             "en", "html",
             '<p lang="Por favor confirme la moneda del pago.">'
             "Please confirm the payment currency.</p>",
-            False,
+            None,
         ),
         (
             "en", "html",
             '<p>Please confirm the payment currency.</p>'
             '<img src="https://example.com/icon.png" alt="Por favor confirme la moneda del pago.">',
-            False,
+            None,
         ),
         (
             "en", "html",
             "<p>Please confirm the payment currency.</p>"
             "<template>Por favor, confirme la moneda del pago.</template>",
-            False,
+            None,
         ),
         (
             "en", "markdown",
             "Please confirm the payment currency.\n\n"
             '[ref]: https://example.com "Por favor confirme la moneda del pago."',
-            False,
+            None,
         ),
         (
             "en", "markdown",
             "Please confirm the payment currency.\n\n"
             '[ref]: https://example.com "Please confirm the currency."\n'
             '[ref]: https://example.com "Por favor confirme la moneda del pago."',
-            False,
+            None,
         ),
         (
             "en", "markdown",
             "Please confirm the payment currency.\n\n"
             '<p lang="en" title="Por favor confirme la moneda del pago.">'
             "Please confirm the agreed payment terms.</p>",
-            False,
+            None,
         ),
         (
             "en", "markdown",
             "Please confirm the payment currency.\n\n"
             "```text Por favor confirme la moneda del pago.\n100 EUR\n```",
-            False,
+            None,
         ),
         (
             "en", "markdown",
             "Please confirm the payment currency.\n\n"
             "[Please confirm the agreed terms](https://example.com "
             '"Por favor confirme la moneda del pago.")',
-            False,
+            None,
         ),
         (
             "en", "markdown",
             "Please confirm the payment currency.\n\n"
             "![`Por favor confirme la moneda del pago.`](https://example.com/icon.png)",
-            False,
+            None,
         ),
         (
             "en", "markdown",
@@ -1230,7 +1239,7 @@ def test_prepaid_metadata_mapping_preserves_canonical_duplicate_and_raw_context(
             "![Please confirm the "
             '[terms](https://example.com "Por favor confirme la moneda del pago.")]'
             "(https://example.com/icon.png)",
-            False,
+            None,
         ),
         (
             "en", "html",
@@ -1238,7 +1247,7 @@ def test_prepaid_metadata_mapping_preserves_canonical_duplicate_and_raw_context(
             + "".join(f"&#{ord(char)};" if char.isalpha() else char
                       for char in "Por favor confirme la moneda del pago.")
             + " -->",
-            False,
+            None,
         ),
         (
             "en", "html",
@@ -1246,115 +1255,115 @@ def test_prepaid_metadata_mapping_preserves_canonical_duplicate_and_raw_context(
             + "".join(f"&#{ord(char)};" if char.isalpha() else char
                       for char in "Por favor confirme la moneda del pago.")
             + "</p>",
-            False,
+            None,
         ),
         (
             "en", "html",
             '<p style="color: rgb(0, 0, 0);">'
             "Please confirm the payment terms agreed for the project.</p>",
-            True,
+            None,
         ),
         (
             "ru", "html",
             '<p style="font-family: Arial, sans-serif; margin:0 auto; padding:12px 24px;">'
             "Пожалуйста подтвердите согласованные условия оплаты.</p>",
-            True,
+            None,
         ),
         (
             "ru", "html",
             "<p style=\"font-family: 'Times New Roman';\">"
             "Пожалуйста подтвердите согласованные условия оплаты.</p>",
-            True,
+            None,
         ),
         (
             "es", "html",
             "<p style=\"margin: 0 0 10px; font-family: 'Times New Roman', serif;\">"
             "Por favor confirme las condiciones acordadas del pago.</p>",
-            True,
+            None,
         ),
         (
             "ru", "html",
             "<style>p { font-family: 'Times New Roman', Arial, sans-serif; "
             "color: rgb(0, 0, 0); }</style>"
             "<p>Пожалуйста подтвердите согласованные условия оплаты.</p>",
-            True,
+            None,
         ),
         (
             "ru", "html",
             "<p style=\"font-family: 'Times New Roman'; content: 'Please confirm the payment';\">"
             "Пожалуйста подтвердите согласованные условия оплаты.</p>",
-            False,
+            None,
         ),
         (
             "es", "html",
             "<p style=\"content: 'Please confirm the payment';\">"
             "Por favor confirme las condiciones acordadas del pago.</p>",
-            False,
+            None,
         ),
         (
             "ru", "html",
             '<style>p::after { content: "Please confirm the payment"; }</style>'
             "<p>Пожалуйста подтвердите согласованные условия оплаты.</p>",
-            False,
+            None,
         ),
         (
             "en", "html",
             '<p style="/* Por favor confirme la moneda del pago. */ color: rgb(0, 0, 0);">'
             "Please confirm the payment terms agreed for the project.</p>",
-            False,
+            None,
         ),
         (
             "en", "html",
             r'''<p style="content: '\50 or favor confirme la moneda del pago.';">'''
             "Please confirm the payment terms agreed for the project.</p>",
-            False,
+            None,
         ),
         (
             "ru", "html",
             '<p style="--note: Please confirm the payment;">'
             "Пожалуйста подтвердите согласованные условия оплаты.</p>",
-            False,
+            None,
         ),
         (
             "ru", "markdown",
             '<p style="note: Please confirm the payment;">'
             "Пожалуйста подтвердите согласованные условия оплаты.</p>",
-            False,
+            None,
         ),
         (
             "en", "html",
             r"<style>@counter-style note { system: cyclic; symbols: x; "
             r"suffix: Por\ favor\ confirme\ el\ pago; }</style>"
             "<p>Please confirm the payment terms agreed for the project.</p>",
-            False,
+            None,
         ),
         (
             "en", "markdown",
             '<style>@counter-style note { system: cyclic; symbols: x; '
             'suffix: "Por favor confirme el pago"; }</style>'
             "Please confirm the payment terms agreed for the project.",
-            False,
+            None,
         ),
         (
             "ru", "html",
             "<style>@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } } "
             "p { animation: fadeIn 1s ease-in-out; }</style>"
             "<p>Пожалуйста подтвердите согласованные условия оплаты.</p>",
-            True,
+            None,
         ),
         (
             "ru", "html",
             "<style>@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }</style>"
             '<p style="animation: fadeIn 1s ease-in-out;">'
             "Пожалуйста подтвердите согласованные условия оплаты.</p>",
-            True,
+            None,
         ),
         (
             "ru", "markdown",
             "<style>@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } } "
             "p { animation: fadeIn 1s ease-in-out; }</style>\n\n"
             "Пожалуйста подтвердите согласованные условия оплаты.",
-            True,
+            None,
         ),
         (
             "ru", "html",
@@ -1362,7 +1371,7 @@ def test_prepaid_metadata_mapping_preserves_canonical_duplicate_and_raw_context(
             'src: url("https://example.com/font.woff2"); } '
             'p { font-family: "Brand Sans", sans-serif; }</style>'
             "<p>Пожалуйста подтвердите согласованные условия оплаты.</p>",
-            True,
+            None,
         ),
         (
             "en", "html",
@@ -1370,7 +1379,7 @@ def test_prepaid_metadata_mapping_preserves_canonical_duplicate_and_raw_context(
             'src: url("https://example.com/font.woff2"); } '
             'p { font-family: "Brand Sans", sans-serif; }</style>'
             "<p>Please confirm the payment terms agreed for the project.</p>",
-            True,
+            None,
         ),
         (
             "ru", "html",
@@ -1378,59 +1387,59 @@ def test_prepaid_metadata_mapping_preserves_canonical_duplicate_and_raw_context(
             'src: url("https://example.com/font.woff2"); }</style>'
             "<p style=\"font-family: 'Brand Sans', sans-serif;\">"
             "Пожалуйста подтвердите согласованные условия оплаты.</p>",
-            True,
+            None,
         ),
         (
             "ru", "html",
             '<style>@font-face { font-family: "Please confirm the payment"; }</style>'
             "<p>Пожалуйста подтвердите согласованные условия оплаты.</p>",
-            False,
+            None,
         ),
         (
             "ru", "html",
             "<style>p { animation: Please confirm the payment; }</style>"
             "<p>Пожалуйста подтвердите согласованные условия оплаты.</p>",
-            False,
+            None,
         ),
         (
             "en", "plain_text",
             "Hola. Please send the agreed deposit before work begins.",
-            False,
+            None,
         ),
         (
             "en", "plain_text",
             "Hoi:\n\nPlease send the agreed deposit before work begins.",
-            False,
+            None,
         ),
         (
             "en", "plain_text",
             "Hej. Please send the agreed deposit before work begins.",
-            False,
+            None,
         ),
         (
             "en", "plain_text",
             "Merhaba:\n\nPlease send the agreed deposit before work begins.",
-            False,
+            None,
         ),
         (
             "en", "plain_text",
             "Please confirm the payment currency; merci.",
-            False,
+            None,
         ),
         (
             "en", "plain_text",
             "Please confirm the payment currency, Danke, before Friday.",
-            False,
+            None,
         ),
         (
             "en", "plain_text",
             "Please confirm the payment currency — Danke.",
-            False,
+            None,
         ),
     ],
 )
-def test_prepaid_language_guards_the_verbatim_published_format(
-    app, request_platform_api, session_factory, tmp_path, language, format, text, accepted,
+def test_prepaid_publishes_only_backend_formatted_paragraphs_and_lists(
+    app, request_platform_api, session_factory, tmp_path, language, format, text, expected,
 ):
     payload = {
         "billing_context": {
@@ -1466,7 +1475,7 @@ def test_prepaid_language_guards_the_verbatim_published_format(
     finally:
         worker.dispose()
     assert processed is not None and processed.id == response.json()["job_id"]
-    if not accepted:
+    if expected is None:
         assert processed.status is JobStatus.failed
         assert processed.error_code == "structured_output_validation_failed"
         assert processed.result_artifact_id is None
@@ -1476,4 +1485,89 @@ def test_prepaid_language_guards_the_verbatim_published_format(
         app, "GET", f"/v1/results/{processed.result_artifact_id}", request_id=REQUEST_ID,
     ))
     assert result.status_code == HTTPStatus.OK
-    assert result.json()["output"]["text"] == text
+    assert result.json()["output"]["text"] == expected
+
+
+@pytest.mark.parametrize("corrected", [True, False])
+@pytest.mark.parametrize("delivery_format", ["html", "markdown"])
+def test_prepaid_retries_length_after_backend_formatting(
+    app, request_platform_api, session_factory, corrected, delivery_format,
+):
+    if delivery_format == "html":
+        short = "Please confirm the agreed payment terms for research & development."
+        long = f"{short} {short} Research & development."
+        serialized = "<p>" + short.replace("&", "&amp;") + "</p>"
+        serialized_long = "<p>" + long.replace("&", "&amp;") + "</p>"
+    else:
+        short = r"Please check C:\work\billing and confirm the agreed deposit before work starts."
+        long = f"{short} {short}"
+        serialized = short.replace("\\", "\\\\")
+        serialized_long = long.replace("\\", "\\\\")
+    limit = 160
+    assert len(long) <= limit < len(serialized_long)
+    response = asyncio.run(request_platform_api(
+        app, "POST",
+        "/v1/products/client_update_writer/scenarios/client_update_writer.prepaid_request_v1/start",
+        json={"frontend_id": "web_mirror", "guest_id": GUEST_ID, "input": {
+            "billing_context": {"notes": short, "amount": "100 EUR"}, "tone": "neutral",
+            "constraints": {"language": "en", "output_format": delivery_format, "max_length": limit},
+        }}, request_id=REQUEST_ID,
+    ))
+    assert response.status_code == HTTPStatus.OK, response.text
+    started = response.json()
+
+    final_attempt = 2
+
+    class LengthAdapter(FakeProviderAdapter):
+        async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:
+            prompt_input = json.loads(request.prompt.rsplit("\n\nInput payload:\n", 1)[1])
+            assert prompt_input["constraints"]["format"] == "plain_text"
+            body = long
+            if request.semantic_attempt_index == final_attempt:
+                assert "text_exceeds_constraints_length" in str(request.messages)
+                if corrected:
+                    body = short
+            return ProviderResponse(
+                provider_policy_ref=request.provider_policy_ref, provider=request.provider,
+                model=request.model, output_text=json.dumps({"text": body}),
+            )
+
+    registry = app.state.runtime.config_registry
+    policy = registry.get_provider_policy("default_fake_provider_v1")
+    retry = policy.retry_policy
+    worker = build_worker(
+        session_factory=session_factory,
+        config_registry=replace(registry, provider_policies={
+            **registry.provider_policies,
+            policy.provider_policy_ref: replace(policy, retry_policy=replace(
+                retry, validation=replace(retry.validation, max_attempts=2),
+                hard_limits=replace(retry.hard_limits, max_physical_provider_calls_per_action=2),
+            )),
+        }),
+        provider_adapters={"fake": LengthAdapter(FIXTURE_ROOT)},
+    )
+    try:
+        job = asyncio.run(worker.process_next_job())
+    finally:
+        worker.dispose()
+    assert job.id == started["job_id"]
+    with transaction_boundary(session_factory) as session:
+        _, calls, artifacts, _ = read_execution_rows(
+            session, job_id=job.id, scenario_session_id=started["scenario_session_id"],
+        )
+    assert sorted(call["semantic_attempt_index"] for call in calls) == [1, 2]
+    if not corrected:
+        assert job.status is JobStatus.failed
+        assert job.result_artifact_id is None
+        return
+    assert job.status is JobStatus.succeeded
+    expected = {"text": serialized}
+    assert [a["content_json"] for a in artifacts if a["artifact_type"] == "structured_output"] == [
+        expected, expected,
+    ]
+    for _ in range(2):
+        result = asyncio.run(request_platform_api(
+            app, "GET", f"/v1/results/{job.result_artifact_id}", request_id=REQUEST_ID,
+        ))
+        assert result.status_code == HTTPStatus.OK
+        assert result.json()["output"] == expected

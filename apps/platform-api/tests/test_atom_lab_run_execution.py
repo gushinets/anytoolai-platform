@@ -231,3 +231,33 @@ def test_a06_notice_recovery_requires_string_category(app, category, source):
     allowed = source != "website" or category == "missing_task_description"
     expected = HTTPStatus.ACCEPTED if allowed else HTTPStatus.UNPROCESSABLE_ENTITY
     assert response.status_code == expected, response.text
+
+
+@pytest.mark.parametrize("use_product_prompt", [False, True])
+def test_generic_a06_keeps_model_authored_html(app, use_product_prompt):
+    submitted = _payload("A06", input={
+        "context": {"service": "Research"}, "objective": "Describe the offer.",
+        "constraints": {"format": "html"},
+    })
+    if use_product_prompt:
+        ref = "client_update_writer.prepaid_request_compose_persuasive_text.v1"
+        product_prompt = app.state.runtime.config_registry.get_prompt(ref)
+        submitted.update(prompt_source_ref=ref, prompt=product_prompt.content)
+    accepted = _post(app, submitted)
+    assert accepted.status_code == HTTPStatus.ACCEPTED, accepted.text
+    output = {"text": '<p style="color: red;">Please confirm the research terms.</p>'}
+    adapter = _FinalAnswerAdapter(json.dumps(output))
+    worker = build_worker(
+        session_factory=_factory(app), config_registry=app.state.runtime.config_registry,
+        provider_adapters={"litellm": adapter},
+    )
+    try:
+        asyncio.run(worker.process_next_job())
+    finally:
+        worker.dispose()
+    detail = _get(app, "/" + accepted.json()["run_id"]).json()
+    assert detail["status"] == "succeeded"
+    assert detail["result"] == output
+    request, = adapter.requests
+    prompt_input = json.loads(request.prompt.rsplit("\n\nInput payload:\n", 1)[1])
+    assert prompt_input["constraints"]["format"] == "html"
