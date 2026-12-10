@@ -1285,4 +1285,15 @@ Implementation:
   - Frontend `@anytoolai/web-mirror` (`typecheck`, `lint`, `test`, `build`): **43 test files, 1,452 passed, 0 failed**; Next.js production build succeeded.
   - `doctor`, `validate-configs`, `validate-architecture`, `validate-docs`, and `generate-docs --check`: passed. No new dependencies or paid live calls.
 
+### Review round 26 — validate reviewer role type before set membership
 
+Confirmed the single remaining P2 finding on `a2c746ee`:
+- `require_affirmative_review` in `packages/backend/platform-actions/src/anytoolai_platform_actions/structured_llm/contextual_review.py` checked `decision["role"] not in allowed_roles[decision["id"]]` without first verifying `type(decision["role"]) is str`. When a reviewer response contained valid JSON with an unhashable `role` (`[]` or `{}`), `frozenset` membership raised `TypeError` instead of `StructuredOutputValidationError` (`review_rejected()`), bypassing `except StructuredOutputValidationError` and debug-artifact finalization in `StructuredLlmActionExecutor.execute`.
+
+Implementation:
+- Added `type(decision["role"]) is not str` before `decision["role"] not in allowed_roles[decision["id"]]` and `not isinstance(raw, str)` before `len(raw) > MAX_REVIEW_CHARS` in `require_affirmative_review`, matching the existing strict `type(decision["id"]) is not int` guard.
+- Added unit regression coverage in `packages/backend/platform-actions/tests/test_contextual_language_review.py` for non-string/unhashable `role` (`[]`, `{}`, `["neutral_data"]`, `{"value":"neutral_data"}`, `null`, `true`, `1`) and `id` (`[]`, `{}`) across both integer counts and `DisputedLiteral` (`grounded_literal`, `short_fragment`), plus an executor-path test `test_deployed_contextual_gate_rejects_non_string_reviewer_role` in `tests/test_contextual_review_deployment.py` verifying `StructuredLlmActionExecutor.execute` raises `StructuredOutputValidationError(reason="contextual_language_review_not_confirmed")` instead of `TypeError`.
+- Verification:
+  - Ruff check on `contextual_review.py`, `test_contextual_language_review.py`, `test_contextual_review_deployment.py`: **0 errors**.
+  - Pytest on `test_contextual_language_review.py`, `test_contextual_review_deployment.py`, `test_css_language_extraction.py`, `tests/architecture/`, and `apps/platform-api/tests/test_client_update_writer_bundle.py`: **1,247 passed, 0 failed**.
+  - `validate-configs`, `validate-architecture`, `validate-docs`, and `generate-docs --check`: passed. No new dependencies or paid live calls.

@@ -74,15 +74,25 @@ def test_canonical_human_identity_does_not_modify_raw_output(source_form, output
         '{"decisions":[{"id":0,"role":"authored_text","role":"neutral_data"}]}',
         '{"decisions":[{"id":true,"role":"neutral_data"}]}',
         '{"decisions":[{"id":0.0,"role":"neutral_data"}]}',
+        '{"decisions":[{"id":[],"role":"neutral_data"}]}',
+        '{"decisions":[{"id":{},"role":"neutral_data"}]}',
         '{"decisions":[{"id":1,"role":"neutral_data"}]}',
+        '{"decisions":[{"id":0,"role":[]}]}',
+        '{"decisions":[{"id":0,"role":{}}]}',
+        '{"decisions":[{"id":0,"role":["neutral_data"]}]}',
+        '{"decisions":[{"id":0,"role":{"value":"neutral_data"}}]}',
+        '{"decisions":[{"id":0,"role":null}]}',
+        '{"decisions":[{"id":0,"role":true}]}',
+        '{"decisions":[{"id":0,"role":1}]}',
         '{"decisions":[{"id":0,"role":"neutral_data","extra":0}]}',
         '{"decisions":[{"id":0,"role":"neutral_data"}],"decisions":[]}',
         '{"decisions":[{"id":0,"role":"neutral_data"},{"id":0,"role":"neutral_data"}]}',
     ],
 )
 def test_contextual_verdict_requires_strict_complete_positive_proof(raw):
-    with pytest.raises(StructuredOutputValidationError):
+    with pytest.raises(StructuredOutputValidationError) as exc:
         require_affirmative_review(raw, 1)
+    assert exc.value.reason == "contextual_language_review_not_confirmed"
 
 
 def test_contextual_verdict_covers_every_id():
@@ -469,15 +479,19 @@ def _sample_literal(review_kind: str) -> DisputedLiteral:
         ("grounded_literal", "expected_language", False),
         ("grounded_literal", "authored_text", False),
         ("grounded_literal", "uncertain", False),
+        ("grounded_literal", [], False),
+        ("grounded_literal", {}, False),
         ("short_fragment", "expected_language", True),
         ("short_fragment", "neutral_data", False),
         ("short_fragment", "authored_text", False),
         ("short_fragment", "uncertain", False),
+        ("short_fragment", [], False),
+        ("short_fragment", {}, False),
     ],
 )
 def test_require_affirmative_review_enforces_exact_role_per_review_kind(
     review_kind: str,
-    role: str,
+    role: object,
     accepted: bool,
 ) -> None:
     literals = (_sample_literal(review_kind),)

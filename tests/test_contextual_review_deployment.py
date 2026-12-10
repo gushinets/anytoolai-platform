@@ -213,6 +213,64 @@ def test_deployed_contextual_gate(
     )
 
 
+@pytest.mark.parametrize("malformed_role", [[], {}, None, True, 1])
+def test_deployed_contextual_gate_rejects_non_string_reviewer_role(
+    live_registry,
+    malformed_role,
+):
+    product, workflow_id, index, generation_policy = PATHS[-1]
+    source = (
+        "Please review the requirements for the requested organization Café Français "
+        "before starting the agreed accessibility project."
+    )
+    values = {
+        "billing_context": {"notes": source, "amount": "100 EUR"},
+        "tone": "neutral",
+        "ui_locale": "en",
+    }
+    workflow = live_registry.get_workflow(workflow_id)
+    assert workflow is not None
+    step = workflow.steps[index]
+    action = live_registry.get_action_configuration(step.action_config_id)
+    assert action is not None and action.provider_policy_ref == generation_policy
+    mapped = resolve_step_input(
+        input_mapping=step.input_mapping,
+        scenario_input=values,
+        step_outputs={},
+        context={},
+    )
+    output = {
+        "text": "I can discuss the requirements for the requested organization: Café Français."
+    }
+    gateway = ReviewSpy(output, malformed_role)
+    executor = StructuredLlmActionExecutor(
+        config_registry=live_registry,
+        provider_gateway=gateway,
+        output_cross_validators={action.action_type: PersuasiveTextCrossValidator()},
+    )
+    request = StructuredLlmActionRequest(
+        tenant_id="tenant",
+        region="default",
+        product_id=product,
+        frontend_id="web_mirror",
+        scenario_session_id="session",
+        job_id="job",
+        workflow_id=workflow_id,
+        workflow_version=workflow.version,
+        step_id=step.step_id,
+        action_run_id="action",
+        action_type=action.action_type,
+        action_config_id=step.action_config_id,
+        input_payload=mapped,
+    )
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        asyncio.run(executor.execute(request, session=None))
+    assert exc.value.reason == "contextual_language_review_not_confirmed"
+    generated, reviewed = gateway.requests
+    assert generated.call_purpose == "generation"
+    assert reviewed.call_purpose == CONTEXTUAL_REVIEW_PURPOSE
+
+
 def _validate_mapped_language(registry, path, source, text, explicit=None, output_format=None):
     product, workflow_id, index, policy = path
     workflow = registry.get_workflow(workflow_id)

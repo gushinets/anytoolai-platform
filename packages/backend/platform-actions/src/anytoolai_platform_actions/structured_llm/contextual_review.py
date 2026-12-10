@@ -90,7 +90,7 @@ def require_affirmative_review(raw: str, expected: int | Sequence[DisputedLitera
 
     allowed_roles = _allowed_roles(expected)
     count = len(allowed_roles)
-    if len(raw) > MAX_REVIEW_CHARS:
+    if not isinstance(raw, str) or len(raw) > MAX_REVIEW_CHARS:
         raise review_rejected()
     try:
         result = json.loads(raw, object_pairs_hook=unique_keys)
@@ -108,6 +108,7 @@ def require_affirmative_review(raw: str, expected: int | Sequence[DisputedLitera
             or set(decision) != {"id", "role"}
             or type(decision["id"]) is not int
             or not (0 <= decision["id"] < count)
+            or type(decision["role"]) is not str
             or decision["role"] not in allowed_roles[decision["id"]]
             or decision["id"] in ids
         ):
