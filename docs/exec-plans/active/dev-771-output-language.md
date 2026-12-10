@@ -991,3 +991,72 @@ Implementation and verification:
 - Real Windows CI still needs the pushed revision; Linux non-UTF-8 tests
   exercise the portability defect but are not a Windows runner. No fresh
   credentialed provider evaluation was performed.
+
+### Review round 18 — one structural role and evidence contract
+
+All four findings verified on 8c197398; all required GitHub CI gates are
+green including Windows. The declared-client-name clause, dash-separated
+foreign quote and nested speaker short conflicting tail all reproduce on
+the real three mapped product paths. Generic A06 claim object permits
+non-string additional category values; membership raises TypeError on
+unhashable values before generation. The A04 product output already validates
+category types, so the latter is a generic direct-action/Atom Lab defect.
+
+Approved plan:
+- A declaration alone does not authorize masking. Restrict deterministic
+  identity masking to a bounded opening address with a target-compatible
+  nonempty greeting; standalone name-shaped prose proceeds through ordinary
+  local/contextual role validation. Preserve known greetings and explicit
+  multilingual address provenance.
+- Share passage and clause spans across quote eligibility and output
+  validation. An embedded quote must have an independent positive anchor
+  within its own clause, or be directly introduced by a structural colon.
+  All other separators remain independent; no per-separator denylist.
+- The first speaker vote is a candidate, not permission to skip subsequent
+  evidence. Validate all nested sections using the same three-state rule;
+  preserve neutral facts, positive compatible body and explicit recovery.
+- Type-check a notice category before membership; a schema-valid non-string
+  never proves notice-only recovery. Test Atom Lab admission, all three
+  production mappings, contextual review, previous corpus and browser sets.
+
+Implementation:
+- Passage spans and the existing structural clause parser drive quote
+  eligibility, source records and final language validation. All standard
+  Unicode line breaks have one shared definition. The quote projection
+  shields internal punctuation and preserves terminal boundaries. A quote
+  can use its own positive clause or a directly preceding colon introducer;
+  comma, dash and other boundaries cannot donate language evidence.
+- Removed unconditional whole-clause name masks. Known greeting roles and
+  explicit bounded compatible non-UI address prefixes retain identity
+  provenance. Standalone disputed name-shaped text enters the same
+  contextual gate as other grounded literals; negative/uncertain reviewer
+  verdicts fail under each actual deployed generation policy.
+- Independently delimited short authored value/continuation fragments can
+  veto a candidate on positive conflict, but cannot select a language.
+  Every nested speaker section is checked even with a positive initial
+  vote. Prior role ambiguity is preserved: a short untyped field key or
+  bare short Client/Name value is not proven authored speech. Treating
+  every key as prose would reject previously accepted cross-language
+  field labels (verified against the existing corpus).
+- Only string categories can prove notice-only membership. Schema-valid
+  non-string claim categories are not notices; Atom Lab admits identifiable
+  sources and safely rejects unresolved sources without recovery.
+
+Verification:
+- Final backend/product/schema/Atom Lab regression corpus: 6,211 passed.
+  Final language-focused run: 3,759 passed. Runtime/gateway/config,
+  neighboring products and offline eval: 1,093 passed (one dependency warning).
+- Managed CI target run, ASCII default file encoding with UTF-8 disabled
+  and no PYTHONPATH: 608 passed. New cases cover the three actual deployment
+  mappings/policies, standalone names and negative reviewer decisions,
+  structural punctuation and Unicode line breaks, forward/reverse speech
+  conflicts, explicit recovery, and generic JSON claim category types.
+- Saved live replay: 49/49 texts and 50/50 gap descriptions. Both complete
+  browser sets passed twice, with final imported module hashes matching:
+  ProposalAI 12/12, Client Update Writer 7/7. The isolated ledger contained
+  88 fake calls across both iterations; the stack stopped without data deletion.
+- Doctor, configuration, architecture, documentation, generated docs and
+  focused lint passed (preexisting Atom Lab test lint unchanged). No dependency
+  or detector threshold change. Windows CI on the previous revision is green;
+  actual Windows CI for these changes requires a push. Production policy
+  tests use deterministic provider responses, not fresh credentialed eval.

@@ -205,3 +205,29 @@ def test_a04_generic_language_selection_does_not_implicitly_exclude_taxonomy_gro
     assert detail.json()["status"] == ("failed" if exclusive else "succeeded")
     assert adapter.requests
     assert all(request.call_purpose == "generation" for request in adapter.requests)
+
+
+@pytest.mark.parametrize(
+    "category", ["missing_task_description", "ordinary", None, [], {}, 12, True],
+)
+@pytest.mark.parametrize("source", ["Please review the requirements for this project.", "website"])
+def test_a06_notice_recovery_requires_string_category(app, category, source):
+    input_payload = {
+        "context": {
+            "task_text": source,
+            "freelancer_positioning": "I develop websites for small local shops.",
+        },
+        "objective": "Write a proposal or missing-input notice.",
+        "constraints": {
+            "language_source_field": "task_text",
+            "language_recovery": {
+                "claim_categories": ["missing_task_description"],
+                "source_field": "freelancer_positioning",
+            },
+            "claims_to_avoid": [{"description": "Avoid unconfirmed claims", "category": category}],
+        },
+    }
+    response = _post(app, _payload("A06", input=input_payload))
+    allowed = source != "website" or category == "missing_task_description"
+    expected = HTTPStatus.ACCEPTED if allowed else HTTPStatus.UNPROCESSABLE_ENTITY
+    assert response.status_code == expected, response.text

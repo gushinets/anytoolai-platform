@@ -77,19 +77,27 @@ _STRUCTURED_DATA_TOKEN = re.compile(
     re.I,
 )
 _URI_TRAILING_PUNCTUATION = ".,;:!?)]}。！？，；："
-_QUOTED = re.compile(r'"([^"\n]+)"|“([^”\n]+)”|«([^»\n]+)»|„([^“\n]+)“')
-_PASSAGE = re.compile(r"(?<=[.!?。！？])\s+|[。！？]|\n+")
+# Python splitlines' complete line-break set, shared by every passage and field.
+_LINE_BREAKS = r"\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+_QUOTED = re.compile(
+    rf'"([^"{_LINE_BREAKS}]+)"|“([^”{_LINE_BREAKS}]+)”|'
+    rf'«([^»{_LINE_BREAKS}]+)»|„([^“{_LINE_BREAKS}]+)“'
+)
+_PASSAGE = re.compile(rf"(?<=[.!?。！？])\s+|[。！？]|[{_LINE_BREAKS}]+")
 # Field syntax is not identity proof. A generic Name can describe a project;
 # even a role-qualified declaration must have a bounded identity value.
-_FIELD_START = r"(?:^|(?<=[\r\n.!?;,:。！？；，：]))[^\S\r\n]*"
-_FIELD_SEPARATOR = r"(?:[^\S\r\n]*[:：]|[^\S\r\n]+[-–—][^\S\r\n]+)[^\S\r\n]*"
-_FIELD_END = r"(?=[^\S\r\n]*(?:$|[\r\n;,!?。！？；，]|\.(?=\s|$)))"
+_FIELD_START = rf"(?:^|(?<=[{_LINE_BREAKS}.!?;,:。！？；，：]))[^\S{_LINE_BREAKS}]*"
+_FIELD_SEPARATOR = (
+    rf"(?:[^\S{_LINE_BREAKS}]*[:：]|[^\S{_LINE_BREAKS}]+[-–—][^\S{_LINE_BREAKS}]+)"
+    rf"[^\S{_LINE_BREAKS}]*"
+)
+_FIELD_END = rf"(?=[^\S{_LINE_BREAKS}]*(?:$|[{_LINE_BREAKS};,!?。！？；，]|\.(?=\s|$)))"
 _CLIENT_OR_NAME_FIELD = re.compile(
     _FIELD_START
-    + r"(?P<label>(?i:(?P<name_label>client[^\S\r\n]+name)"
+    + rf"(?P<label>(?i:(?P<name_label>client[^\S{_LINE_BREAKS}]+name)"
     r"|name|(?P<signature_label>signature|signed)|(?P<client_label>client|клиент)))"
     + _FIELD_SEPARATOR
-    + r"(?P<value>[^\r\n.!?;,:。！？；，：]+)"
+    + rf"(?P<value>[^{_LINE_BREAKS}.!?;,:。！？；，：]+)"
 )
 
 _PUNCTUATION_RUN = re.compile(r"[^\w\s]+")
@@ -307,7 +315,9 @@ def notice_only(issues: Iterable[Any], categories: Iterable[str]) -> bool:
     items = tuple(issues)
     allowed = set(categories)
     return bool(items) and all(
-        isinstance(issue, Mapping) and issue.get("category") in allowed
+        isinstance(issue, Mapping)
+        and isinstance(issue.get("category"), str)
+        and issue["category"] in allowed
         for issue in items
     )
 
@@ -487,6 +497,14 @@ def _lexical_marks(text: str) -> str:
     return "".join("a" if unicodedata.category(char).startswith("M") else char for char in text)
 
 
+def _passage_spans(text: str) -> Iterable[tuple[int, int]]:
+    start = 0
+    for match in _PASSAGE.finditer(text):
+        yield start, match.start()
+        start = match.end()
+    yield start, len(text)
+
+
 def _clause_spans(passage: str) -> Iterable[tuple[int, int]]:
     """Split structural punctuation, but not punctuation joining words or numbers."""
     lexical = _lexical_marks(passage)
@@ -511,7 +529,8 @@ def _clause_spans(passage: str) -> Iterable[tuple[int, int]]:
 def _record_entries(
     text: str,
 ) -> Iterable[tuple[str, str | None, str, tuple[str, ...]]]:
-    for passage in _PASSAGE.split(text):
+    for passage_start, passage_end in _passage_spans(text):
+        passage = text[passage_start:passage_end]
         for entry in re.split(r"[;；]+", passage):
             if _low_information(entry):
                 continue
@@ -545,21 +564,31 @@ def _source_clause_languages(evidence: str) -> set[str | None]:
     return {_identify_source(evidence[start:end]) for start, end in spans}
 
 
+def _short_source_fragments(evidence: str) -> Iterable[str]:
+    for start, end in _clause_spans(evidence):
+        fragment = evidence[start:end]
+        if (
+            _source_word_count(fragment) >= _MIN_SECONDARY_FRAGMENT_WORDS
+            and not _substantive_source_shape(fragment)
+        ):
+            yield fragment
+
+
 def _nested_speaker_agrees(
     initial: str, nested: tuple[str, ...], evidence: _SourceEvidence,
 ) -> bool:
     if not isinstance(evidence, str):
         return False
     language = _identify_source(_source_language_evidence(initial))
-    if language is not None:
-        return language == evidence
-    # A short introduction may abstain; a metadata label or a substantive
-    # unresolved prefix cannot supply a speaker vote.
-    prefix, *body = map(_source_language_evidence, nested)
-    if _substantive_source_shape(prefix):
+    if language is not None and language != evidence:
+        return False
+    # The initial vote cannot excuse a later conflict. When it abstains,
+    # a substantive unresolved prefix may not be rescued by metadata.
+    sections = tuple(map(_source_language_evidence, nested))
+    if language is None and _substantive_source_shape(sections[0]):
         return False
     positive_body = False
-    for section in (prefix, *body):
+    for section in sections:
         if _low_information(section):
             continue
         language = _identify_source(section)
@@ -579,6 +608,7 @@ def _source_entry_evidence(
     candidates: list[tuple[int, bool, _SourceEvidence]] = []
     speaker_evidence: list[_SourceEvidence] = []
     independent_languages: set[str | None] = set()
+    short_fragments: list[str] = []
     prose: list[str] = []
     unresolved_data = False
     for entry, key, value, sections in entries:
@@ -595,6 +625,7 @@ def _source_entry_evidence(
             prose.append(projected)
             independent_languages.add(_identify_source(projected))
             independent_languages.update(_source_clause_languages(projected))
+            short_fragments.extend(_short_source_fragments(projected))
             if key is not None:
                 independent_languages.update((
                     _identify_source(prefix), _identify_source(_source_language_evidence(value)),
@@ -615,6 +646,10 @@ def _source_entry_evidence(
             ):
                 return _SourceState.UNRESOLVED
             speaker_evidence.append(evidence)
+        # A short bare Client/Name value can still be an ambiguous identity.
+        # Confirmed speech and ordinary authored values cannot hide a conflict.
+        if not typed and (field_match is None or isinstance(evidence, str)):
+            short_fragments.extend(_short_source_fragments(projected))
         candidates.append((size, not typed, evidence))
     if prose:
         text = "\n".join(prose)
@@ -623,12 +658,14 @@ def _source_entry_evidence(
         ))
     if not candidates:
         return _SourceState.UNRESOLVED if unresolved_data else _SourceState.NO_EVIDENCE
-    return _select_source_evidence(candidates, speaker_evidence, independent_languages)
+    return _select_source_evidence(
+        candidates, speaker_evidence, independent_languages, short_fragments,
+    )
 
 
 def _select_source_evidence(
     candidates: list[tuple[int, bool, _SourceEvidence]], speaker_evidence: list[_SourceEvidence],
-    independent_languages: set[str | None],
+    independent_languages: set[str | None], short_fragments: list[str],
 ) -> _SourceEvidence:
     # Independent speaker values must agree, including unresolved speakers.
     if len(speaker_evidence) > 1 and (
@@ -646,7 +683,11 @@ def _select_source_evidence(
     longest = max(size for size, _ in eligible)
     strongest = {evidence for size, evidence in eligible if size == longest}
     language = next(iter(languages))
-    return language if language in strongest else _SourceState.UNRESOLVED
+    if language not in strongest or any(
+        _brief_fragment_conflicts(fragment, language) for fragment in short_fragments
+    ):
+        return _SourceState.UNRESOLVED
+    return language
 
 
 def _bounded_value_pattern(values: Iterable[str]) -> re.Pattern[str]:
@@ -657,7 +698,7 @@ def _bounded_value_pattern(values: Iterable[str]) -> re.Pattern[str]:
 
 # Closed source identity roles, not inference from titlecase or generated greetings.
 _NAME_TOKEN = r"[^\W\d_]+(?:[-’'‐‑][^\W\d_]+)*"
-_NAME_VALUE = re.compile(rf"{_NAME_TOKEN}(?:[^\S\r\n]+{_NAME_TOKEN})*")
+_NAME_VALUE = re.compile(rf"{_NAME_TOKEN}(?:[^\S{_LINE_BREAKS}]+{_NAME_TOKEN})*")
 
 
 def _bounded_identity_value(value: str) -> bool:
@@ -729,13 +770,11 @@ def _canonical_name_mask(text: str, sources: tuple[str, ...], expected: str) -> 
     if not names:
         return text
     evidence = list(text)
-    for start, end in _clause_spans(text):
-        if text[start:end].strip() in explicit_names:
-            evidence[start:end] = " " * (end - start)
-
+    # Source declaration is not proof of an independent output clause's role.
     # The opening address can attach the name to the greeting or separate it
     # with a comma. Keep the value match independent of capitalization and script.
-    opening = _PASSAGE.split(text, maxsplit=1)[0]
+    _, opening_end = next(iter(_passage_spans(text)))
+    opening = text[:opening_end]
     clauses = iter(_clause_spans(opening))
     _, end = next(clauses)
     following = next(clauses, None)
@@ -752,12 +791,17 @@ def _canonical_name_mask(text: str, sources: tuple[str, ...], expected: str) -> 
         if value not in names:
             continue
         remainder = address[:match.start()] + address[match.end():]
-        if value in explicit_names:
-            allowed = len(_words(remainder)) < _MIN_PASSAGE_WORDS
-        else:
-            # A source address role is only relevant inside a positive greeting.
-            greeting = remainder.strip().strip(",，").strip().casefold()
-            allowed = greeting in _ADDRESS_GREETINGS.get(expected, ())
+        greeting = remainder.strip().strip(",，").strip().casefold()
+        # Known greetings establish an address role. Outside the UI greeting
+        # vocabulary, explicit provenance still permits a bounded prefix.
+        allowed = greeting in _ADDRESS_GREETINGS.get(expected, ()) or (
+            expected not in _ADDRESS_GREETINGS
+            and value in explicit_names
+            and len(address) < len(text)
+            and not address[match.end():].strip()
+            and 0 < len(_words(greeting)) < _MIN_PASSAGE_WORDS
+            and not _brief_fragment_conflicts(greeting, expected)
+        )
         if allowed:
             evidence[match.start():match.end()] = " " * len(match.group())
     return "".join(evidence)
@@ -876,46 +920,74 @@ def _span_conflicts(span: str, expected: str, *, fragment: bool = False) -> bool
     return not _matches_language(detected, expected)
 
 
+def _positive_quote_anchor(evidence: str, expected: str) -> bool:
+    anchor = unicodedata.normalize("NFC", evidence)
+    return (
+        (len(_words(anchor)) >= _MIN_PASSAGE_WORDS or _substantive_unsegmented(anchor))
+        and _matches_language(_identify(anchor), expected)
+    )
+
+
+def _quote_anchor_spans(
+    structure: str, quotes: tuple[re.Match[str], ...],
+) -> Iterable[tuple[re.Match[str], list[tuple[int, int]]]]:
+    """Associate each quote with its own clause and any direct introducer."""
+    matches = iter(quotes)
+    match = next(matches, None)
+    for start, end in _passage_spans(structure):
+        previous = None
+        for local_left, local_right in _clause_spans(structure[start:end]):
+            left, right = start + local_left, start + local_right
+            while match is not None and match.start() < right:
+                if left <= match.start():
+                    spans = [(left, right)]
+                    # Only a colon introduces a quote across a clause boundary.
+                    if (
+                        previous is not None
+                        and structure[previous[1]:left] in (":", "：")
+                        and not structure[left:match.start()].strip()
+                    ):
+                        spans.append(previous)
+                    yield match, spans
+                match = next(matches, None)
+            previous = left, right
+            if match is None:
+                return
+
+
+def _grounded_quote(match: re.Match[str], sources: tuple[str, ...]) -> bool:
+    quote = next(group for group in match.groups() if group is not None)
+    opaque = opaque_values(quote)
+    return any(
+        (quote in source and opaque <= opaque_values(source) if opaque
+         else unicodedata.normalize("NFC", quote) in unicodedata.normalize("NFC", source))
+        for source in sources
+    )
+
+
 def _mask_embedded_quotes(
     text: str, sources: tuple[str, ...], expected: str, grounded: list[str],
 ) -> list[tuple[int, int]]:
-    """Mask only grounded excerpts in a positive sentence; return other raw quote spans."""
+    """Mask only grounded excerpts attached to positive authored evidence."""
     quotes = tuple(_QUOTED.finditer(text))
     if not quotes:
         return []
-    structure = ["\n" if char in ";；" else char for char in text]
+    structure = list(text)
     anchors = grounded.copy()
     for match in quotes:
         start, end = match.span()
-        # Protect internal punctuation but retain a sentence terminator at
-        # the closing boundary; a following sentence cannot authorize a quote.
+        # Shield quote punctuation, but preserve its terminal sentence boundary.
         structure[start:end] = "_" * (end - start)
         if text[start + 1:end - 1].rstrip().endswith((".", "!", "?", "。", "！", "？")):
             structure[end - 1] = "\n"
         anchors[start:end] = " " * (end - start)
 
     evidence = _language_evidence(text, sources, grounded="".join(anchors), normalize=False)
-    passages = [(match.start(), match.end()) for match in _PASSAGE.finditer("".join(structure))]
-    passages.append((len(text), len(text)))
-    allowed: set[int] = set()
-    start = 0
-    for end, next_start in passages:
-        contained = [match for match in quotes if start <= match.start() < end]
-        anchor = unicodedata.normalize("NFC", evidence[start:end])
-        if contained and (
-            len(_words(anchor)) >= _MIN_PASSAGE_WORDS or _substantive_unsegmented(anchor)
-        ) and _matches_language(_identify(anchor), expected):
-            for match in contained:
-                quote = next(group for group in match.groups() if group is not None)
-                opaque = opaque_values(quote)
-                if any(
-                    (quote in source and opaque <= opaque_values(source) if opaque
-                     else unicodedata.normalize("NFC", quote)
-                     in unicodedata.normalize("NFC", source))
-                    for source in sources
-                ):
-                    allowed.add(match.start())
-        start = next_start
+    allowed = {
+        match.start() for match, spans in _quote_anchor_spans("".join(structure), quotes)
+        if any(_positive_quote_anchor(evidence[left:right], expected) for left, right in spans)
+        and _grounded_quote(match, sources)
+    }
     independent = []
     for match in quotes:
         if match.start() in allowed:
@@ -998,10 +1070,7 @@ def require_language(
     # Analyze independent clauses before their containing passage, then require
     # positive authored-language evidence after excluding *provisional* literals.
     # Those exclusions become valid only if the executor confirms every item.
-    start = 0
-    passages = [(match.start(), match.end()) for match in _PASSAGE.finditer(authored)]
-    passages.append((len(authored), len(authored)))
-    for end, next_start in passages:
+    for start, end in _passage_spans(authored):
         passage = authored[start:end]
         clauses = [
             (start + left, start + right) for left, right in _clause_spans(passage)
@@ -1011,7 +1080,6 @@ def require_language(
             for left, right in clauses:
                 check_span(left, right, fragment=True)
         check_span(start, end)
-        start = next_start
     remaining = "".join(projected)
     if _low_information(remaining) or not _matches_language(_identify(remaining), expected):
         raise _cross_validation_error(reason)

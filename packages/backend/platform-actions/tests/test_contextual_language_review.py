@@ -14,8 +14,10 @@ from anytoolai_platform_actions.structured_llm.cross_validation import (
 from anytoolai_platform_actions.structured_llm.cross_validation._language import (
     _grounded_human_spans,
     _mask_embedded_quotes,
+    notice_only,
     persuasive_language,
     require_language,
+    source_language,
 )
 from anytoolai_platform_core.actions.input_validation import LanguageSourceUnresolvedError
 from anytoolai_platform_core.structured_output.errors import StructuredOutputValidationError
@@ -361,3 +363,46 @@ def test_standalone_quoted_identifier_requires_review_with_raw_provenance(
     assert literal.text[literal.raw_span_start : literal.raw_span_end] == name
     (span,) = literal.source_spans
     assert literal.sources[span.source_index][span.raw_start : span.raw_end] == source
+
+
+@pytest.mark.parametrize(
+    "separator",
+    [
+        "\n",
+        "\r",
+        "\r\n",
+        "\v",
+        "\f",
+        "\x1c",
+        "\x1d",
+        "\x1e",
+        "\x85",
+        "\u2028",
+        "\u2029",
+    ],
+)
+def test_shared_line_breaks_separate_quote_source_and_name_roles(separator):
+    positive = "Please confirm the agreed payment before starting the project"
+    foreign = "Le solicito que pague el anticipo antes de que comience a trabajar en el proyecto."
+    text = f'{positive}{separator}"{foreign}"'
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        require_language(text, "en", field="text", sources=(foreign,))
+    assert type(exc.value) is StructuredOutputValidationError
+    with pytest.raises(LanguageSourceUnresolvedError):
+        source_language(f"{positive}{separator}Necesito anticipo.", field="notes")
+    # Explicit identity provenance remains valid across every line break.
+    source = f"{positive}{separator}Client name: François."
+    require_language(
+        f"Hello François,{separator}{positive}.",
+        "en",
+        field="text",
+        sources=(source,),
+    )
+
+
+@pytest.mark.parametrize("category", [None, [], {}, 12, True, "ordinary"])
+def test_notice_only_never_treats_other_json_category_types_as_recovery(category):
+    notice = {"category": "notice"}
+    assert notice_only([notice], ["notice"])
+    assert not notice_only([notice, {"category": category}], ["notice"])
+    assert not notice_only([notice, {}], ["notice"])

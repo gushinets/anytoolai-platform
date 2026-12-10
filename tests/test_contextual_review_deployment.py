@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from anytoolai_platform_actions.structured_llm.contextual_review import ContextualReviewRequired
 from anytoolai_platform_actions.structured_llm.cross_validation import (
     DetectIssuesByTaxonomyCrossValidator,
     PersuasiveTextCrossValidator,
@@ -90,9 +91,16 @@ class ReviewSpy:
 
 
 @pytest.mark.parametrize("product,workflow_id,index,generation_policy", PATHS)
-@pytest.mark.parametrize("source_form", ["NFC", "NFD"])
-@pytest.mark.parametrize("output_form", ["NFC", "NFD"])
-@pytest.mark.parametrize("role", ["neutral_data", "authored_text", "uncertain"])
+@pytest.mark.parametrize(
+    ("source_form", "output_form", "role", "declared_name"),
+    [
+        (source, output, role, False)
+        for source in ("NFC", "NFD")
+        for output in ("NFC", "NFD")
+        for role in ("neutral_data", "authored_text", "uncertain")
+    ]
+    + [("NFC", "NFC", role, True) for role in ("authored_text", "uncertain")],
+)
 def test_deployed_contextual_gate(
     live_registry,
     product,
@@ -102,14 +110,26 @@ def test_deployed_contextual_gate(
     source_form,
     output_form,
     role,
+    declared_name,
 ):
-    source_name = unicodedata.normalize(source_form, "Café Français")
-    output_name = unicodedata.normalize(output_form, "Café Français")
+    name = "Por favor paga ahora" if declared_name else "Café Français"
+    source_name = unicodedata.normalize(source_form, name)
+    output_name = unicodedata.normalize(output_form, name)
     source = (
         f"Please review the requirements for the requested organization {source_name} "
         "before starting the agreed accessibility project."
     )
     output_text = f"I can discuss the requirements for the requested organization: {output_name}."
+    gap_text = f"Experience with the requested organization is not stated: {output_name}."
+    if declared_name:
+        source = (
+            "Please confirm the agreed payment terms before starting the project. "
+            f"Client name: {source_name}."
+        )
+        output_text = (
+            f"Please confirm the agreed payment terms before starting the project. {output_name}."
+        )
+        gap_text = f"No relevant experience is stated for the requested project. {output_name}."
     profile = "I am an experienced frontend developer for small local organizations."
     if product == "proposal_ai":
         values = {
@@ -141,9 +161,7 @@ def test_deployed_contextual_gate(
                 {
                     "category": "experience_gap",
                     "severity": "high",
-                    "description": (
-                        f"Experience with the requested organization is not stated: {output_name}."
-                    ),
+                    "description": gap_text,
                 }
             ]
         }
@@ -259,9 +277,19 @@ FOREIGN_REQUEST = (
     [
         ("The client wrote {quote} {body}", True),
         ("The client wrote: {quote} {body}", True),
+        ("The client wrote：{quote} {body}", True),
         ("{body}\n\n{quote}", False),
         ("{body} {quote} {body}", False),
         ("{body}; {quote}", False),
+        ("{clause}; {quote}", False),
+        ("{clause} — {quote}", False),
+        ("{clause} – {quote}", False),
+        ("{clause} - {quote}", False),
+        ("{clause}, {quote}", False),
+        ("{clause}，{quote}", False),
+        ("{clause} / {quote}", False),
+        ("{clause} | {quote}", False),
+        ("{clause} ({quote})", False),
         ("{quote}{body}", False),
         ("{quote} {quote} {body}", False),
     ],
@@ -269,7 +297,7 @@ FOREIGN_REQUEST = (
 def test_deployed_quote_role_is_structural(live_registry, path, delimiters, template, allowed):
     source = f"{PAYMENT} Client wrote: {FOREIGN_REQUEST}"
     quote = f"{delimiters[0]}{FOREIGN_REQUEST}{delimiters[1]}"
-    text = template.format(quote=quote, body=PAYMENT)
+    text = template.format(quote=quote, body=PAYMENT, clause=PAYMENT.rstrip("."))
     if allowed:
         _validate_mapped_language(live_registry, path, source, text, explicit="en")
     else:
@@ -277,6 +305,40 @@ def test_deployed_quote_role_is_structural(live_registry, path, delimiters, temp
             _validate_mapped_language(live_registry, path, source, text, explicit="en")
         assert type(exc.value) is StructuredOutputValidationError
         assert exc.value.reason.startswith("language_mismatch:")
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize(
+    "template",
+    [
+        "{name}. {body}",
+        "{body} {name}.",
+        "{body}\n\n{name}.",
+        "{clause} — {name}.",
+        "{name}, Please. {body}",
+    ],
+)
+def test_declared_name_is_not_proof_of_standalone_role(live_registry, path, template):
+    name = "Por favor paga ahora"
+    source = f"{PAYMENT} Client name: {name}."
+    text = template.format(name=name, body=PAYMENT, clause=PAYMENT.rstrip("."))
+    with pytest.raises(ContextualReviewRequired) as exc:
+        _validate_mapped_language(live_registry, path, source, text, explicit="en")
+    assert {item.fragment for item in exc.value.literals} == {name}
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("greeting", ["Hi {name},", "Hello, {name},", "{name}, hello."])
+def test_genuine_declared_address_is_preserved(live_registry, path, greeting):
+    name = "María José"
+    source = f"{PAYMENT} Client name: {name}."
+    _validate_mapped_language(
+        live_registry,
+        path,
+        source,
+        f"{greeting.format(name=name)}\n{PAYMENT}",
+        explicit="en",
+    )
 
 
 @pytest.mark.parametrize("path", PATHS)
@@ -300,6 +362,26 @@ def test_deployed_quote_role_is_structural(live_registry, path, delimiters, temp
             "Клиент: Учтите: Мне нужна предоплата перед началом работы над проектом.",
             "Пожалуйста, подтвердите согласованные условия оплаты перед началом проекта.",
             "ru",
+        ),
+        (
+            "Client: Please request the deposit before starting: Necesito anticipo.",
+            PAYMENT,
+            None,
+        ),
+        (
+            "Client: Please request the deposit before starting: Please confirm the amount.",
+            PAYMENT,
+            "en",
+        ),
+        (
+            "Client: Please request the deposit before starting: 100 EUR.",
+            PAYMENT,
+            "en",
+        ),
+        (
+            "Client: Please request the deposit before starting: Please note: Necesito anticipo.",
+            PAYMENT,
+            None,
         ),
         ("Client: website. Amount: 100 EUR.", PAYMENT, None),
         ("Client: Please note: Need deposit.", PAYMENT, None),
@@ -335,8 +417,43 @@ def test_deployed_speaker_introduction_does_not_replace_body(
     if expected is None:
         with pytest.raises(LanguageSourceUnresolvedError):
             _validate_mapped_language(live_registry, path, source, text)
+        _validate_mapped_language(live_registry, path, source, PAYMENT, explicit="en")
     else:
         _validate_mapped_language(live_registry, path, source, text)
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize(
+    ("label", "separator", "reverse"),
+    [
+        (label, separator, reverse)
+        for label in ("", "Notes: ")
+        for separator in (": ", ", ", " — ", "; ", ". ", "\n", "\r\n", "\u2029")
+        for reverse in (False, True)
+        # An initial short key before a colon may be an untyped field label,
+        # unlike the authored value after a known label.
+        if label or separator != ": " or not reverse
+    ]
+    + [
+        ("Client: ", separator, False)
+        for separator in (": ", ", ", " — ", "; ", ". ", "\n", "\r\n", "\u2029")
+    ]
+    + [("Client: ", separator, True) for separator in (": ", ", ", " — ")],
+)
+def test_short_authored_conflict_does_not_depend_on_separator_or_order(
+    live_registry,
+    path,
+    label,
+    separator,
+    reverse,
+):
+    passages = ["Please request the deposit before starting", "Necesito anticipo"]
+    if reverse:
+        passages.reverse()
+    source = label + separator.join(passages) + "."
+    with pytest.raises(LanguageSourceUnresolvedError):
+        _validate_mapped_language(live_registry, path, source, PAYMENT)
+    _validate_mapped_language(live_registry, path, source, PAYMENT, explicit="en")
 
 
 def _mutate_review_manifest(config_root, mutation):
