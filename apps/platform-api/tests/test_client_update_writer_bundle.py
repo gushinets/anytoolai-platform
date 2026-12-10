@@ -1358,6 +1358,36 @@ def test_prepaid_metadata_mapping_preserves_canonical_duplicate_and_raw_context(
         ),
         (
             "ru", "html",
+            '<style>@font-face { font-family: "Brand Sans"; '
+            'src: url("https://example.com/font.woff2"); } '
+            'p { font-family: "Brand Sans", sans-serif; }</style>'
+            "<p>Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            True,
+        ),
+        (
+            "en", "html",
+            '<style>@font-face { font-family: "Brand Sans"; '
+            'src: url("https://example.com/font.woff2"); } '
+            'p { font-family: "Brand Sans", sans-serif; }</style>'
+            "<p>Please confirm the payment terms agreed for the project.</p>",
+            True,
+        ),
+        (
+            "ru", "html",
+            "<style>@font-face { font-family: Brand Sans; "
+            'src: url("https://example.com/font.woff2"); }</style>'
+            "<p style=\"font-family: 'Brand Sans', sans-serif;\">"
+            "Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            True,
+        ),
+        (
+            "ru", "html",
+            '<style>@font-face { font-family: "Please confirm the payment"; }</style>'
+            "<p>Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            False,
+        ),
+        (
+            "ru", "html",
             "<style>p { animation: Please confirm the payment; }</style>"
             "<p>Пожалуйста подтвердите согласованные условия оплаты.</p>",
             False,

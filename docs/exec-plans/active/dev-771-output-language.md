@@ -1248,3 +1248,19 @@ Implementation:
   - Full architecture + platform-actions + deployment + API/worker suites (`tests/architecture/`, `packages/backend/platform-actions/tests/`, `tests/test_contextual_review_deployment.py`, `tests/test_proposal_ai_a06_path.py`, `apps/platform-api/tests/test_client_update_writer_bundle.py`, `apps/platform-api/tests/test_proposal_ai_bundle.py`): **4,882 passed, 7 skipped, 0 failed**.
   - `packages/backend/product-platforms/freelancer-suite/tests/`: **1,770 passed, 0 failed**.
   - `doctor`, `validate-configs`, `validate-architecture`, `validate-docs`, and `generate-docs --check`: passed. No new dependencies or paid live calls.
+
+### Review round 24 — declared multiword CSS `@font-face` family names
+
+Confirmed the single remaining P2 finding on `1d50e417`:
+- `_declared_font_face_family` restricted `@font-face { font-family: ... }` to single whitespace-free `_ASCII_IDENT` tokens, rejecting valid declared multiword font families (e.g. `@font-face { font-family: "Brand Sans"; src: url("https://example.com/font.woff2"); } p { font-family: "Brand Sans", sans-serif; }`) in RU/EN/ES HTML and Markdown outputs.
+
+Implementation:
+- Replaced `_declared_font_face_family` with unified W3C CSS Fonts `<family-name>` parsing (`_parse_font_family_name` + `_parse_quoted_font_family`) supporting both quoted multiword ASCII names (`"Brand Sans"`, `"Source Serif Custom 4"`) and valid unquoted identifier sequences (`Brand Sans`), normalizing both forms identically across `@font-face { font-family: ... }`, `src: local(...)` (quoted and unquoted), `font-family:`, `font:` shorthand, `var(--..., ...)` fallbacks, and cross-block `<style>` + `style="..."`.
+- Hardened Pass-1 `@font-face` symbol collection (`_collect_font_face_family`) so a declared family name is registered only when the `@font-face` rule also includes a structurally valid `src` descriptor backed by a valid external `url(...)` or known system `local(...)` font. Undeclared multiword families, `@font-face` rules without valid `src`, circular self-only `local(...)`, sentence punctuation, non-ASCII prose, and cross-property reuse (`color: "Brand Sans"`) continue to fail closed.
+- Verification:
+  - Ruff check on `_css.py`, `test_css_language_extraction.py`, `test_contextual_review_deployment.py`: **0 errors**.
+  - Targeted CSS + greeting + contextual review + deployed Prepaid + API/worker suite: **518 passed, 0 failed**.
+  - `tests/architecture/`: **248 passed, 0 failed**.
+  - `packages/backend/product-platforms/freelancer-suite/tests/`: **1,770 passed, 0 failed**.
+  - `validate-configs`, `validate-architecture`, `validate-docs`, and `generate-docs --check`: passed. No new dependencies or paid live calls.
+

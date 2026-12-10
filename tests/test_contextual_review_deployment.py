@@ -406,6 +406,21 @@ def test_deployed_prepaid_css_declared_symbols_pass_and_undeclared_fail(
             "src: url('https://example.com/brand.woff2') format('woff2'); } "
             f"p {{ font-family: BrandSans, sans-serif; }}</style><p>{body}</p>"
         ),
+        (
+            '<style>@font-face { font-family: "Brand Sans"; '
+            'src: url("https://example.com/font.woff2"); } '
+            f'p {{ font-family: "Brand Sans", sans-serif; }}</style><p>{body}</p>'
+        ),
+        (
+            "<style>@font-face { font-family: Brand Sans; "
+            'src: url("https://example.com/font.woff2"); } '
+            f"p {{ font-family: Brand Sans, sans-serif; }}</style><p>{body}</p>"
+        ),
+        (
+            '<style>@font-face { font-family: "Brand Sans"; '
+            'src: url("https://example.com/font.woff2"); }</style>'
+            f"<p style=\"font-family: 'Brand Sans', sans-serif;\">{body}</p>"
+        ),
         f"<style>@layer reset, base; @layer base {{ p {{ color: red; }} }}</style><p>{body}</p>",
     ):
         _validate_mapped_language(
@@ -418,6 +433,8 @@ def test_deployed_prepaid_css_declared_symbols_pass_and_undeclared_fail(
             "<style>@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } } "
             f"p {{ color: fadeIn; }}</style><p>{body}</p>"
         ),
+        f'<style>@font-face {{ font-family: "{foreign}"; }}</style><p>{body}</p>',
+        f'<style>p {{ font-family: "{foreign}", sans-serif; }}</style><p>{body}</p>',
         f"<style>@layer {foreign};</style><p>{body}</p>",
     ):
         with pytest.raises(StructuredOutputValidationError) as exc:

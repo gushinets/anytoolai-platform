@@ -377,6 +377,14 @@ _COUNTER_PROPERTIES = frozenset({"counter-reset", "counter-increment", "counter-
 _CONTAINER_TYPE_KEYWORDS = frozenset({"normal", "size", "inline-size"})
 _FORBIDDEN_CONTAINER_NAMES = frozenset({"none", "and", "not", "or"})
 _CSS_WIDE_KEYWORDS = frozenset({"initial", "inherit", "unset", "revert", "revert-layer"})
+_GENERIC_FONT_FAMILIES = frozenset({
+    "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui",
+    "ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded", "emoji", "math", "fangsong",
+})
+_FORBIDDEN_UNQUOTED_FONT_KEYWORDS = (
+    _CSS_WIDE_KEYWORDS | _GENERIC_FONT_FAMILIES | frozenset({"default"})
+)
+_FONT_NAME_TOKEN = re.compile(r"[A-Za-z0-9_-]+")
 _INT_TOKEN = re.compile(r"^[+-]?\d+$")
 
 _MetadataCheck = Callable[[str, str], bool]
@@ -846,6 +854,45 @@ def _is_valid_font_var(node: _CssFunction, *, symbols: _CssDeclaredSymbols) -> b
     )
 
 
+def _parse_quoted_font_family(value: str, *, allow_generic: bool) -> str | None:
+    if any(ch in "\r\n\t\f\v" for ch in value):
+        return None
+    parts = value.strip().split()
+    if not parts or not all(_FONT_NAME_TOKEN.fullmatch(part) for part in parts):
+        return None
+    if not any(any(ch.isalpha() for ch in part) for part in parts):
+        return None
+    normalized = " ".join(parts).lower()
+    if not allow_generic and normalized in _CSS_WIDE_KEYWORDS:
+        return None
+    return normalized
+
+
+def _parse_font_family_name(
+    nodes: Sequence[_CssNode], *, allow_generic: bool = False
+) -> str | None:
+    """Parse a CSS `<family-name>` (`<string>` or `<custom-ident>+`) into a canonical key."""
+    trimmed = _trim_ws(nodes)
+    if not trimmed:
+        return None
+    first = trimmed[0]
+    if len(trimmed) == 1 and isinstance(first, _CssToken) and first.kind == "string":
+        return _parse_quoted_font_family(first.value, allow_generic=allow_generic)
+    if all(isinstance(node, _CssToken) and node.kind in ("ident", "ws") for node in trimmed):
+        idents = [
+            node.value
+            for node in trimmed
+            if isinstance(node, _CssToken) and node.kind == "ident"
+        ]
+        if not idents or not all(_ASCII_IDENT.fullmatch(ident) for ident in idents):
+            return None
+        lowered = " ".join(idents).lower()
+        if len(idents) == 1 and not allow_generic and lowered in _FORBIDDEN_UNQUOTED_FONT_KEYWORDS:
+            return None
+        return lowered
+    return None
+
+
 def _is_known_font_family_item(
     nodes: Sequence[_CssNode], *, symbols: _CssDeclaredSymbols = _EMPTY_SYMBOLS
 ) -> bool:
@@ -855,40 +902,28 @@ def _is_known_font_family_item(
     first = trimmed[0]
     if len(trimmed) == 1 and isinstance(first, _CssFunction) and first.name.lower() == "var":
         return _is_valid_font_var(first, symbols=symbols)
-    if len(trimmed) == 1 and isinstance(first, _CssToken) and first.kind == "string":
-        lowered = first.value.strip().lower()
-        return lowered in _KNOWN_FONT_FAMILIES or lowered in symbols.font_families
-    if all(isinstance(node, _CssToken) and node.kind in ("ident", "ws") for node in trimmed):
-        joined = " ".join(
-            node.value.lower()
-            for node in trimmed
-            if isinstance(node, _CssToken) and node.kind == "ident"
-        )
-        return joined in _KNOWN_FONT_FAMILIES or joined in symbols.font_families
-    return False
+    family = _parse_font_family_name(trimmed, allow_generic=True)
+    return family is not None and (
+        family in _KNOWN_FONT_FAMILIES or family in symbols.font_families
+    )
 
 
 def _is_structural_font_family_value(
     nodes: Sequence[_CssNode], *, symbols: _CssDeclaredSymbols = _EMPTY_SYMBOLS
 ) -> bool:
     groups = _split_top_level(nodes, ",")
-    return bool(groups) and all(
-        _is_known_font_family_item(group, symbols=symbols) for group in groups
-    )
-
-
-def _declared_font_face_family(nodes: Sequence[_CssNode]) -> str | None:
-    """Return a single safe ASCII identifier declared by `@font-face { font-family: ... }`."""
-    trimmed = _trim_ws(nodes)
-    if len(trimmed) != 1 or not isinstance(trimmed[0], _CssToken):
-        return None
-    token = trimmed[0]
-    if token.kind not in ("ident", "string"):
-        return None
-    if _ASCII_IDENT.fullmatch(token.value) is None:
-        return None
-    lowered = token.value.lower()
-    return None if lowered in _CSS_WIDE_KEYWORDS else lowered
+    if not groups:
+        return False
+    if len(groups) == 1:
+        trimmed = _trim_ws(groups[0])
+        if (
+            len(trimmed) == 1
+            and isinstance(trimmed[0], _CssToken)
+            and trimmed[0].kind == "ident"
+            and trimmed[0].value.lower() in _CSS_WIDE_KEYWORDS
+        ):
+            return True
+    return all(_is_known_font_family_item(group, symbols=symbols) for group in groups)
 
 
 def _is_structural_font_shorthand(
@@ -937,16 +972,16 @@ def _is_structural_unicode_range(nodes: Sequence[_CssNode]) -> bool:
 def _is_structural_src_function(node: _CssFunction, *, symbols: _CssDeclaredSymbols) -> bool:
     func = node.name.lower()
     inner = _trim_ws(node.items)
+    if func == "local":
+        family = _parse_font_family_name(inner, allow_generic=False)
+        return family is not None and (
+            family in _KNOWN_FONT_FAMILIES or family in symbols.font_families
+        )
     if len(inner) != 1 or not isinstance(inner[0], _CssToken):
         return False
     token = inner[0]
     if func == "url":
         return token.kind == "string" and _is_valid_css_url(token.value)
-    if func == "local":
-        lowered = token.value.strip().lower()
-        return token.kind in ("string", "ident") and (
-            lowered in _KNOWN_FONT_FAMILIES or lowered in symbols.font_families
-        )
     if func == "format":
         return token.kind in ("string", "ident") and token.value.lower() in _FONT_FORMATS
     if func == "tech":
@@ -954,12 +989,29 @@ def _is_structural_src_function(node: _CssFunction, *, symbols: _CssDeclaredSymb
     return False
 
 
+def _src_item_is_external_or_known(item: _CssNode) -> bool:
+    if isinstance(item, _CssToken) and item.kind == "url":
+        return _is_valid_css_url(item.value)
+    if isinstance(item, _CssFunction):
+        func = item.name.lower()
+        if func == "url":
+            return _is_structural_url_function(item)
+        if func == "local":
+            family = _parse_font_family_name(item.items, allow_generic=False)
+            return family is not None and family in _KNOWN_FONT_FAMILIES
+    return False
+
+
 def _is_structural_font_face_src(
-    nodes: Sequence[_CssNode], *, symbols: _CssDeclaredSymbols
+    nodes: Sequence[_CssNode],
+    *,
+    symbols: _CssDeclaredSymbols,
+    require_real_source: bool = False,
 ) -> bool:
     groups = _split_top_level(nodes, ",")
     if not groups:
         return False
+    has_real_source = False
     for group in groups:
         items = [node for node in group if not _is_token(node, "ws")]
         if not items:
@@ -968,12 +1020,15 @@ def _is_structural_font_face_src(
             if isinstance(item, _CssToken) and item.kind == "url":
                 if not _is_valid_css_url(item.value):
                     return False
+                has_real_source = True
             elif isinstance(item, _CssFunction):
                 if not _is_structural_src_function(item, symbols=symbols):
                     return False
+                if _src_item_is_external_or_known(item):
+                    has_real_source = True
             else:
                 return False
-    return True
+    return has_real_source if require_real_source else True
 
 
 def _is_structural_url_function(node: _CssFunction) -> bool:
@@ -1240,9 +1295,9 @@ def _is_structural_font_face_descriptor(
     if prop not in _FONT_FACE_DESCRIPTORS:
         return False
     if prop == "font-family":
-        return (
-            _is_structural_font_family_value(cleaned, symbols=symbols)
-            or _declared_font_face_family(cleaned) is not None
+        family = _parse_font_family_name(cleaned, allow_generic=False)
+        return family is not None and (
+            family in _KNOWN_FONT_FAMILIES or family in symbols.font_families
         )
     if prop == "src":
         return _is_structural_font_face_src(cleaned, symbols=symbols)
@@ -1901,14 +1956,10 @@ def _declared_keyframe_name(prelude: Sequence[_CssNode]) -> str | None:
     return None if token.value.lower() in _CSS_WIDE_KEYWORDS else token.value
 
 
-def _collect_symbols_from_declarations(
+def _iter_declaration_pairs(
     nodes: Sequence[_CssNode],
-    *,
-    at_rule: str | None,
-    font_families: set[str],
-    containers: set[str],
-    counters: set[str],
-) -> None:
+) -> list[tuple[str, tuple[_CssNode, ...]]]:
+    pairs: list[tuple[str, tuple[_CssNode, ...]]] = []
     for part in _split_top_level(nodes, ";"):
         trimmed = _trim_ws(part)
         colon_index = next(
@@ -1927,18 +1978,44 @@ def _collect_symbols_from_declarations(
         ):
             continue
         cleaned, _ = _strip_important(val_nodes)
-        prop = name_nodes[0].value.lower()
-        if at_rule == "font-face" and prop == "font-family":
-            family = _declared_font_face_family(cleaned)
-            if family is not None:
-                font_families.add(family)
-        elif at_rule is None and prop in ("container-name", "container"):
+        if cleaned:
+            pairs.append((name_nodes[0].value.lower(), cleaned))
+    return pairs
+
+
+def _collect_font_face_family(nodes: Sequence[_CssNode], font_families: set[str]) -> None:
+    """Register `@font-face` family only when paired with a valid external/known `src`."""
+    family: str | None = None
+    src_values: list[tuple[_CssNode, ...]] = []
+    for prop, cleaned in _iter_declaration_pairs(nodes):
+        if prop == "font-family":
+            family = _parse_font_family_name(cleaned, allow_generic=False)
+        elif prop == "src":
+            src_values.append(cleaned)
+    if family is None or not src_values:
+        return
+    provisional = _CssDeclaredSymbols(font_families=frozenset({family}))
+    if any(
+        _is_structural_font_face_src(src, symbols=provisional, require_real_source=True)
+        for src in src_values
+    ):
+        font_families.add(family)
+
+
+def _collect_symbols_from_declarations(
+    nodes: Sequence[_CssNode],
+    *,
+    containers: set[str],
+    counters: set[str],
+) -> None:
+    for prop, cleaned in _iter_declaration_pairs(nodes):
+        if prop in ("container-name", "container"):
             if _is_structural_container_declaration(prop, cleaned):
                 name_part = _split_top_level(cleaned, "/")[0] if prop == "container" else cleaned
                 cname = _declared_container_name(name_part)
                 if cname is not None:
                     containers.add(cname)
-        elif at_rule is None and prop == "counter-reset":
+        elif prop == "counter-reset":
             counter_name = _declared_counter_reset_name(cleaned)
             if counter_name is not None:
                 counters.add(counter_name)
@@ -1975,13 +2052,7 @@ def _collect_symbols_from_rule_list(
                         if kf_name is not None:
                             keyframes.add(kf_name)
                     elif at_name == "font-face":
-                        _collect_symbols_from_declarations(
-                            cur.items,
-                            at_rule="font-face",
-                            font_families=font_families,
-                            containers=containers,
-                            counters=counters,
-                        )
+                        _collect_font_face_family(cur.items, font_families)
                     elif at_name in (*_QUERY_BLOCK_AT_RULES, "layer", "container", "scope"):
                         _collect_symbols_from_rule_list(
                             cur.items,
@@ -2005,8 +2076,6 @@ def _collect_symbols_from_rule_list(
         index += 1
         _collect_symbols_from_declarations(
             block.items,
-            at_rule=None,
-            font_families=font_families,
             containers=containers,
             counters=counters,
         )
@@ -2041,8 +2110,6 @@ def collect_css_symbols(
         if nodes is not None:
             _collect_symbols_from_declarations(
                 nodes,
-                at_rule=None,
-                font_families=font_families,
                 containers=containers,
                 counters=counters,
             )

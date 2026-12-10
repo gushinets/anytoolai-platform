@@ -145,6 +145,27 @@ def test_authored_or_malformed_inline_css_is_retained(style: str, expected_subst
             "p { font: 600 14px/1.5 BrandSans, serif; }"
         ),
         (
+            '@font-face { font-family: "Brand Sans"; '
+            'src: url("https://example.com/font.woff2"); } '
+            'p { font-family: "Brand Sans", sans-serif; }'
+        ),
+        (
+            "@font-face { font-family: Brand Sans; "
+            'src: url("https://example.com/font.woff2") format("woff2"); } '
+            "p { font-family: Brand Sans, sans-serif; }"
+        ),
+        (
+            '@font-face { font-family: "Brand Sans"; '
+            'src: local("Brand Sans"), local(Brand Sans), url("https://example.com/font.woff2"); } '
+            'p { font: 600 14px/1.5 Brand Sans, serif; '
+            'font-family: var(--brand-font, "Brand Sans", sans-serif); }'
+        ),
+        (
+            '@font-face { font-family: "Source Serif Custom 4"; '
+            'src: url("https://example.com/s4.woff2"); } '
+            'p { font-family: "Source Serif Custom 4", serif; }'
+        ),
+        (
             ".shell { container-name: sidebar; container-type: inline-size; } "
             "@container sidebar (min-width: 400px) { p { color: red; } }"
         ),
@@ -204,10 +225,28 @@ def test_structural_stylesheet_yields_no_authored_parts(stylesheet: str) -> None
         (".shell { container-name: Please confirm the payment; }", "Please confirm the payment"),
         ("ol { counter-reset: Please confirm the payment; }", "Please confirm the payment"),
         ("li { counter-increment: Please confirm; }", "Please confirm"),
+        ('@font-face { font-family: "Please confirm the payment"; }', "Please confirm the payment"),
         (
             '@font-face { font-family: "Please confirm the payment"; '
-            'src: url("https://example.com/f.woff2"); }',
+            'src: local("Please confirm the payment"); }',
             "Please confirm the payment",
+        ),
+        (
+            '@font-face { font-family: "Please confirm the payment."; '
+            'src: url("https://example.com/f.woff2"); }',
+            "Please confirm the payment.",
+        ),
+        (
+            '@font-face { font-family: "Пожалуйста подтвердите"; '
+            'src: url("https://example.com/f.woff2"); }',
+            "Пожалуйста подтвердите",
+        ),
+        ('p { font-family: "Brand Sans", sans-serif; }', "Brand Sans"),
+        ("p { font-family: Brand Sans, sans-serif; }", "Brand Sans"),
+        (
+            '@font-face { font-family: "Brand Sans"; src: url("https://example.com/f.woff2"); } '
+            'p { color: "Brand Sans"; }',
+            "Brand Sans",
         ),
         ("@unknown Please confirm the payment { color: red; }", "Please confirm the payment"),
         ("p { animation: Please confirm 1s; }", "Please confirm 1s"),
@@ -332,6 +371,24 @@ def test_html_cross_block_css_declared_symbols_are_shared_with_inline_style() ->
     )
     wrong_role_views = _language_views(wrong_role, "html")
     assert any("fadeIn" in view for view in wrong_role_views), wrong_role_views
+
+    shared_font = (
+        '<style>@font-face { font-family: "Brand Sans"; '
+        'src: url("https://example.com/font.woff2"); }</style>'
+        "<p style=\"font-family: 'Brand Sans', sans-serif;\">"
+        "Пожалуйста подтвердите согласованные условия оплаты.</p>"
+    )
+    font_views = _language_views(shared_font, "html")
+    assert all("Brand Sans" not in view for view in font_views), font_views
+    for view in font_views:
+        require_language(view, "ru", field="text")
+
+    undeclared_font = (
+        "<p style=\"font-family: 'Brand Sans', sans-serif;\">"
+        "Пожалуйста подтвердите согласованные условия оплаты.</p>"
+    )
+    undeclared_font_views = _language_views(undeclared_font, "html")
+    assert any("Brand Sans" in view for view in undeclared_font_views), undeclared_font_views
 
 
 @pytest.mark.parametrize("word", ["Hoi", "Hej", "Merhaba", "Danke", "Merci"])
