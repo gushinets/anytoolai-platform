@@ -39,6 +39,12 @@
     "rationale": "Why ask: {text}",
     "document": "Summary document"
   },
+  "documentSectionTitles": {
+    "overview": "Project overview",
+    "key-details": "Key details",
+    "gaps": "Gaps and risks",
+    "next-steps": "Questions to ask"
+  },
   "copy": {
     "questions": "Copy questions",
     "questionsCopied": "Questions copied",

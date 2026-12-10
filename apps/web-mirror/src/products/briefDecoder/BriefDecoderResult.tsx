@@ -101,11 +101,11 @@ export function BriefDecoderResultView({ result, onCopy, secondaryAction }: Prod
         <h3 id="brief-decoder-document-heading">{t("result.document")}</h3>
         {document.sections.map((section, index) => (
           <div key={index}>
-            <div className={styles.label}>{section.title}</div>
+            <div className={styles.label} lang={section.titleLanguage ?? ""}>{section.title}</div>
             <div className={styles.content}>{section.content}</div>
           </div>
         ))}
-        <p className={styles.content}>{document.summary}</p>
+        <p className={styles.content} lang={document.summaryLanguage ?? ""}>{document.summary}</p>
       </section>
       <p className={styles.meta}>{t("copy.hint")}</p>
       <ResultView text={composeCopyText(result, t)} onCopy={onCopy} secondaryAction={secondaryAction} embedded hideText />
