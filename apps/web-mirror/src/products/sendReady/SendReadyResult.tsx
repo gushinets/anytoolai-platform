@@ -1,0 +1,91 @@
+"use client";
+
+import { createContext, useContext, useState } from "react";
+import { Button } from "@anytoolai/shared-ui";
+import { ResultView } from "../../components/ResultView";
+import { useHostT, useProductT } from "../../i18n";
+import type { ProductResultProps } from "../runtime/productDefinition";
+import { readyToSend, selectableGaps, type Diagnosis, type Rewrite } from "./parseSendReady";
+import styles from "./SendReadyProduct.module.css";
+
+export const SendReadyNavigation = createContext<{
+  confirmGap: (source: string, gap: string) => void;
+  reset: () => void;
+}>({ confirmGap: () => {}, reset: () => {} });
+
+export function DiagnosisResult({ result, resultActions, secondaryAction }: ProductResultProps<Diagnosis>) {
+  const t = useProductT();
+  const th = useHostT();
+  const { confirmGap } = useContext(SendReadyNavigation);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [status, setStatus] = useState<"idle" | "pending" | "failed">("idle");
+  const gaps = selectableGaps(result);
+  const actionable = resultActions?.allowed.includes("select_gap") ?? false;
+  async function confirm() {
+    if (!selected || !actionable || !resultActions || status === "pending") return;
+    setStatus("pending");
+    try {
+      const ok = await resultActions.acknowledge("select_gap", () => confirmGap(result.source, selected));
+      setStatus(ok ? "idle" : "failed");
+    } catch {
+      setStatus("failed");
+    }
+  }
+  return <div className={styles.result}>
+    <section className={styles.section}>
+      <h3>{t("result.verdict")}</h3>
+      <p><strong>{t(readyToSend(result) ? "result.ready" : "result.review")}</strong></p>
+    </section>
+    <section className={styles.section}>
+      <h3>{t("fields.source")}</h3>
+      <p className={styles.source}>{result.source}</p>
+    </section>
+    <section className={styles.section}>
+      <h3>{t("result.issues")}</h3>
+      {result.issues.length === 0 ? <p>{t("result.noIssues")}</p> : <ul>{result.issues.map((issue, i) => <li key={i}>
+        <strong>{t(`axes.${issue.category}`)} — {t(`severity.${issue.severity}`)}</strong>
+        <p>{issue.description}</p>
+        {issue.evidence === undefined ? null : <p>{t("result.evidence")}: <q>{issue.evidence}</q></p>}
+      </li>)}</ul>}
+    </section>
+    <section className={styles.section}>
+      <h3>{t("result.assessment")}</h3>
+      <ul>{result.scores.map((score) => <li key={score.axis}>
+        <strong>{t(`axes.${score.axis}`)}: {score.score}/10</strong>
+        <p>{score.commentary}</p>
+      </li>)}</ul>
+      <p>{t("result.dominant")}: {result.dominant.map((axis) => t(`axes.${axis}`)).join(", ")}</p>
+      <p>{t("result.weakest")}: {result.weakest.map((axis) => t(`axes.${axis}`)).join(", ")}</p>
+    </section>
+    {gaps.length > 0 && actionable ? <fieldset className={styles.choices} disabled={status === "pending"}>
+      <legend>{t("result.chooseGap")}</legend>
+      {gaps.map((gap) => <label key={gap}>
+        <input type="radio" name="send-ready-gap" checked={selected === gap} onChange={() => { setSelected(gap); setStatus("idle"); }} />
+        <span>{gap}</span>
+      </label>)}
+      <Button type="button" disabled={selected === null || status === "pending"} loading={status === "pending"} onClick={() => void confirm()}>
+        {t("result.confirm")}
+      </Button>
+      {status === "failed" ? <p role="alert">{th("errors.tryAgain")}</p> : null}
+    </fieldset> : null}
+    {secondaryAction}
+  </div>;
+}
+
+export function RewriteResult({ result, onCopy, resultActions, secondaryAction }: ProductResultProps<Rewrite>) {
+  const t = useProductT();
+  return <div className={styles.result}>
+    <section className={styles.section}>
+      <h3>{t("fields.gap")}</h3>
+      <p className={styles.source}>{result.gap}</p>
+    </section>
+    {result.variants.map((variant, index) => <section className={styles.section} key={index}>
+      <h3>{t("result.variant", { number: index + 1 })}{index === result.bestPick ? <> — {t("result.recommended")}</> : null}</h3>
+      {resultActions?.allowed.includes("copy_result") ?
+        <ResultView text={variant.text} onCopy={onCopy} embedded /> : <p className={styles.source}>{variant.text}</p>}
+      <p>{t("result.explanation")}: {variant.explanation}</p>
+      <p>{t("result.change")}: {variant.change}</p>
+    </section>)}
+    {secondaryAction}
+  </div>;
+}

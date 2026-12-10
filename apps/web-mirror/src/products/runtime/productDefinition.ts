@@ -40,6 +40,7 @@ export type ProductRunEvent =
   // `resultViewed` is false only when the product's `emitsResultViewed` says this completed result
   // does not count as a "viewed" activation; the run itself still completed.
   | { type: "scenario_completed"; scenarioSessionId: string; guestId: string | undefined; resultViewed: boolean }
+  | { type: "result_action_acknowledged"; scenarioSessionId: string; guestId: string | undefined; nextActionId: string }
   | { type: "copy_activated"; scenarioSessionId: string; guestId: string | undefined };
 
 export type ProductFieldsProps<V> = {
@@ -69,6 +70,11 @@ export type ProductResultProps<R> = {
   onCopy: (text: string) => Promise<boolean>;
   /** The runtime's result actions ("New task", the handoff button). The renderer must place them next to its own copy action. */
   secondaryAction?: ReactNode;
+  /** Present only for the current completed artifact and its backend-permitted actions. */
+  resultActions?: {
+    allowed: readonly string[];
+    acknowledge: (nextActionId: string, onAcknowledged: () => void) => Promise<boolean>;
+  };
 };
 
 /**
@@ -81,15 +87,8 @@ export type ProductResultProps<R> = {
  * own) that renders `secondaryAction`, and a form whose first `textarea`/`input` is its first
  * field ("New task" focuses it).
  *
- * `onCopy` covers exactly the single-checkpoint "run to completion, then one post-completion
- * activation" shape ProposalAI proved (`copy_result` after `completed`) -- not a
- * general `waiting_for_user`/multi-checkpoint/multiple-next-action contract. `ProductRunPage`
- * currently treats any non-`copy_result`-shaped scenario (a mid-flow `waiting_for_user` needing a
- * product-chosen next action, e.g. Send-Ready's user-selected-angle checkpoint) as `unknown-error`.
- * Generalizing this is deliberately deferred, the same way the runtime itself was: to whichever
- * product first needs a non-single-checkpoint flow, so the generalization is derived from a real
- * multi-checkpoint product instead of guessed at now with none built (ANY-453's own
- * "speculative abstractions" non-goal).
+ * Completed result actions can be acknowledged against their backend checkpoint.
+ * Mid-workflow waiting_for_user remains outside this runtime.
  */
 export type ProductDefinition<V extends Record<string, unknown>, R> = {
   productId: string;

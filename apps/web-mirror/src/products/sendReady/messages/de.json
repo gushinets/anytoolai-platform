@@ -1,0 +1,55 @@
+{
+  "title": "Send-Ready",
+  "quotaRemaining": "Noch {remaining} von {limit} Durchläufen.",
+  "description": "Prüfe deinen Entwurf vor dem Senden und verbessere gezielt eine Schwachstelle.",
+  "fields": {
+    "source": "Dein Entwurf",
+    "placeholder": "Füge deinen Nachrichtenentwurf ein.",
+    "help": "Behalte den Originaltext bei, bis zu 4.000 Zeichen.",
+    "gap": "Gewählte Verbesserung",
+    "reattachHint": "Der Originalentwurf ist für dieses wiederhergestellte Ergebnis nicht verfügbar. Kehre zur Analyse zurück, um einen neuen Entwurf zu prüfen."
+  },
+  "diagnose": {
+    "submit": "Entwurf prüfen",
+    "running": "Entwurf wird geprüft…",
+    "runFailed": "Der Entwurf konnte nicht geprüft werden. Versuche es erneut.",
+    "resultTitle": "Entwurfsanalyse",
+    "placeholder": "Hier erscheint deine Entwurfsanalyse.",
+    "regenerate": "Erneut prüfen"
+  },
+  "rewrite": {
+    "submit": "Varianten erstellen",
+    "running": "Varianten werden erstellt…",
+    "runFailed": "Varianten konnten nicht erstellt werden. Versuche es erneut.",
+    "resultTitle": "Varianten",
+    "placeholder": "Hier erscheinen deine Varianten.",
+    "regenerate": "Erneut erstellen"
+  },
+  "result": {
+    "verdict": "Urteil",
+    "ready": "Bereit zum Senden",
+    "review": "Vor dem Senden prüfen",
+    "issues": "Probleme",
+    "noIssues": "Keine konkreten Probleme erkannt.",
+    "evidence": "Beleg",
+    "assessment": "Bewertung",
+    "dominant": "Stärkste Bereiche",
+    "weakest": "Schwächste Bereiche",
+    "chooseGap": "Verbesserung wählen",
+    "confirm": "Verbesserung bestätigen",
+    "variant": "Variante {number}",
+    "recommended": "Empfohlen",
+    "explanation": "Erklärung",
+    "change": "Änderung"
+  },
+  "axes": {
+    "clarity": "Klarheit",
+    "tone": "Ton",
+    "actionability": "Handlungsorientierung"
+  },
+  "severity": {
+    "low": "Niedrig",
+    "medium": "Mittel",
+    "high": "Hoch"
+  }
+}

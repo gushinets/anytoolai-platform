@@ -3,6 +3,10 @@
   "lead": "Kleine Werkzeuge für Freelancer. Beschreiben Sie den Auftrag und erhalten Sie einen Text, den Sie direkt an den Kunden senden können.",
   "open": "Öffnen",
   "cards": {
+    "send_ready": {
+      "blurb": "Prüfe deinen Entwurf auf Klarheit, Ton und einen eindeutigen nächsten Schritt.",
+      "sample": "Erhalte eine Analyse und drei Varianten für die gewählte Verbesserung."
+    },
     "task_finder": {
       "blurb": "Vergleichen Sie eine Aufgabe mit Ihrem Profil: Stärken, Lücken und Passungswert.",
       "sample": "Wert: 64/100. Geringe Passung: Die mobile App liegt außerhalb Ihres Angebots."

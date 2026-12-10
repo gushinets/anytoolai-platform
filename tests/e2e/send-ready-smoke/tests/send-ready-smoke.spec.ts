@@ -1,0 +1,158 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+import { countEvents, expectCorrelatedRun, overrideFailedSession, overrideResult, trackScenarioStarts, withDb } from "@anytoolai/smoke-support";
+
+const BASE = process.env.WEB_MIRROR_BASE_URL ?? "http://localhost:3600";
+const PRODUCT = `${BASE}/products/send_ready`;
+const API = `${BASE}/v1/products/send_ready`;
+const DIAGNOSE = "send_ready.diagnose_v1";
+const REWRITE = "send_ready.rewrite_v1";
+const DRAFT = "You ignored my message.\nPlease confirm.";
+const GAP = "Specify what the recipient should confirm.";
+const FIXTURES = join(import.meta.dirname, "../../../fixtures/provider/fake_provider_outputs");
+type Diagnosis = { source_text: string; issues: { description: string }[]; assessment: { scores: { score: number; commentary: string }[] } };
+type Rewrites = { selected_gap: string; rewrites: { text: string; explanation: string; change_made: string }[]; best_pick: number };
+function fixture<T>(action: string, suffix = ""): T {
+  return (JSON.parse(readFileSync(join(FIXTURES, `send_ready.${action}_v1${suffix}.json`), "utf8")) as { response_json: T }).response_json;
+}
+function diagnosis(source = DRAFT, suffix = ""): Diagnosis {
+  return { source_text: source, ...fixture<Pick<Diagnosis, "issues">>("detect", suffix), assessment: fixture("score", suffix) };
+}
+async function fillAndCheck(page: Page, source = DRAFT) {
+  await page.getByLabel("Your draft").fill(source);
+  await page.getByRole("button", { name: "Check draft" }).click();
+}
+async function startAndResult(page: Page, scenario: string, submit: () => Promise<void>) {
+  const started = page.waitForResponse((r) => r.url().endsWith(`/scenarios/${scenario}/start`) && r.request().method() === "POST");
+  const fetched = page.waitForResponse((r) => /\/v1\/results\/[^/?]+$/.test(r.url()) && r.request().method() === "GET");
+  await submit();
+  const start = await started;
+  expect(start.ok()).toBe(true);
+  const { scenario_session_id, job_id } = await start.json() as { scenario_session_id: string; job_id: string };
+  const ids = { scenario_session_id, job_id };
+  const result = await fetched;
+  expect(result.ok()).toBe(true);
+  const artifact = await result.json() as { scenario_session_id: string; job_id: string; result_artifact_id: string; schema_ref: string; schema_version: number; output: unknown };
+  expect(artifact).toMatchObject(ids);
+  return { ...ids, artifact, input: (start.request().postDataJSON() as { input: unknown }).input };
+}
+async function actionEvents(session: string) {
+  return withDb(async (db) => (await db.query<{ properties: Record<string, unknown> }>(
+    "SELECT properties FROM platform.event_log WHERE scenario_session_id = $1 AND event_type = 'client.next_action_clicked'",
+    [session],
+  )).rows.map((r) => r.properties));
+}
+test("real two-run journey: canonical artifacts, checkpoint, explicit rewrite, clipboard and activation", async ({ page, context }) => {
+  test.setTimeout(150_000);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const starts = trackScenarioStarts(page);
+  const quotaCalls: string[] = [];
+  page.on("request", (r) => { if (r.url().includes("/products/send_ready/quota")) quotaCalls.push(r.url()); });
+  const config = await page.request.get(`${API}/runtime-config`);
+  expect(config.ok()).toBe(true);
+  expect(await config.json()).toMatchObject({
+    product_id: "send_ready", scenario_ids: expect.arrayContaining([DIAGNOSE, REWRITE]), quota_summary: null,
+    frontends: expect.arrayContaining([expect.objectContaining({ frontend_id: "web_mirror", type: "web", enabled: true })]),
+    scenarios: expect.arrayContaining([
+      expect.objectContaining({ scenario_id: DIAGNOSE, allowed_next_actions: ["select_gap"], output_renderer_hint: expect.objectContaining({ schema_ref: "send_ready.diagnose_output_v1", schema_version: 1 }) }),
+      expect.objectContaining({ scenario_id: REWRITE, allowed_next_actions: ["copy_result"], output_renderer_hint: expect.objectContaining({ schema_ref: "send_ready.rewrite_output_v1", schema_version: 1 }) }),
+    ]),
+  });
+  await page.goto(PRODUCT);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Send-Ready");
+  const first = await startAndResult(page, DIAGNOSE, () => fillAndCheck(page));
+  expect(first.input).toEqual({ source_text: DRAFT });
+  expect(first.artifact).toMatchObject({ schema_ref: "send_ready.diagnose_output_v1", schema_version: 1, output: diagnosis() });
+  await expect(page.getByText("Review before sending")).toBeVisible();
+  for (const issue of diagnosis().issues) await expect(page.getByRole("radio", { name: issue.description })).toBeVisible();
+  for (const score of diagnosis().assessment.scores) await expect(page.getByText(score.commentary, { exact: true }).first()).toBeVisible();
+  await expectCorrelatedRun(first.scenario_session_id, first.artifact.result_artifact_id, ["send_ready.detect_v1", "send_ready.score_v1"]);
+  await page.getByRole("radio", { name: GAP }).press("Space");
+  const ack = page.waitForResponse((r) => r.url().endsWith(`/scenario-sessions/${first.scenario_session_id}/next-actions/select_gap`));
+  await page.getByRole("button", { name: "Confirm improvement" }).press("Enter");
+  const acknowledgement = await ack;
+  expect(acknowledgement.ok()).toBe(true);
+  expect(acknowledgement.request().postDataJSON()).toEqual({ checkpoint_id: "result_ready" });
+  await expect(page.getByRole("button", { name: "Generate rewrites" })).toBeEnabled();
+  expect(starts).toHaveLength(1);
+  await expect.poll(() => actionEvents(first.scenario_session_id)).toEqual([{ checkpoint_id: "result_ready", next_action_id: "select_gap" }]);
+  await expect.poll(() => countEvents("web.gap_selected", first.scenario_session_id)).toBe(1);
+  const gapEvents = await withDb(async (db) => (await db.query<{ properties: Record<string, unknown> }>(
+    "SELECT properties FROM platform.event_log WHERE scenario_session_id = $1 AND event_type = 'web.gap_selected'", [first.scenario_session_id],
+  )).rows);
+  expect(JSON.stringify(gapEvents)).not.toContain(GAP);
+  expect(JSON.stringify(gapEvents)).not.toContain("You ignored my message.");
+  const second = await startAndResult(page, REWRITE, () => page.getByRole("button", { name: "Generate rewrites" }).press("Enter"));
+  expect(second.input).toEqual({ source_text: DRAFT, selected_gap: GAP });
+  const expected = { selected_gap: GAP, ...fixture<Omit<Rewrites, "selected_gap">>("rewrite") };
+  expect(second.artifact).toMatchObject({ schema_ref: "send_ready.rewrite_output_v1", schema_version: 1, output: expected });
+  expect(second.scenario_session_id).not.toBe(first.scenario_session_id);
+  expect(second.job_id).not.toBe(first.job_id);
+  expect(second.artifact.result_artifact_id).not.toBe(first.artifact.result_artifact_id);
+  await expectCorrelatedRun(second.scenario_session_id, second.artifact.result_artifact_id, ["send_ready.rewrite_v1"]);
+  await expect(page.getByRole("heading", { name: "Variant 2 — Recommended" })).toBeVisible();
+  for (const variant of expected.rewrites) await expect(page.getByText(variant.text, { exact: true })).toBeVisible();
+  const copy = page.getByRole("button", { name: "Copy", exact: true });
+  await copy.first().press("Enter");
+  await expect(page.getByRole("button", { name: "Copied" })).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(expected.rewrites[0].text);
+  await expect.poll(() => actionEvents(second.scenario_session_id)).toEqual([{ checkpoint_id: "result_ready", next_action_id: "copy_result" }]);
+  expect(await actionEvents(first.scenario_session_id)).toEqual([{ checkpoint_id: "result_ready", next_action_id: "select_gap" }]);
+  await copy.last().click();
+  await expect(page.getByRole("button", { name: "Copied" })).toHaveCount(2);
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(expected.rewrites[2].text);
+  await expect.poll(() => actionEvents(second.scenario_session_id)).toHaveLength(2);
+  const activated = await withDb(async (db) => (await db.query<{ count: number }>(
+    "SELECT count(DISTINCT scenario_session_id)::int AS count FROM platform.event_log WHERE scenario_session_id IN ($1, $2) AND event_type = 'client.next_action_clicked' AND properties->>'checkpoint_id' = 'result_ready' AND properties->>'next_action_id' = 'copy_result'",
+    [first.scenario_session_id, second.scenario_session_id],
+  )).rows[0].count);
+  expect(activated).toBe(1);
+  expect(quotaCalls).toEqual([]);
+  expect(starts).toHaveLength(2);
+  await test.info().attach("correlated-runs", { contentType: "application/json", body: JSON.stringify({
+    diagnosis: { sessionId: first.scenario_session_id, jobId: first.job_id, artifactId: first.artifact.result_artifact_id },
+    rewrite: { sessionId: second.scenario_session_id, jobId: second.job_id, artifactId: second.artifact.result_artifact_id },
+    activatedSessions: activated,
+  }) });
+  await page.getByRole("button", { name: "New task" }).click();
+  await expect(page.getByLabel("Your draft")).toHaveValue("");
+});
+test("weak canonical fixture rendering (intercepted result only)", async ({ page }) => {
+  const starts = trackScenarioStarts(page);
+  await overrideResult(page, diagnosis("Can you help?", ".weak_input"));
+  await page.goto(PRODUCT);
+  // The default provider serves the happy evidence; a real weak draft is covered by the Python bundle test.
+  await fillAndCheck(page);
+  await expect(page.getByText("Review before sending")).toBeVisible();
+  await expect(page.getByText("Weakest axes: Clarity, Actionability")).toBeVisible();
+  await expect(page.getByRole("radio", { name: "Clarify what help is needed." })).toHaveCount(1);
+  await page.getByRole("radio", { name: "Clarify what help is needed." }).check();
+  await page.getByRole("button", { name: "Confirm improvement" }).click();
+  await expect(page.getByRole("button", { name: "Generate rewrites" })).toBeEnabled();
+  expect(starts).toHaveLength(1);
+});
+test("invalid draft is rejected locally and by real API", async ({ page }) => {
+  const starts = trackScenarioStarts(page);
+  await page.goto(PRODUCT);
+  await fillAndCheck(page, "\u200b\ufeff");
+  await expect(page.getByText("Your draft: required.")).toBeVisible();
+  expect(starts).toEqual([]);
+  const identity = await page.request.post(`${BASE}/v1/identity/guest`, { data: {} });
+  expect(identity.ok()).toBe(true);
+  const { guest_id } = await identity.json() as { guest_id: string };
+  const rejected = await page.request.post(`${API}/scenarios/${DIAGNOSE}/start`, {
+    headers: { "Idempotency-Key": crypto.randomUUID() },
+    data: { frontend_id: "web_mirror", guest_id, input: { source_text: "\u200b\ufeff" } },
+  });
+  expect(rejected.status()).toBe(422);
+  expect(await rejected.json()).toMatchObject({ error: { code: "scenario_input_invalid" } });
+});
+test("terminal failure (intercepted session) retains draft and suppresses selection", async ({ page }) => {
+  await overrideFailedSession(page);
+  await page.goto(PRODUCT);
+  await fillAndCheck(page);
+  await expect(page.getByText("Could not check the draft. Please try again.")).toBeVisible();
+  await expect(page.getByLabel("Your draft")).toHaveValue(DRAFT);
+  await expect(page.getByRole("radio")).toHaveCount(0);
+});

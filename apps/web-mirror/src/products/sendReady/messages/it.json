@@ -1,0 +1,55 @@
+{
+  "title": "Send-Ready",
+  "quotaRemaining": "Restano {remaining} di {limit} esecuzioni.",
+  "description": "Rivedi la bozza prima di inviarla, poi migliora un aspetto specifico.",
+  "fields": {
+    "source": "La tua bozza",
+    "placeholder": "Incolla la bozza del messaggio.",
+    "help": "Conserva il testo originale, fino a 4000 caratteri.",
+    "gap": "Miglioramento scelto",
+    "reattachHint": "La bozza originale non è disponibile per questo risultato ripristinato. Torna all’analisi per controllare una nuova bozza."
+  },
+  "diagnose": {
+    "submit": "Controlla bozza",
+    "running": "Controllo della bozza…",
+    "runFailed": "Impossibile controllare la bozza. Riprova.",
+    "resultTitle": "Analisi della bozza",
+    "placeholder": "Qui apparirà la valutazione.",
+    "regenerate": "Controlla di nuovo"
+  },
+  "rewrite": {
+    "submit": "Genera varianti",
+    "running": "Generazione delle varianti…",
+    "runFailed": "Impossibile generare le varianti. Riprova.",
+    "resultTitle": "Varianti",
+    "placeholder": "Qui appariranno le varianti.",
+    "regenerate": "Genera di nuovo"
+  },
+  "result": {
+    "verdict": "Verdetto",
+    "ready": "Pronto per l’invio",
+    "review": "Rivedi prima di inviare",
+    "issues": "Problemi",
+    "noIssues": "Nessun problema concreto rilevato.",
+    "evidence": "Evidenza",
+    "assessment": "Valutazione",
+    "dominant": "Aspetti più forti",
+    "weakest": "Aspetti più deboli",
+    "chooseGap": "Scegli un miglioramento",
+    "confirm": "Conferma miglioramento",
+    "variant": "Variante {number}",
+    "recommended": "Consigliata",
+    "explanation": "Spiegazione",
+    "change": "Modifica"
+  },
+  "axes": {
+    "clarity": "Chiarezza",
+    "tone": "Tono",
+    "actionability": "Orientamento all’azione"
+  },
+  "severity": {
+    "low": "Bassa",
+    "medium": "Media",
+    "high": "Alta"
+  }
+}

@@ -1687,6 +1687,15 @@ def task_finder_smoke() -> int:
     )
 
 
+def send_ready_smoke() -> int:
+    return _run_product_smoke(
+        command="send-ready-smoke",
+        port_env="ANYTOOLAI_SEND_READY_SMOKE_WEB_MIRROR_PORT",
+        default_port=3600,
+        error_prefix="SRS",
+    )
+
+
 @dataclass(frozen=True)
 class AtomLabDeploymentInputs:
     compose_env: dict[str, str]
@@ -3425,6 +3434,7 @@ COMMANDS = {
     "brief-decoder-smoke": brief_decoder_smoke,
     "acceptance-builder-smoke": acceptance_builder_smoke,
     "task-finder-smoke": task_finder_smoke,
+    "send-ready-smoke": send_ready_smoke,
     "atom-lab-up": atom_lab_up,
     "atom-lab-ready": atom_lab_ready,
     "atom-lab-status": atom_lab_status,
