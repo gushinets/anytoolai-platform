@@ -108,16 +108,40 @@ describe("Send-Ready journey", () => {
     expect(screen.getAllByRole("alert").length).toBeGreaterThan(0);
     expect(made.calls.some((c) => c.key === d.START)).toBe(false);
   });
-  it("keeps the diagnosis and selection after checkpoint rejection", async () => {
-    const made = makeClientCapturingRequests({ ...routes(), [ACK]: [errorResponse(409, "checkpoint_stale"), completed()] });
-    render(<SendReadyProduct client={made.client} />);
+  it.each([false, true])("preserves selection and restores focus after checkpoint rejection unless moved (%s)", async (moved) => {
+    let rejectConfirmation!: (response: Response) => void;
+    const rejected = new Promise<Response>((resolve) => { rejectConfirmation = resolve; });
+    let first = true;
+    const made = makeClientCapturingRequests(routes(), (key) => {
+      if (key !== ACK || !first) return undefined;
+      first = false;
+      return rejected;
+    });
+    render(<><button type="button">Outside control</button><SendReadyProduct client={made.client} /></>);
     await submitDiagnosis();
-    await choose();
+    fireEvent.click(await screen.findByRole("radio", { name: GAP }));
+    const confirm = screen.getByRole("button", { name: "Confirm improvement" }) as HTMLButtonElement;
+    const outside = screen.getByRole("button", { name: "Outside control" });
+    confirm.focus();
+    fireEvent.click(confirm);
+    await waitFor(() => expect(confirm.disabled).toBe(true));
+    // jsdom can retain a disabled focused element; Chromium instead drops focus to body.
+    if (moved) outside.focus();
+    else {
+      document.body.tabIndex = -1;
+      document.body.focus();
+      document.body.removeAttribute("tabindex");
+      expect(document.activeElement).toBe(document.body);
+    }
+    await act(async () => rejectConfirmation(errorResponse(409, "checkpoint_stale")));
     await screen.findByRole("alert");
+    await waitFor(() => expect(document.activeElement).toBe(moved ? outside : confirm));
     expect((screen.getByRole("radio", { name: GAP }) as HTMLInputElement).checked).toBe(true);
     expect(screen.queryByRole("button", { name: "Generate rewrites" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Confirm improvement" }));
-    await screen.findByRole("button", { name: "Generate rewrites" });
+    confirm.focus();
+    fireEvent.click(confirm);
+    const generate = await screen.findByRole("button", { name: "Generate rewrites" });
+    await waitFor(() => expect(document.activeElement).toBe(generate));
   });
   it("ignores duplicate confirmations and a response arriving after reset", async () => {
     const made = makeClientWithDeferredCalls(routes(), { [ACK]: 1 });

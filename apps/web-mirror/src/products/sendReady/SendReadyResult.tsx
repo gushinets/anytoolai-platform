@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type MouseEvent } from "react";
 import { Button } from "@anytoolai/shared-ui";
 import { ResultView } from "../../components/ResultView";
 import { useHostT, useProductT } from "../../i18n";
@@ -20,9 +20,21 @@ export function DiagnosisResult({ result, checkpointActions, secondaryAction }: 
   const [status, setStatus] = useState<"idle" | "pending" | "failed">("idle");
   const gaps = selectableGaps(result);
   const actionable = checkpointActions?.allowed.includes("select_gap") ?? false;
-  async function confirm() {
+  const refocusRef = useRef<HTMLButtonElement | null>(null);
+
+  // Restore focus lost to the temporary disabled state, not focus moved by the user.
+  useEffect(() => {
+    if (status === "pending") return;
+    const button = refocusRef.current;
+    refocusRef.current = null;
+    if (status === "failed" && actionable && button?.isConnected && !button.matches(":disabled") &&
+      (!document.activeElement || document.activeElement === document.body)) button.focus();
+  }, [status, actionable]);
+
+  async function confirm(event: MouseEvent<HTMLButtonElement>) {
     if (!selected || !actionable || !checkpointActions || status === "pending") return;
     const origin = document.activeElement;
+    refocusRef.current = origin === event.currentTarget ? event.currentTarget : null;
     setStatus("pending");
     try {
       const ok = await checkpointActions.acknowledge("select_gap", () => confirmGap(result.source, selected, origin));
@@ -63,7 +75,7 @@ export function DiagnosisResult({ result, checkpointActions, secondaryAction }: 
         <input type="radio" name="send-ready-gap" checked={selected === gap} onChange={() => { setSelected(gap); setStatus("idle"); }} />
         <span>{gap}</span>
       </label>)}
-      <Button type="button" disabled={selected === null || status === "pending"} loading={status === "pending"} onClick={() => void confirm()}>
+      <Button type="button" disabled={selected === null || status === "pending"} loading={status === "pending"} onClick={(event) => void confirm(event)}>
         {t("result.confirm")}
       </Button>
       {status === "failed" ? <p role="alert">{th("errors.tryAgain")}</p> : null}

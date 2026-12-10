@@ -174,3 +174,34 @@ test("Back before rewrite restores the canonical draft and keyboard focus withou
   await expect(page.getByRole("radio")).toHaveCount(0);
   expect(starts).toHaveLength(1);
 });
+
+test("failed confirmation restores actual keyboard focus (intercepted checkpoint rejection)", async ({ page }) => {
+  const starts = trackScenarioStarts(page);
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  let rejectFirst = true;
+  await page.route(/\/next-actions\/select_gap$/, async (route) => {
+    if (!rejectFirst) { await route.continue(); return; }
+    rejectFirst = false;
+    await pending;
+    await route.fulfill({ status: 409, json: { error: {
+      code: "scenario_checkpoint_conflict", message: "Checkpoint conflict", request_id: "controlled_rejection",
+    } } });
+  });
+  try {
+    await page.goto(PRODUCT);
+    await fillAndCheck(page);
+    await page.getByRole("radio", { name: GAP }).press("Space");
+    const confirm = page.getByRole("button", { name: "Confirm improvement" });
+    await confirm.press("Enter");
+    await expect(confirm).toBeDisabled();
+    await expect.poll(() => page.evaluate(() => document.activeElement === document.body)).toBe(true);
+    release();
+    await expect(page.getByRole("alert").filter({ hasText: "Please try again." })).toBeVisible();
+    await expect(confirm).toBeFocused();
+    expect(starts).toHaveLength(1);
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("button", { name: "Generate rewrites" })).toBeFocused();
+    expect(starts).toHaveLength(1);
+  } finally { release(); }
+});

@@ -159,3 +159,20 @@ actual browser keyboard transition evidence. No backend, provider or workflow ch
   Independent downstream Python product suite: 1,789 passed. No production files,
   credentials, permissions or unrelated tests were changed.
 - All review-specific acceptance and real browser checks passed; await owner push approval.
+
+## Review round 2 — failed confirmation focus
+
+The focused confirmation button is temporarily disabled while acknowledgement is pending.
+On failure, restore its focus after re-enabling only if it originally had focus and the
+user has not moved focus to another control. Success still uses the destination-focus
+intent from round 1. No shared runtime or backend change.
+
+- The lost-focus regression failed before the fix; the moved-focus case passed.
+- Focused product, ResultView, shared runtime, paid recovery and i18n suites: 244 passed.
+- Full web-mirror suite: 44 files, 1,311 passed. Changed package lint/typechecks passed.
+- Real Chromium smoke: 6 passed, including a delayed controlled 409 with actual focus
+  loss to body, focus restoration, then a real acknowledgement by keyboard without
+  an extra start. The original real two-run and Back/New task cases remain green.
+  Isolated smoke stack stopped without removing its volumes.
+- Production web build passed through smoke. Full backend check was not rerun for this
+  UI-only P3; prior full-check environment failures remain documented.
