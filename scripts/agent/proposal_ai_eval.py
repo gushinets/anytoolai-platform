@@ -339,13 +339,17 @@ def delivery_latency(run: dict) -> float | None:
 def config_mismatches(run: dict, group: dict) -> list[str]:
     """A run made with another channel, model, reasoning or prompt is not an observation of this group."""
     fields = ["channel", "model", "reasoning_effort", "prompt_sha256"]
-    if group.get("reviewer_configuration") is not None and reviewed_run(run):
-        fields.append("reviewer_configuration")
-    return [
+    problems = [
         f"{field} is {run.get(field)!r}, the program requires {group[field]!r}"
         for field in fields
         if run.get(field) != group[field]
     ]
+    declared = group.get("reviewer_configuration")
+    if declared is not None and reviewed_run(run) and not reviewer_matches_plan(
+        run.get("reviewer_configuration"), declared
+    ):
+        problems.append("reviewer_configuration differs from the evaluation plan")
+    return problems
 
 
 def evidence_problems(run: dict, group: dict, base: Path | None = None) -> list[str]:
@@ -532,7 +536,7 @@ def check_runs(runs: list[dict], groups: dict[tuple[str, str], dict], orders: di
             raise SuiteError(f"duplicate run {run['run_id']} ({key})")
         if group is None or not 1 <= run["attempt"] <= group["attempts"]:
             raise SuiteError(f"run {run['run_id']} is not in the program ({key})")
-        if group.get("reviewer_configuration") is None and reviewed_run(run):
+        if "definition_sha256" not in (group.get("reviewer_configuration") or {}) and reviewed_run(run):
             reviewer = run.get("reviewer_configuration")
             if valid_reviewer_configuration(reviewer) and (
                 observed_reviewers.setdefault(run["series"], reviewer) != reviewer
@@ -631,6 +635,30 @@ def _docker(project: str, service: str, *command: str) -> str:
     ).stdout
 
 
+# Resolve the same definitions and canonical digest used by the worker's Atom Lab snapshots.
+# Run inside the selected container so a checkout or another worker cannot supply the evidence.
+_REVIEW_REVISION_PROBE = """
+import sys
+from pathlib import Path
+from anytoolai_platform_core.atom_lab.snapshots import _review_definition_hash
+from anytoolai_platform_core.bootstrap.registry import build_config_registry
+from anytoolai_platform_core.config.contextual_review import contextual_review_definitions
+registry = build_config_registry(Path(sys.argv[1]))
+print(_review_definition_hash(*contextual_review_definitions(registry.prompts, registry.schemas)))
+"""
+
+
+def worker_reviewer_revision(project: str) -> str | None:
+    try:
+        revision = _docker(project, "platform-worker", "uv", "run", "--project",
+                           "apps/platform-worker", "--no-sync", "python", "-c",
+                           _REVIEW_REVISION_PROBE, "/app/configs/kernel").strip()
+    except subprocess.CalledProcessError:
+        # Older workers can still supply generation-only evidence.
+        return None
+    return revision if re.fullmatch(r"[a-f0-9]{64}", revision) else None
+
+
 def read_stack(project: str) -> dict:
     """The prompt hashes and the model entries as the running worker has them."""
     hashes = {}
@@ -655,6 +683,8 @@ def read_stack(project: str) -> dict:
         policy = next((p for p in policies["provider_policies"]
                        if p.get("provider_policy_ref") == generation_ref), {})
         reviewer = reviewer_configuration(policies, policy, router)
+        if reviewer is not None:
+            reviewer["definition_sha256"] = worker_reviewer_revision(project)
         if isinstance(policy.get("model"), str):
             generation_policy = {
                 "provider_policy_ref": generation_ref, "gateway_model": policy["model"],
@@ -753,6 +783,13 @@ def valid_reviewer_configuration(configuration: object) -> bool:
     )
 
 
+def reviewer_matches_plan(observed: dict | None, declared: dict) -> bool:
+    """Older suites pin routing only. The collected evidence must still pin the definitions."""
+    return valid_reviewer_configuration(declared) and isinstance(observed, dict) and all(
+        observed.get(key) == value for key, value in declared.items()
+    )
+
+
 def reviewer_problems(calls: list[dict], configuration: dict | None) -> list[str]:
     if any(ledger_purpose(call) is None for call in calls):
         return ["unrecognized or conflicting provider call purpose"]
@@ -764,6 +801,9 @@ def reviewer_problems(calls: list[dict], configuration: dict | None) -> list[str
         return ["successful generation provider call missing"]
     if not valid_reviewer_configuration(configuration):
         return ["frozen contextual reviewer configuration missing"]
+    revision = configuration.get("definition_sha256")
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision):
+        return ["contextual reviewer definition revision missing or malformed"]
     for call in reviews:
         efforts = observed_efforts(call)
         if (
@@ -845,7 +885,11 @@ def run_once(args: argparse.Namespace, order: dict, attempt: int, stack: dict | 
         record["estimated_cost"] = sum(costs) if costs and None not in costs else None
         generation = [call for call in calls if ledger_purpose(call) == "generation"]
         if reviewed_run(record):
-            record["reviewer_configuration"] = stack.get("reviewer_configuration")
+            reviewer = stack.get("reviewer_configuration")
+            if reviewer is not None:
+                record["reviewer_configuration"] = dict(reviewer)
+                if worker_reviewer_revision(args.compose_project) != reviewer.get("definition_sha256"):
+                    record["reviewer_configuration"]["definition_sha256"] = None
         recognized = all(ledger_purpose(call) is not None for call in calls)
         aliases = {call.get("gateway_model") for call in generation}
         if recognized and len(aliases) == 1:

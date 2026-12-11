@@ -430,6 +430,7 @@ def test_collector_binds_suite_to_current_worker_prompt(tmp_path, suite_name, pr
     with (
         patch.object(eval_module, "_docker", side_effect=lambda *a:
                      worker_file(a[-1], original, "stale prompt" if stale else None)) as docker,
+        patch.object(eval_module, "worker_reviewer_revision", return_value="a" * 64),
         patch.object(eval_module, "collection_revision", return_value={
             "git_sha": "a" * 40, "git_dirty": False,
         }),
@@ -449,7 +450,7 @@ def test_collector_binds_suite_to_current_worker_prompt(tmp_path, suite_name, pr
                 assert manifest["reviewer_configuration"] == {
                     "provider_policy_ref": "language_literal_review_v1",
                     "gateway_model": "anytoolai.language_review", "model": "openai/gpt-6.1-terra",
-                    "reasoning_effort": "medium",
+                    "reasoning_effort": "medium", "definition_sha256": "a" * 64,
                 }
             else:
                 assert "reviewer_configuration" not in manifest
@@ -1926,7 +1927,7 @@ def test_unknown_prompt_revision_is_not_certified_by_matching_unknown_values(tmp
 _REVIEWER_CONFIG = {
     "provider_policy_ref": "language_literal_review_v1",
     "gateway_model": "anytoolai.language_review",
-    "model": "openai/gpt-6.1-terra", "reasoning_effort": "high",
+    "model": "openai/gpt-6.1-terra", "reasoning_effort": "high", "definition_sha256": "a" * 64,
 }
 _REVIEW_CALL = {
     **_REVIEWER_CONFIG, "model": "gpt-6.1-terra", "status": "succeeded",
@@ -1946,6 +1947,7 @@ _GEN_CALL = {
      {**_REVIEW_CALL, "metadata": {}, "call_purpose": "contextual_language_review",
       "observed_reasoning_effort": "high"}, _REVIEWER_CONFIG, "PASS"),
     (None, _REVIEW_CALL, _REVIEWER_CONFIG, "PENDING"),
+    (_GEN_CALL, _REVIEW_CALL, {k: v for k, v in _REVIEWER_CONFIG.items() if k != "definition_sha256"}, "PENDING"),
     (_GEN_CALL, _REVIEW_CALL, None, "PENDING"),
     (_GEN_CALL, {**_REVIEW_CALL, "model": "unexpected"}, _REVIEWER_CONFIG, "PENDING"),
     (_GEN_CALL, {**_REVIEW_CALL, "observed_reasoning_effort": "low"}, _REVIEWER_CONFIG, "PENDING"),
@@ -1960,6 +1962,7 @@ def test_reviewed_cuw_evidence_checks_each_role_against_its_own_configuration(
     tmp_path, generation, review, frozen, status,
 ):
     run = {**record(), "provider_calls": [call for call in (generation, review) if call]}
+    run["reviewer_configuration"] = frozen
     with patch.object(eval_module, "evidence_problems", return_value=[]):
         assert eval_module.evidence_status(run, tmp_path, reviewer=frozen)[0] == status
 
@@ -1979,6 +1982,8 @@ def test_cuw_report_keeps_reviewed_evidence_pending_without_a_frozen_reviewer(tm
     directory, runs = proved_report_experiment(tmp_path)
     run, = runs
     run["provider_calls"].append(_REVIEW_CALL)
+    if frozen:
+        run["reviewer_configuration"] = _REVIEWER_CONFIG
     write_rows(directory / "runs.jsonl", runs)
     if frozen:
         path = directory / "manifest.json"
@@ -2019,3 +2024,36 @@ def test_declared_cuw_reviewer_cannot_drift_on_report_or_resume(tmp_path):
         eval_module.validate_runs(manifest, runs)
     runs[0].pop("reviewer_configuration")
     eval_module.validate_runs(manifest, runs)
+
+
+@pytest.mark.parametrize("change", [None, "prompt", "schema"])
+def test_cuw_report_and_resume_bind_reviewed_runs_to_worker_definitions(tmp_path, change):
+    import proposal_ai_eval
+    from tests.support.eval_reviewer_revision import worker_revisions
+
+    before, after = worker_revisions(proposal_ai_eval, tmp_path, change)
+    directory, runs = proved_report_experiment(tmp_path)
+    path = directory / "manifest.json"
+    frozen = json.loads(path.read_text(encoding="utf-8"))
+    reviewer = {**_REVIEWER_CONFIG, "definition_sha256": before}
+    frozen["suite"]["reviewer_configuration"] = {k: v for k, v in reviewer.items() if k != "definition_sha256"}
+    frozen["suite_sha256"] = eval_module.digest(frozen["suite"])
+    frozen["reviewer_configuration"] = reviewer
+    for router in (frozen["router"], frozen["original_router"]):
+        router["model_list"].append({"model_name": reviewer["gateway_model"], "litellm_params": {
+            "model": reviewer["model"], "reasoning_effort": reviewer["reasoning_effort"],
+        }})
+    path.write_text(json.dumps(frozen), encoding="utf-8")
+    observed = {**reviewer, "definition_sha256": after}
+    runs[0]["provider_calls"].append(_REVIEW_CALL)
+    runs[0]["reviewer_configuration"] = observed
+    write_rows(directory / "runs.jsonl", runs)
+    snapshot = {**frozen, "reviewer_configuration": observed}
+    if change:
+        with pytest.raises(ValueError, match="reviewer_configuration"):
+            eval_module.validate_resume_manifest(frozen, snapshot)
+        with pytest.raises(ValueError, match="reviewer_configuration"):
+            report_module.summarize(tmp_path)
+    else:
+        eval_module.validate_resume_manifest(frozen, snapshot)
+        assert report_module.summarize(tmp_path)["status"] == "PASS"

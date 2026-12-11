@@ -1355,7 +1355,7 @@ _REVIEW = {
 }
 _REVIEW_CONFIG = {"provider_policy_ref": "language_literal_review_v1",
                   "gateway_model": "anytoolai.language_review", "model": "openai/gpt-6.1-terra",
-                  "reasoning_effort": "medium"}
+                  "reasoning_effort": "medium", "definition_sha256": "a" * 64}
 
 
 @pytest.mark.parametrize(("calls", "confirmed"), [
@@ -1381,6 +1381,7 @@ def test_collector_attributes_only_proven_generation_and_keeps_all_charges(calls
     with (
         patch.object(proposal_ai_eval, "_request", side_effect=responses),
         patch.object(proposal_ai_eval, "read_provider_calls", return_value=calls),
+        patch.object(proposal_ai_eval, "worker_reviewer_revision", return_value="a" * 64),
         patch.object(proposal_ai_eval, "_git_state", return_value={}),
     ):
         run = proposal_ai_eval.run_once(args, ORDER, 1, stack)
@@ -1420,6 +1421,7 @@ def test_proposal_ledger_exports_only_needed_metadata_projections():
 
 @pytest.mark.parametrize(("config", "status"), [
     (None, "PENDING"), ({**_REVIEW_CONFIG, "reasoning_effort": "wrong"}, "PENDING"),
+    ({k: v for k, v in _REVIEW_CONFIG.items() if k != "definition_sha256"}, "PENDING"),
     (_REVIEW_CONFIG, "PASS"),
 ])
 def test_proposal_judgment_requires_frozen_reviewer_proof(config, status):
@@ -1444,13 +1446,13 @@ def test_worker_snapshot_retains_only_unambiguous_model_settings():
     profile = {"enabled_products": {"proposal_ai": {"provider_policy_ref": "gen-policy"}}}
     with patch.object(proposal_ai_eval, "_docker", side_effect=[
         "abc prompt.md", json.dumps({"model_list": entries}), json.dumps(policies),
-        json.dumps(profile),
+        json.dumps(profile), "a" * 64,
     ]):
         stack = proposal_ai_eval.read_stack("live")
     assert stack["models"] == {"review": {"model": "reviewer", "reasoning_effort": "medium"}}
     assert stack["reviewer_configuration"] == {
         "provider_policy_ref": "check", "gateway_model": "review",
-        "model": "reviewer", "reasoning_effort": "medium",
+        "model": "reviewer", "reasoning_effort": "medium", "definition_sha256": "a" * 64,
     }
 
 
@@ -1542,3 +1544,21 @@ def test_cli_failed_provider_attempt_is_counted_only_for_its_frozen_target(
     code, result = run_accept(tmp_path, [run], [], capsys, program=plan, orders=[order])
     assert code == 1
     assert f"# Suite t: {'FAIL' if counts_as_failure else 'PENDING'}" in result
+
+
+@pytest.mark.parametrize("change", [None, "prompt", "schema"])
+def test_accept_binds_reviewed_series_to_worker_definitions(tmp_path, capsys, change):
+    from tests.support.eval_reviewer_revision import worker_revisions
+
+    before, after = worker_revisions(proposal_ai_eval, tmp_path, change)
+    runs = attempts(3)
+    for run, revision in zip(runs, [before, after, before], strict=True):
+        run["reviewer_configuration"] = {**_REVIEW_CONFIG, "definition_sha256": revision}
+        run["provider_calls"] = [
+            {**_GENERATION, "metadata": {"reasoning_effort": "medium"}}, _REVIEW,
+        ]
+    declared = {k: v for k, v in _REVIEW_CONFIG.items() if k != "definition_sha256"}
+    program = [{"series": "luna-medium", "cases": [ORDER["id"]], "attempts": 3, "min_usable": 3,
+                "reasoning_effort": "medium", "reviewer_configuration": declared}]
+    code, output = run_accept(tmp_path, runs, confirmed(runs), capsys, program=program)
+    assert code == (0 if change is None else 2), output

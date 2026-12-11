@@ -46,10 +46,12 @@ from proposal_ai_eval import (
     observed_efforts,
     read_jsonl,
     reviewer_configuration,
+    reviewer_matches_plan,
     reviewer_problems,
     reviewed_run,
     router_deployment,
     valid_reviewer_configuration,
+    worker_reviewer_revision,
 )
 
 EvaluationStatus = Literal["PASS", "FAIL", "PENDING"]
@@ -245,7 +247,7 @@ def validate_manifest_identity(manifests: Iterable[dict]) -> None:
             raise ValueError("suite manifest digest mismatch")
         declared = manifest.get("suite", {}).get("reviewer_configuration")
         frozen = manifest.get("reviewer_configuration")
-        if declared is not None and frozen is not None and declared != frozen:
+        if declared is not None and frozen is not None and not reviewer_matches_plan(frozen, declared):
             raise ValueError("frozen reviewer_configuration differs from the evaluation suite")
     for field in ("suite_sha256", "prompt_sha256", "model_group", "reviewer_configuration"):
         values = {digest(m[field]) for m in manifests if m.get(field) is not None}
@@ -348,6 +350,8 @@ def evidence_status(
     problems = evidence_problems(record, {"channel": "web_form"}, directory)
     ledger = record["provider_calls"]
     problems.extend(reviewer_problems(ledger, reviewer))
+    if reviewed_run(record) and record.get("reviewer_configuration") != reviewer:
+        problems.append("run does not confirm the frozen reviewer configuration")
     calls = [call for call in ledger if ledger_purpose(call) == "generation"]
     if not calls:
         problems.append("generation provider ledger missing")
@@ -474,6 +478,7 @@ def collect(args: argparse.Namespace) -> None:
         "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
     }
     if suite["cases"][0].get("mode") == "prepaid_request" and reviewer:
+        reviewer["definition_sha256"] = worker_reviewer_revision(args.project)
         snapshot["reviewer_configuration"] = reviewer
     validate_manifest_identity((snapshot,))
     manifest_path = args.out / "manifest.json"
@@ -529,6 +534,10 @@ def collect(args: argparse.Namespace) -> None:
                 "provider_calls": provider_calls(args.project, observed["session_id"]),
                 "origin": origin,
             }
+            if reviewed_run(record) and reviewer:
+                record["reviewer_configuration"] = {
+                    **reviewer, "definition_sha256": worker_reviewer_revision(args.project),
+                }
             technical, problems = evidence_status(
                 record, args.out, reviewer=snapshot.get("reviewer_configuration"),
             )
