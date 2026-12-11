@@ -75,6 +75,7 @@ from pathlib import Path
 import re2
 
 from anytoolai_platform_actions.structured_llm.cross_validation.persuasive_text import numbers_absent_from_context
+from anytoolai_platform_core.providers.models import CONTEXTUAL_REVIEW_PURPOSE
 
 ORDERS_PATH = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "proposal_ai_eval" / "orders.json"
 # RE2, like the A06 validator that runs the same placeholder patterns (`\pL` is any letter there).
@@ -403,6 +404,9 @@ def judge_run(
     if origin.get("ui_outcome") not in (None, "result"):
         fails.append(f"web form showed {origin['ui_outcome']} after {origin.get('ui_latency_ms')} ms")
     evidence = [f"evidence: {problem}" for problem in evidence_problems(run, group, base)] if group else []
+    evidence.extend(
+        reviewer_problems(run.get("provider_calls") or [], run.get("reviewer_configuration"))
+    )
     foreign = [f"not this configuration: {problem}" for problem in config_mismatches(run, group)] if group else []
     critical_open, answers, reopen = False, {}, []
     if run.get("output"):
@@ -606,14 +610,125 @@ def read_stack(project: str) -> dict:
     import yaml  # noqa: PLC0415 - only `run --compose-project` needs it
 
     router = yaml.safe_load(_docker(project, "platform-worker", "cat", "/app/configs/kernel/litellm_router.yaml"))
-    models = {entry["model_name"]: entry["litellm_params"] for entry in router["model_list"]}
-    return {"prompt_sha256": hashes, "models": models}
+    models = {}
+    for group in {entry["model_name"] for entry in router["model_list"]}:
+        deployment = router_deployment(router, group)
+        if deployment is not None:
+            models[group] = {"model": deployment[0], "reasoning_effort": deployment[1]}
+    try:
+        policies = yaml.safe_load(_docker(project, "platform-worker", "cat",
+                                          "/app/configs/kernel/provider_policies.yaml"))
+        profile = json.loads(_docker(project, "platform-worker", "cat",
+                                     "/app/live-profile-manifest.json"))
+        generation_ref = profile["enabled_products"]["proposal_ai"]["provider_policy_ref"]
+        reviewer = reviewer_configuration(policies, generation_ref, router)
+    except (KeyError, ValueError, TypeError, yaml.YAMLError, subprocess.CalledProcessError):
+        # Unreviewed runs on older stacks only require the generation router.
+        reviewer = None
+    return {"prompt_sha256": hashes, "models": models, "reviewer_configuration": reviewer}
+
+
+def ledger_purpose(call: dict) -> str | None:
+    metadata = call.get("metadata", {})
+    if not isinstance(metadata, dict):
+        return None
+    nested = metadata.get("call_purpose")
+    projected = call.get("call_purpose")
+    if nested is not None and projected is not None and nested != projected:
+        return None
+    purpose = nested if nested is not None else projected
+    if purpose is None:
+        return "generation"  # Older ledger rows only recorded non-generation purposes.
+    return purpose if purpose in ("generation", CONTEXTUAL_REVIEW_PURPOSE) else None
+
+
+def observed_efforts(call: dict) -> tuple:
+    """Keep both observations when a projected ledger includes the original metadata."""
+    metadata = call.get("metadata", {})
+    if not isinstance(metadata, dict):
+        return ()
+    recorded = metadata.get("reasoning_effort")
+    deployment = metadata.get("litellm")
+    if recorded is None and isinstance(deployment, dict):
+        recorded = deployment.get("deployment_reasoning_effort")
+    projected = call.get("observed_reasoning_effort")
+    return tuple(value for value in (recorded, projected) if value is not None)
+
+
+def matches_model(actual: object, expected: object) -> bool:
+    if not isinstance(actual, str) or not isinstance(expected, str) or not expected:
+        return False
+    actual = actual.removeprefix("openai/")
+    expected = expected.removeprefix("openai/")
+    return actual == expected or bool(
+        re.fullmatch(re.escape(expected) + r"-\d{4}-\d{2}-\d{2}", actual)
+    )
+
+
+def reviewer_configuration(policies: dict, generation_ref: str, router: dict) -> dict | None:
+    policies_by_ref = {p["provider_policy_ref"]: p for p in policies["provider_policies"]}
+    policy = policies_by_ref.get(generation_ref, {})
+    review_ref = policy.get("metadata", {}).get("contextual_review_policy_ref")
+    group = policies_by_ref.get(review_ref, {}).get("model")
+    if not group or not isinstance(review_ref, str):
+        return None
+    deployment = router_deployment(router, group)
+    if deployment is None:
+        return None
+    model, effort = deployment
+    return {"provider_policy_ref": review_ref, "gateway_model": group,
+            "model": model, "reasoning_effort": effort}
+
+
+def router_deployment(router: dict, group: str) -> tuple[str, str | None] | None:
+    deployments = []
+    for entry in router["model_list"]:
+        if entry.get("model_name") == group:
+            params = entry["litellm_params"]
+            deployments.append((params.get("model"), params.get("reasoning_effort")))
+    if not deployments or any(value != deployments[0] for value in deployments):
+        return None
+    model, effort = deployments[0]
+    if isinstance(model, str) and (effort is None or isinstance(effort, str)):
+        return model, effort
+    return None
+
+
+def reviewer_problems(calls: list[dict], configuration: dict | None) -> list[str]:
+    if any(ledger_purpose(call) is None for call in calls):
+        return ["unrecognized or conflicting provider call purpose"]
+    reviews = [call for call in calls if ledger_purpose(call) == CONTEXTUAL_REVIEW_PURPOSE]
+    if not reviews:
+        return []
+    if not any(ledger_purpose(call) == "generation" and call.get("status") == "succeeded"
+               for call in calls):
+        return ["successful generation provider call missing"]
+    fields = ("provider_policy_ref", "gateway_model", "model", "reasoning_effort")
+    if not isinstance(configuration, dict) or not all(
+        isinstance(configuration.get(key), str) and configuration[key] for key in fields
+    ):
+        return ["frozen contextual reviewer configuration missing"]
+    for call in reviews:
+        efforts = observed_efforts(call)
+        if (
+            call.get("status") != "succeeded"
+            or call.get("provider_policy_ref") != configuration["provider_policy_ref"]
+            or call.get("gateway_model") != configuration["gateway_model"]
+            or not matches_model(call.get("model"), configuration["model"])
+            or not efforts or any(effort != configuration["reasoning_effort"] for effort in efforts)
+        ):
+            return ["contextual reviewer ledger does not confirm the frozen configuration"]
+    return []
 
 
 def read_provider_calls(project: str, session_id: str) -> list[dict]:
     # ponytail: dev-live database credentials; another stack needs its own.
     sql = (
-        "select coalesce(json_agg(row_to_json(c) order by c.created_at), '[]') from (select step_id, model, gateway_model,"
+        "select coalesce(json_agg(row_to_json(c) order by c.created_at), '[]') from"
+        " (select step_id, model, gateway_model, provider_policy_ref,"
+        " metadata ->> 'call_purpose' AS call_purpose,"
+        " coalesce(metadata ->> 'reasoning_effort', metadata -> 'litellm' ->>"
+        " 'deployment_reasoning_effort') AS observed_reasoning_effort,"
         " semantic_attempt_index, status, latency_ms, estimated_cost, created_at from platform.provider_calls"
         f" where scenario_session_id = '{session_id}') c"
     )
@@ -672,10 +787,19 @@ def run_once(args: argparse.Namespace, order: dict, attempt: int, stack: dict | 
         record["provider_calls"] = calls
         costs = [call["estimated_cost"] for call in calls]
         record["estimated_cost"] = sum(costs) if costs and None not in costs else None
-        aliases = {call["gateway_model"] for call in calls}
-        if len(aliases) == 1:
+        generation = [call for call in calls if ledger_purpose(call) == "generation"]
+        if any(ledger_purpose(call) == CONTEXTUAL_REVIEW_PURPOSE for call in calls):
+            record["reviewer_configuration"] = stack.get("reviewer_configuration")
+        recognized = all(ledger_purpose(call) is not None for call in calls)
+        aliases = {call.get("gateway_model") for call in generation}
+        succeeded = [call for call in generation if call.get("status") == "succeeded"]
+        if recognized and len(aliases) == 1 and succeeded:
             params = stack["models"].get(aliases.pop(), {})
-            record["model"], record["reasoning_effort"] = params.get("model"), params.get("reasoning_effort")
+            model, effort = params.get("model"), params.get("reasoning_effort")
+            if all(matches_model(call.get("model"), model) for call in succeeded) and all(
+                value == effort for call in generation for value in observed_efforts(call)
+            ):
+                record["model"], record["reasoning_effort"] = model, effort
     return record
 
 

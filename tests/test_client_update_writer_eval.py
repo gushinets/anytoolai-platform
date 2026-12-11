@@ -1914,3 +1914,79 @@ def test_unknown_prompt_revision_is_not_certified_by_matching_unknown_values(tmp
     runs[0]["prompt_sha256"] = prompt_hash
     write_rows(path / "runs.jsonl", runs)
     assert report_module.summarize(tmp_path)["status"] == "PENDING"
+
+_REVIEWER_CONFIG = {
+    "provider_policy_ref": "language_literal_review_v1",
+    "gateway_model": "anytoolai.language_review",
+    "model": "openai/gpt-6.1-terra", "reasoning_effort": "high",
+}
+_REVIEW_CALL = {
+    **_REVIEWER_CONFIG, "model": "gpt-6.1-terra", "status": "succeeded",
+    "metadata": {"call_purpose": "contextual_language_review",
+                 "litellm": {"deployment_reasoning_effort": "high"}},
+    "input_tokens": 5, "output_tokens": 2, "estimated_cost": 0.02,
+}
+_GEN_CALL = {
+    "model": "gpt-6-luna", "status": "succeeded", "metadata": {"reasoning_effort": "medium"},
+    "input_tokens": 10, "output_tokens": 7, "estimated_cost": 0.01,
+}
+
+
+@pytest.mark.parametrize(("generation", "review", "frozen", "status"), [
+    (_GEN_CALL, _REVIEW_CALL, _REVIEWER_CONFIG, "PASS"),
+    ({**_GEN_CALL, "metadata": {}, "call_purpose": None, "observed_reasoning_effort": "medium"},
+     {**_REVIEW_CALL, "metadata": {}, "call_purpose": "contextual_language_review",
+      "observed_reasoning_effort": "high"}, _REVIEWER_CONFIG, "PASS"),
+    (None, _REVIEW_CALL, _REVIEWER_CONFIG, "PENDING"),
+    (_GEN_CALL, _REVIEW_CALL, None, "PENDING"),
+    (_GEN_CALL, {**_REVIEW_CALL, "model": "unexpected"}, _REVIEWER_CONFIG, "PENDING"),
+    (_GEN_CALL, {**_REVIEW_CALL, "observed_reasoning_effort": "low"}, _REVIEWER_CONFIG, "PENDING"),
+    (_GEN_CALL, {**_REVIEW_CALL, "gateway_model": "other-group"}, _REVIEWER_CONFIG, "PENDING"),
+    (_GEN_CALL, {**_REVIEW_CALL, "provider_policy_ref": "other"}, _REVIEWER_CONFIG, "PENDING"),
+    (_GEN_CALL, {**_REVIEW_CALL, "status": "failed"}, _REVIEWER_CONFIG, "PENDING"),
+    (_GEN_CALL, {**_REVIEW_CALL, "call_purpose": "unknown"}, _REVIEWER_CONFIG, "PENDING"),
+    ({**_GEN_CALL, "metadata": {}, "observed_reasoning_effort": "high"},
+     _REVIEW_CALL, _REVIEWER_CONFIG, "FAIL"),
+])
+def test_reviewed_cuw_evidence_checks_each_role_against_its_own_configuration(
+    tmp_path, generation, review, frozen, status,
+):
+    run = {**record(), "provider_calls": [call for call in (generation, review) if call]}
+    with patch.object(eval_module, "evidence_problems", return_value=[]):
+        assert eval_module.evidence_status(run, tmp_path, reviewer=frozen)[0] == status
+
+
+def test_cuw_metrics_include_review_cost_and_tokens_without_inventing_retries():
+    run = {**record(), "provider_calls": [_GEN_CALL, _GEN_CALL, _REVIEW_CALL]}
+    metrics = report_module.measured_metrics([run], [], {"order": {"usable": 1}}, [run])
+    assert metrics["provider_retries"] == 1
+    assert metrics["provider_calls"] == len(run["provider_calls"])
+    for field in ("input_tokens", "output_tokens"):
+        assert metrics[field] == sum(call[field] for call in run["provider_calls"])
+    assert metrics["ledger_estimated_cost"] == pytest.approx(0.04)
+    assert metrics["cost_per_usable"] == metrics["ledger_estimated_cost"]
+
+@pytest.mark.parametrize("frozen", [False, True])
+def test_cuw_report_keeps_reviewed_evidence_pending_without_a_frozen_reviewer(tmp_path, frozen):
+    directory, runs = proved_report_experiment(tmp_path)
+    run, = runs
+    run["provider_calls"].append(_REVIEW_CALL)
+    write_rows(directory / "runs.jsonl", runs)
+    if frozen:
+        path = directory / "manifest.json"
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest["reviewer_configuration"] = _REVIEWER_CONFIG
+        for router in ("original_router", "router"):
+            manifest[router]["model_list"].append({
+                "model_name": _REVIEWER_CONFIG["gateway_model"], "litellm_params": {
+                    "model": _REVIEWER_CONFIG["model"],
+                    "reasoning_effort": _REVIEWER_CONFIG["reasoning_effort"],
+                },
+            })
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+    summary = report_module.summarize(tmp_path)
+    assert summary["status"] == ("PASS" if frozen else "PENDING")
+    series = summary["series"]["medium"]
+    assert series["provider_calls"] == len(run["provider_calls"])
+    assert series["provider_retries"] == 0
+    assert series["ledger_estimated_cost"] == pytest.approx(0.03)

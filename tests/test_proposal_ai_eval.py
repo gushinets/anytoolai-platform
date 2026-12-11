@@ -1316,3 +1316,90 @@ def test_unreadable_proposal_trace_is_missing_proof(tmp_path, capsys):
         assert proposal_ai_eval.main(["accept", "--suite", str(suite)]) == 1
     out = capsys.readouterr().out
     assert out.startswith("# Suite t: PENDING") and "browser artifact unreadable" in out
+
+_GENERATION = {
+    "provider_policy_ref": "default_text_generation_v1", "gateway_model": "anytoolai.default_text",
+    "model": "gpt-6-luna", "status": "succeeded", "estimated_cost": 0.01,
+    "metadata": {"litellm": {"deployment_reasoning_effort": "high"}},
+}
+_REVIEW = {
+    "provider_policy_ref": "language_literal_review_v1",
+    "gateway_model": "anytoolai.language_review",
+    "model": "gpt-6.1-terra", "status": "succeeded", "estimated_cost": 0.02,
+    "metadata": {"call_purpose": "contextual_language_review",
+                 "litellm": {"deployment_reasoning_effort": "medium"}},
+}
+_REVIEW_CONFIG = {"provider_policy_ref": "language_literal_review_v1",
+                  "gateway_model": "anytoolai.language_review", "model": "openai/gpt-6.1-terra",
+                  "reasoning_effort": "medium"}
+
+
+@pytest.mark.parametrize(("calls", "confirmed"), [
+    ([_GENERATION], True),
+    ([_GENERATION, _GENERATION, _REVIEW], True),
+    ([_GENERATION, {**_GENERATION, "call_purpose": None}], True),
+    ([_GENERATION, {**_GENERATION, "gateway_model": "other-policy"}], False),
+    ([_GENERATION, {**_GENERATION, "model": "other-model"}], False),
+    ([_GENERATION, {**_GENERATION, "observed_reasoning_effort": "low"}], False),
+    ([_GENERATION, {**_GENERATION, "call_purpose": "unknown-role"}], False),
+    ([_GENERATION, {**_REVIEW, "call_purpose": "generation"}], False),
+    ([_REVIEW], False),
+    ([], False),
+])
+def test_collector_attributes_only_proven_generation_and_keeps_all_charges(calls, confirmed):
+    args = SimpleNamespace(series="test", api_url="http://local", timeout=1, compose_project="dev")
+    model = "openai/gpt-6-luna"
+    stack = {"prompt_sha256": {}, "models": {
+        "anytoolai.default_text": {"model": model, "reasoning_effort": "high"}
+    }, "reviewer_configuration": _REVIEW_CONFIG}
+    responses = [{"guest_id": "guest"}, {"scenario_session_id": "scenario_session_a"},
+                 {"status": "completed", "result_artifact_id": "out"}, {"output": {"text": TEXT}}]
+    with (
+        patch.object(proposal_ai_eval, "_request", side_effect=responses),
+        patch.object(proposal_ai_eval, "read_provider_calls", return_value=calls),
+        patch.object(proposal_ai_eval, "_git_state", return_value={}),
+    ):
+        run = proposal_ai_eval.run_once(args, ORDER, 1, stack)
+    assert run["model"] == (model if confirmed else None)
+    assert run["reasoning_effort"] == ("high" if confirmed else None)
+    assert run["provider_calls"] == calls
+    assert run["estimated_cost"] == (sum(row["estimated_cost"] for row in calls) if calls else None)
+    if _REVIEW in calls:
+        assert run["reviewer_configuration"] == _REVIEW_CONFIG
+
+
+def test_legacy_worker_without_live_profile_still_has_generation_snapshot():
+    router = {"model_list": [{"model_name": "gen", "litellm_params": {"model": "selected"}}]}
+    missing = proposal_ai_eval.subprocess.CalledProcessError(1, "cat")
+    with patch.object(proposal_ai_eval, "_docker", side_effect=[
+        "abc prompt.md", json.dumps(router), json.dumps({"provider_policies": []}), missing,
+    ]):
+        stack = proposal_ai_eval.read_stack("dev")
+    assert stack == {
+        "prompt_sha256": {"prompt.md": "abc"},
+        "models": {"gen": {"model": "selected", "reasoning_effort": None}},
+        "reviewer_configuration": None,
+    }
+
+
+def test_proposal_ledger_exports_only_needed_metadata_projections():
+    row = {"created_at": "now", "gateway_model": "review",
+           "call_purpose": "contextual_language_review",
+           "observed_reasoning_effort": "medium", "estimated_cost": 0.01}
+    with patch.object(proposal_ai_eval, "_docker", return_value=json.dumps([row])) as docker:
+        calls = proposal_ai_eval.read_provider_calls("dev", "scenario_session_a")
+    assert calls == [{key: value for key, value in row.items() if key != "created_at"}]
+    query = docker.call_args.args[-1]
+    assert "metadata ->> 'call_purpose' AS call_purpose" in query
+    assert "AS observed_reasoning_effort" in query
+
+
+@pytest.mark.parametrize(("config", "status"), [
+    (None, "PENDING"), ({**_REVIEW_CONFIG, "reasoning_effort": "wrong"}, "PENDING"),
+    (_REVIEW_CONFIG, "PASS"),
+])
+def test_proposal_judgment_requires_frozen_reviewer_proof(config, status):
+    run = make_run("reviewed", provider_calls=[_GENERATION, _REVIEW], reviewer_configuration=config)
+    approved = {c["id"]: "yes" for c in proposal_ai_eval.criteria_for(ORDER, run)}
+    verdicts = proposal_ai_eval.latest_verdicts(decide(run, approved))
+    assert proposal_ai_eval.judge_run(run, ORDER, verdicts)["status"] == status
