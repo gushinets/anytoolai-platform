@@ -798,6 +798,7 @@ def test_every_part_of_the_answer_is_checked_for_its_language(tmp_path: Path, ca
                                  "de botigues en línia per a les petites empreses."),
     ("profile_language", "af", "Geen ervaring met die ontwerp van webwerwe vir die maatskappy "
                                  "word in die profiel genoem."),
+    ("profile_language", "no-NO", "Erfaring med de aktuelle verktøyene for webutvikling er ikke nevnt i profilen."),
 ])
 def test_unmodeled_gap_language_needs_a_human_verdict(tmp_path, capsys, setting, locale, description):
     order = {**ORDER, setting: locale}

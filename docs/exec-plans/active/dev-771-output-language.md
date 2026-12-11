@@ -1361,3 +1361,5 @@ Exercise the ProposalAI acceptance command with the reported Bulgarian gap, both
 Both Bulgarian gap cases initially failed with a wrong-language verdict. After the change the CLI reports pending until a reviewer answers, passes on confirmation, and fails on rejection. A separately detected English gap still fails against a Bulgarian target. Both product evaluation suites passed all 560 tests, including their historical acceptance fixtures.
 
 Independent review reproduced the same false rejection for Catalan and Afrikaans gaps. The Latin word lists cover seven languages. For another Latin target, a same-script guess now requires the existing manual verdict. Tests retain the Cyrillic-versus-Latin mismatch controls in both directions.
+
+The runtime accepts Norwegian `no` alongside `nb` and `nn`. Checking only the Latin codes enumerated by Lingua omitted this alias. The acceptance command now asks for confirmation on `no-NO`, and the regression covers both human answers.
