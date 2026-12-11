@@ -268,7 +268,7 @@ type BootState =
  * screen re-renders in the new language when the UI locale changes (`host.errors.<reason>`). */
 type RetryReason = "startFailed" | "paidAccessUnavailable" | "timeout" | "connectionLost" | "tryAgain" | "quotaCapacityReserved" | "storageUnavailable" | "savedOperationPending";
 
-type Phase<R> =
+type Phase<R, K extends PropertyKey> =
   | { kind: "idle" }
   | { kind: "submitting" }
   | { kind: "running"; scenarioSessionId: string }
@@ -283,7 +283,7 @@ type Phase<R> =
    * same artifact, it never starts a new scenario run (see `fetchResult`/`handleRetryResult`).
    */
   | { kind: "result-fetch-error"; scenarioSessionId: string; resultArtifactId: string; checkpointId: string | null }
-  | { kind: "unknown-error"; inputError?: ScenarioSession["inputError"] };
+  | { kind: "unknown-error"; inputError?: ScenarioSession["inputError"]; correctionField?: K };
 
 /**
  * The shared, product-neutral web product runtime: guest identity + runtime config + advisory
@@ -436,7 +436,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     }
     return errors;
   });
-  const [phase, setPhase] = useState<Phase<R>>({ kind: "idle" });
+  const [phase, setPhase] = useState<Phase<R, keyof V>>({ kind: "idle" });
   const quotaExhausted = quotaSnapshot.status === "exhausted" || (quotaAdmission === null && phase.kind === "quota-exhausted");
   // Ambiguous/accepted retries retain timing; a definite rejection lets the next start reset it.
   const [runStartedAtMs, setRunStartedAtMs] = useState<number | null>(null);
@@ -1025,9 +1025,14 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       rejectedInputRef.current = rejected;
       onVisitFormChange?.({ rejectedInput: rejectedInputRef.current });
       liveValidationFieldsRef.current.add(correction.field);
-      setFieldErrors(liveFieldErrors(valuesRef.current));
-      pendingErrorFocusRef.current = () => activeScenarioSessionIdRef.current === scenarioSessionId;
-      setPhase({ kind: "idle" });
+      const errors = liveFieldErrors(valuesRef.current);
+      setFieldErrors(errors);
+      if (errors[correction.field]?.code === "language_source_unresolved") {
+        pendingErrorFocusRef.current = () => activeScenarioSessionIdRef.current === scenarioSessionId;
+        setPhase({ kind: "idle" });
+      } else {
+        setPhase({ kind: "unknown-error", inputError, correctionField: correction.field });
+      }
       return;
     }
     setPhase({ kind: "unknown-error", inputError });
@@ -1651,6 +1656,8 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       error = <ErrorState message={th(`errors.${phase.reason}`, { product: title })} onRetry={identityUnavailable && !attachActiveRef.current ? undefined : handleRetry} embedded />;
       break;
     case "unknown-error":
+      // Restoring the rejected values makes the same guidance visible on its field again.
+      if (phase.correctionField !== undefined && fieldErrors[phase.correctionField]?.code === "language_source_unresolved") break;
       error = phase.inputError === "language_source_unresolved"
         ? <ErrorState message={th("errors.languageSourceUnresolved")} embedded />
         : <ErrorState message={tp(`${definition.messageScope}.runFailed`)} onRetry={() => setPhase({ kind: "idle" })} embedded />;

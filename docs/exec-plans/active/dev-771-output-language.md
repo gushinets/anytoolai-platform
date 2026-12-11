@@ -1367,3 +1367,7 @@ The runtime accepts Norwegian `no` alongside `nb` and `nn`. Checking only the La
 The agreed offline acceptance rule supersedes the script-based exceptions above. For each proposal or gap with a known target, use the existing automatic checks for Russian and the seven languages with word lists. Every other target requires a human language verdict, even when the text uses a different script. Exercise the reported Greek example, mixed paragraphs, and independent gap checks, then replay the historical ProposalAI series.
 
 When a suite omits the gap language, ask the reviewer to compare delivered descriptions with the freelancer positioning. An empty gap list requires no language decision for gaps.
+
+### Paid recovery with a different visible draft
+
+Keep the restored request as the source of a terminal language rejection. Show inline guidance when its field on the visible form still matches the rejected input. Otherwise show the existing localized failure message and preserve the draft. Check missing, edited and matching drafts, including editing back to the rejected values. The paid ProposalAI component tests reproduced two silent failures before the fix and passed all three cases afterward.
