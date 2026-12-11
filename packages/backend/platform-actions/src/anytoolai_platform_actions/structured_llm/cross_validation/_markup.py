@@ -9,6 +9,7 @@ from typing import Any
 from anytoolai_platform_core.common.authored_text import has_authored_text
 from markdown_it import MarkdownIt
 from markdown_it.common.utils import unescapeAll
+from markdown_it.token import Token
 
 from ._css import (
     collect_css_symbols,
@@ -552,6 +553,21 @@ def _disallowed_list_tokens(tokens: list[Any]) -> bool:
     return False
 
 
+def _preserve_ordered_list_numbers(blocks: list[Token]) -> None:
+    # HTML numbers each item from the preceding one unless li[value] overrides it.
+    next_ordinals: list[int] = []
+    for token in blocks:
+        if token.type == "ordered_list_open":
+            next_ordinals.append(int(token.attrs.get("start", 1)))
+        elif token.type == "ordered_list_close":
+            next_ordinals.pop()
+        elif token.type == "list_item_open" and token.info:
+            ordinal = int(token.info)
+            if ordinal != next_ordinals[-1]:
+                token.attrSet("value", ordinal)
+            next_ordinals[-1] = ordinal + 1
+
+
 def prepare_paragraphs_and_lists(output: dict[str, Any], *, text_format: str) -> dict[str, Any]:
     # The model supplies literal text and CommonMark list markers. Protect literal escapes,
     # entities and arithmetic before parsing so formatting cannot change payment details.
@@ -565,6 +581,7 @@ def prepare_paragraphs_and_lists(output: dict[str, Any], *, text_format: str) ->
     if too_deep or env.get("references") or _disallowed_list_tokens(list(_flatten_tokens(blocks))):
         raise _cross_validation_error("return_only_plain_paragraphs_and_numbered_or_bulleted_lists")
     if text_format == "html":
+        _preserve_ordered_list_numbers(blocks)
         rendered = _HTML_RENDERER.renderer.render(blocks, _HTML_RENDERER.options, env)
         source = rendered.removesuffix("\n")
     return {**output, "text": source}

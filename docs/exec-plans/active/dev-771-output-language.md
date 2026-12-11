@@ -1307,3 +1307,9 @@ Semantic attempts and final persistence prepare the same canonical text from the
 The API/worker regression starts a Prepaid job with a 160-character limit. Its first response has 159 characters and produces 178 characters of HTML or 163 characters of Markdown. The recorded second generation either supplies a shorter message or exhausts the validation budget. The success case compares the action artifact, workflow artifact and repeated result API reads; the failure case verifies absence of a published result. The formatted-result web test also exercises copying the canonical string.
 
 Verification: 4,879 backend regression tests passed; the 25 PostgreSQL-only cases were skipped because the maintenance database URL was unavailable. The expanded HTML/Markdown length matrix separately passed all four cases. All 249 architecture tests, the web component's formatted-result copy test, config/architecture/docs validation and generated-doc checks passed. Workflow runs used the real API, worker and SQLite with controlled provider responses.
+
+### Prepaid HTML agreement clause numbers
+
+Preserve the parsed ordinal of each ordered list item during HTML serialization. Verify gaps, repeated and decreasing ordinals, nested and sequential lists, and the final character limit through the Prepaid API and worker.
+
+The Prepaid workflow ran with SQLite and controlled provider responses. For clauses 1 and 3, the result API returned the exact 204-character HTML including `<li value="3">` at a limit of 204. At 203 the worker exhausted validation retries and published no artifact. The adjacent backend suites passed 1,200 tests. Fourteen PostgreSQL matrix cases were skipped because the test database URL was unset. The web formatted-result copy test also passed.

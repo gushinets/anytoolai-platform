@@ -468,6 +468,23 @@ def test_paragraph_list_delivery_preserves_literal_text_and_list_start() -> None
     ]
 
 
+@pytest.mark.parametrize(("body", "items"), [
+    ("0) Zero\n3) Jump\n4) Next\n2) Back\n2) Repeat", [
+        "<li>Zero</li>", '<li value="3">Jump</li>', "<li>Next</li>",
+        '<li value="2">Back</li>', '<li value="2">Repeat</li>',
+    ]),
+    ("1. Deposit\n   - First\n     1. Fee\n     4. Tax\n   - Second\n2. Balance\n4. End", [
+        "<li>Deposit", "<li>First", "<li>Fee</li>", '<li value="4">Tax</li>',
+        "<li>Second</li>", "<li>Balance</li>", '<li value="4">End</li>',
+    ]),
+])
+def test_clause_numbers_in_formatted_lists(body, items):
+    output = {"text": body}
+    html = prepare_paragraphs_and_lists(output, text_format="html")["text"]
+    assert [line for line in html.splitlines() if line.startswith("<li")] == items
+    assert prepare_paragraphs_and_lists(output, text_format="markdown") == output
+
+
 def test_paragraph_list_delivery_rejects_truncated_nested_lists() -> None:
     body = "\n".join("  " * depth + "- payment" for depth in range(60))
     with pytest.raises(StructuredOutputValidationError):

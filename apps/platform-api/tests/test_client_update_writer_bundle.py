@@ -1449,6 +1449,33 @@ def test_prepaid_publishes_only_backend_formatted_paragraphs_and_lists(
         "tone": "neutral",
         "constraints": {"language": language, "output_format": format},
     }
+    _assert_prepaid_workflow_delivery(app, request_platform_api, session_factory, tmp_path,
+                                      payload, text, expected)
+
+
+@pytest.mark.parametrize("below_limit", [False, True], ids=["exact-fit", "one-over"])
+def test_prepaid_html_preserves_clause_numbers_within_delivery_limit(
+    app, request_platform_api, session_factory, tmp_path, below_limit,
+):
+    intro = "Please follow agreement clauses 1 and 3."
+    deposit = "Please pay the 15 000 RUB deposit before work starts."
+    balance = "Please pay the balance after we deliver the final PDF and PPTX."
+    text = f"{intro}\n\n1. {deposit}\n3. {balance}"
+    html = f'<p>{intro}</p>\n<ol>\n<li>{deposit}</li>\n<li value="3">{balance}</li>\n</ol>'
+    limit = len(html) - 1 if below_limit else len(html)
+    assert len(html.replace(' value="3"', "")) < limit
+    payload = {
+        "billing_context": {"notes": text, "amount": "15 000 RUB"},
+        "tone": "neutral",
+        "constraints": {"language": "en", "output_format": "html", "max_length": limit},
+    }
+    _assert_prepaid_workflow_delivery(app, request_platform_api, session_factory, tmp_path,
+                                      payload, text, None if below_limit else html)
+
+
+def _assert_prepaid_workflow_delivery(
+    app, request_platform_api, session_factory, tmp_path, payload, text, expected,
+):
     response = asyncio.run(request_platform_api(
         app, "POST",
         "/v1/products/client_update_writer/scenarios/client_update_writer.prepaid_request_v1/start",
