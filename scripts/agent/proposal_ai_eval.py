@@ -131,6 +131,9 @@ _OTHER_CYRILLIC_TARGETS = {
     lang.iso_code_639_1.name.lower() for lang in Language.all_with_cyrillic_script()
     if lang != Language.RUSSIAN
 }
+_OTHER_LATIN_TARGETS = {
+    lang.iso_code_639_1.name.lower() for lang in Language.all_with_latin_script()
+} - _FUNCTION_WORDS.keys()
 
 
 def detect_language(text: str, min_words: int = 20, *, expected: str | None = None) -> str | None:
@@ -140,6 +143,8 @@ def detect_language(text: str, min_words: int = 20, *, expected: str | None = No
         if expected in _OTHER_CYRILLIC_TARGETS or OTHER_CYRILLIC.search(text.lower()):
             return None
         return "ru"
+    if expected in _OTHER_LATIN_TARGETS:
+        return None
     words = re.findall(r"[^\W\d_]+", text.lower())
     if len(words) < min_words:
         return None

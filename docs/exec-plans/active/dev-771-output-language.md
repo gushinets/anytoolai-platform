@@ -1359,3 +1359,5 @@ On both the merge base and the reviewed head, the offline ProposalAI detector la
 Exercise the ProposalAI acceptance command with the reported Bulgarian gap, both an explicit profile language and the historical suite expectation. Keep the body and gap targets independent. Use the existing manual language criterion when a script-only Russian guess cannot rule out the requested Cyrillic language. Recheck legacy fixtures, explicit mismatches and both answers to the manual question.
 
 Both Bulgarian gap cases initially failed with a wrong-language verdict. After the change the CLI reports pending until a reviewer answers, passes on confirmation, and fails on rejection. A separately detected English gap still fails against a Bulgarian target. Both product evaluation suites passed all 560 tests, including their historical acceptance fixtures.
+
+Independent review reproduced the same false rejection for Catalan and Afrikaans gaps. The Latin word lists cover seven languages. For another Latin target, a same-script guess now requires the existing manual verdict. Tests retain the Cyrillic-versus-Latin mismatch controls in both directions.

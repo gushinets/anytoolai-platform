@@ -791,11 +791,18 @@ def test_every_part_of_the_answer_is_checked_for_its_language(tmp_path: Path, ca
     assert code == 0, out
 
 
-@pytest.mark.parametrize("target", [{"profile_language": "bg-BG"}, {"expect_gaps_language": "bg"}])
-def test_bulgarian_gap_needs_a_human_language_verdict(tmp_path, capsys, target):
-    order = {**ORDER, **target}
-    run = make_run("bg-gap", input=proposal_ai_eval.case_input(order))
-    run["output"]["gaps"] = [{"description": "Няма данни за опит с платформата за онлайн магазини."}]
+@pytest.mark.parametrize(("setting", "locale", "description"), [
+    ("profile_language", "bg-BG", "Няма данни за опит с платформата за онлайн магазини."),
+    ("expect_gaps_language", "bg", "Няма данни за опит с платформата за онлайн магазини."),
+    ("profile_language", "ca", "No hi ha informació sobre l'experiència en el desenvolupament "
+                                 "de botigues en línia per a les petites empreses."),
+    ("profile_language", "af", "Geen ervaring met die ontwerp van webwerwe vir die maatskappy "
+                                 "word in die profiel genoem."),
+])
+def test_unmodeled_gap_language_needs_a_human_verdict(tmp_path, capsys, setting, locale, description):
+    order = {**ORDER, setting: locale}
+    run = make_run("unverified-gap", input=proposal_ai_eval.case_input(order))
+    run["output"]["gaps"] = [{"description": description}]
     program = [{"series": run["series"], "cases": [order["id"]], "attempts": 1,
                 "min_usable": 1, "reasoning_effort": "medium"}]
     for answer, expected in [(None, "PENDING"), ("yes", "PASS"), ("no", "FAIL")]:
@@ -805,7 +812,9 @@ def test_bulgarian_gap_needs_a_human_language_verdict(tmp_path, capsys, target):
         assert report.startswith(f"# Suite t: {expected}"), report
         assert code == (0 if expected == "PASS" else 1)
 
-    run["output"]["gaps"].append({"description": "The profile does not mention this skill."})
+    other_script = ("The profile does not mention this skill." if locale.startswith("bg")
+                    else "В профиле не указан опыт работы с этой платформой.")
+    run["output"]["gaps"].append({"description": other_script})
     assert proposal_ai_eval.formal_checks(run, order)["wrong_gaps_language"]
 
 
