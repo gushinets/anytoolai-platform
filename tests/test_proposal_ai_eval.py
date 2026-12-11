@@ -791,6 +791,35 @@ def test_every_part_of_the_answer_is_checked_for_its_language(tmp_path: Path, ca
     assert code == 0, out
 
 
+@pytest.mark.parametrize("target", [{"profile_language": "bg-BG"}, {"expect_gaps_language": "bg"}])
+def test_bulgarian_gap_needs_a_human_language_verdict(tmp_path, capsys, target):
+    order = {**ORDER, **target}
+    run = make_run("bg-gap", input=proposal_ai_eval.case_input(order))
+    run["output"]["gaps"] = [{"description": "Няма данни за опит с платформата за онлайн магазини."}]
+    program = [{"series": run["series"], "cases": [order["id"]], "attempts": 1,
+                "min_usable": 1, "reasoning_effort": "medium"}]
+    for answer, expected in [(None, "PENDING"), ("yes", "PASS"), ("no", "FAIL")]:
+        answers = YES if answer is None else {**YES, "language-confirmed": answer}
+        code, report = run_accept(tmp_path, [run], decide(run, answers, order), capsys,
+                                  program=program, orders=[order])
+        assert report.startswith(f"# Suite t: {expected}"), report
+        assert code == (0 if expected == "PASS" else 1)
+
+    run["output"]["gaps"].append({"description": "The profile does not mention this skill."})
+    assert proposal_ai_eval.formal_checks(run, order)["wrong_gaps_language"]
+
+
+def test_bulgarian_body_and_paragraphs_are_checked_separately_from_english_gaps():
+    order = {**ORDER, "expect_language": "bg-BG"}
+    body = "Можем да направим онлайн магазин за вашия проект и да подготвим план за работа."
+    gaps = [{"description": "The profile does not mention this skill."}]
+    checks = proposal_ai_eval.check_proposal(body, gaps, order, PROFILE_EN)
+    assert checks["language_unverified"] and not checks["wrong_language"]
+    assert not checks["wrong_gaps_language"]
+    mixed = " ".join([body] * 5) + "\n\n" + TEXT
+    assert proposal_ai_eval.check_proposal(mixed, gaps, order, PROFILE_EN)["wrong_language"]
+
+
 def test_an_api_result_or_a_web_form_error_never_satisfies_a_web_form_group(tmp_path: Path, capsys) -> None:
     # the server answered after the form gave up (74 s against a 60 s limit): a failure, not a success
     late = [make_run(f"r{i}", attempt=i + 1, origin={**make_run(f"r{i}")["origin"], "ui_outcome": "error", "ui_latency_ms": 60000}) for i in range(3)]

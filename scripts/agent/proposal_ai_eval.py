@@ -73,6 +73,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import re2
+from lingua import Language
 
 from anytoolai_platform_actions.structured_llm.cross_validation.persuasive_text import numbers_absent_from_context
 from anytoolai_platform_core.providers.models import CONTEXTUAL_REVIEW_PURPOSE
@@ -125,14 +126,20 @@ _FUNCTION_WORDS = {
 OTHER_CYRILLIC = re.compile(r"[іїєґўјљњћђџѓќѕ]|ъ(?![еёюя])|\bще\b")
 
 
-def detect_language(text: str, min_words: int = 20) -> str | None:
-    """`ru` for a mainly Cyrillic text, otherwise the language whose function words lead clearly;
-    None when no language leads clearly (the caller reports it as unverified, never as correct)."""
+# The heuristic has no positive word evidence for these languages.
+_OTHER_CYRILLIC_TARGETS = {
+    lang.iso_code_639_1.name.lower() for lang in Language.all_with_cyrillic_script()
+    if lang != Language.RUSSIAN
+}
+
+
+def detect_language(text: str, min_words: int = 20, *, expected: str | None = None) -> str | None:
+    """Return a language guess, or None when the expected language needs human confirmation."""
     if _cyrillic_share(text) > 0.5:
-        # Russian unless a mark of another Cyrillic language shows: Ukrainian/Belarusian і ї є ґ ў, Serbian
-        # and Macedonian ј љ њ ћ ђ џ ѓ ќ ѕ, Bulgarian ъ before a consonant ("във", "бъдат") or "ще".
-        # ponytail: letter marks only; a Bulgarian passage without ъ or "ще" still reads as Russian.
-        return None if OTHER_CYRILLIC.search(text.lower()) else "ru"
+        # A Russian guess based only on script cannot disprove a Bulgarian or other Cyrillic target.
+        if expected in _OTHER_CYRILLIC_TARGETS or OTHER_CYRILLIC.search(text.lower()):
+            return None
+        return "ru"
     words = re.findall(r"[^\W\d_]+", text.lower())
     if len(words) < min_words:
         return None
@@ -157,17 +164,19 @@ def check_proposal(
     order's own (an explicit `language`). A language the detector cannot tell apart is reported as
     `language_unverified`, never as correct."""
     lines = [line for line in text.splitlines() if line.strip()]
-    language = detect_language(text)
     expected = (expect_language or order["expect_language"]).split("-")[0]
+    language = detect_language(text, expected=expected)
     # every passage, not only the whole: a Russian body with an English paragraph is not Russian
     # a long passage the detector cannot tell (a Bulgarian paragraph in a Russian text) goes to the human
     passages = [
-        detect_language(passage, PASSAGE_MIN_WORDS)
+        detect_language(passage, PASSAGE_MIN_WORDS, expected=expected)
         for passage in re.split(r"\n\s*\n", text)
         if len(re.findall(r"[^\W\d_]+", passage)) >= PASSAGE_MIN_WORDS
     ]
     gap_expected = _expected_gaps_language(order, profile_language)
-    gap_languages = [detect_language(gap["description"], GAP_MIN_WORDS) for gap in gaps] if gap_expected else []
+    gap_languages = [
+        detect_language(gap["description"], GAP_MIN_WORDS, expected=gap_expected) for gap in gaps
+    ] if gap_expected else []
     return {
         "wrong_language": any(found not in (None, expected) for found in [language, *passages]),
         "wrong_gaps_language": any(found not in (None, gap_expected) for found in gap_languages),

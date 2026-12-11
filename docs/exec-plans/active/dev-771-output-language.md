@@ -1353,3 +1353,9 @@ Keep the queue drain that protects jobs admitted against the previous workflow s
 The original rollout check protected queued input such as `km-KH`, admitted by the previous API but rejected by the new registry. During recovery the runner starts only the existing worker by container ID if there is nonterminal work. An isolated Compose reproduction with PostgreSQL 18 and a test worker first timed out with a queued job, then drained that job with the same container and left the API and worker stopped before candidate startup. Sixty focused runner tests passed.
 
 On both the merge base and the reviewed head, the offline ProposalAI detector labels “Няма данни за опит с платформата за онлайн магазини.” as Russian. The base already flagged this as a wrong-language gap for an explicit evaluation expectation of Bulgarian. DEV-771 also applies the check to the profile language selected in the input. Replaying the same output with Terra and Sol model names gave identical formal verdicts. This limitation belongs to the evaluator and persists across model switches.
+
+### Manual confirmation for ambiguous Cyrillic evaluation output
+
+Exercise the ProposalAI acceptance command with the reported Bulgarian gap, both an explicit profile language and the historical suite expectation. Keep the body and gap targets independent. Use the existing manual language criterion when a script-only Russian guess cannot rule out the requested Cyrillic language. Recheck legacy fixtures, explicit mismatches and both answers to the manual question.
+
+Both Bulgarian gap cases initially failed with a wrong-language verdict. After the change the CLI reports pending until a reviewer answers, passes on confirmation, and fails on rejection. A separately detected English gap still fails against a Bulgarian target. Both product evaluation suites passed all 560 tests, including their historical acceptance fixtures.
