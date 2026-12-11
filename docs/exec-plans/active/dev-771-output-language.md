@@ -1341,3 +1341,5 @@ Collect the worker's prompt and verdict schema fingerprint for reviewed sessions
 In four isolated containers using the Spanish live run's worker image, the original and repeated probes returned the same digest. Changing only the reviewer instructions and changing only the verdict schema each produced a different digest. The ProposalAI acceptance command and Client Update Writer report reject both types of mixed evidence. The latter also rejects resuming the original collection against either changed definition.
 
 A three-attempt report with two deliveries and one UI failure also needs the failed attempt's reviewer revision when adjudication ran. With that evidence the original two-of-three threshold applies. Without it the report remains pending. Generation-only failures retain their original treatment.
+
+Independent review reproduced a false pass when a failed delivery claimed the frozen reviewer but its physical call contradicted the model or effort. The report now checks the call's recorded policy, routing alias, model, effort and purpose for undelivered attempts too. An attributable transport failure still counts as a failed delivery.

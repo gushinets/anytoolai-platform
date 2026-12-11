@@ -2059,8 +2059,13 @@ def test_cuw_report_and_resume_bind_reviewed_runs_to_worker_definitions(tmp_path
         assert report_module.summarize(tmp_path)["status"] == "PASS"
 
 
-@pytest.mark.parametrize("proof", ["absent", "legacy", "verified", "generation-only"])
-def test_failed_ui_attempt_still_requires_its_reviewer_revision_for_series_pass(tmp_path, proof):
+@pytest.mark.parametrize(("proof", "expected"), [
+    ("absent", "PENDING"), ("legacy", "PENDING"), ("verified", "PASS"),
+    ("generation-only", "PASS"), ("model", "PENDING"), ("gateway_model", "PENDING"),
+    ("provider_policy_ref", "PENDING"), ("wrong-effort", "PENDING"), ("no-effort", "PENDING"),
+    ("verified-transport-failure", "PASS"), ("conflicting-purpose", "PENDING"),
+])
+def test_failed_ui_attempt_still_requires_reviewer_evidence_for_series_pass(tmp_path, proof, expected):
     directory, runs = proved_report_experiment(tmp_path, repeats=3, minimum=2)
     manifest_path = directory / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -2076,11 +2081,23 @@ def test_failed_ui_attempt_still_requires_its_reviewer_revision_for_series_pass(
     failed = runs[-1]
     failed.update(output=None, output_sha256=eval_module.digest(None), visible_text=None)
     failed["origin"]["ui_outcome"] = "error"
+    call = deepcopy(_REVIEW_CALL)
+    if proof in {"model", "gateway_model", "provider_policy_ref"}:
+        call[proof] = "unexpected"
+    elif proof in {"wrong-effort", "no-effort"}:
+        call["metadata"] = {"call_purpose": "contextual_language_review"}
+        if proof == "wrong-effort":
+            call["metadata"]["reasoning_effort"] = "low"
+    elif proof == "conflicting-purpose":
+        call["call_purpose"] = "generation"
+    elif proof == "verified-transport-failure":
+        call.update(status="timed_out", model=reviewer["gateway_model"])
     if proof != "generation-only":
-        failed["provider_calls"].append(_REVIEW_CALL)
-    if proof in {"legacy", "verified"}:
+        failed["provider_calls"].append(call)
+    if proof not in {"absent", "generation-only"}:
         failed["reviewer_configuration"] = reviewer
     write_rows(directory / "runs.jsonl", runs)
     summary = report_module.summarize(tmp_path)
-    assert summary["status"] == ("PASS" if proof in {"verified", "generation-only"} else "PENDING")
+    assert summary["status"] == expected
+    assert summary["series"]["medium"]["observations_complete"] == (expected == "PASS")
     assert summary["series"]["medium"]["groups"]["case"]["usable"] == 2

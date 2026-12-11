@@ -733,7 +733,7 @@ def matches_model(actual: object, expected: object) -> bool:
     )
 
 
-def generation_model_matches(call: dict, alias: str, model: str | None) -> bool:
+def ledger_model_matches(call: dict, alias: str, model: str | None) -> bool:
     if not model:
         return False
     if call.get("status") == "succeeded":
@@ -790,12 +790,9 @@ def reviewer_matches_plan(observed: dict | None, declared: dict) -> bool:
     )
 
 
-def has_reviewer_definition(configuration: dict | None) -> bool:
-    revision = configuration.get("definition_sha256") if isinstance(configuration, dict) else None
-    return isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{64}", revision) is not None
-
-
-def reviewer_problems(calls: list[dict], configuration: dict | None) -> list[str]:
+def reviewer_problems(
+    calls: list[dict], configuration: dict | None, *, require_success: bool = True,
+) -> list[str]:
     if any(ledger_purpose(call) is None for call in calls):
         return ["unrecognized or conflicting provider call purpose"]
     reviews = [call for call in calls if ledger_purpose(call) == CONTEXTUAL_REVIEW_PURPOSE]
@@ -806,15 +803,16 @@ def reviewer_problems(calls: list[dict], configuration: dict | None) -> list[str
         return ["successful generation provider call missing"]
     if not valid_reviewer_configuration(configuration):
         return ["frozen contextual reviewer configuration missing"]
-    if not has_reviewer_definition(configuration):
+    revision = configuration.get("definition_sha256")
+    if not isinstance(revision, str) or not re.fullmatch(r"[a-f0-9]{64}", revision):
         return ["contextual reviewer definition revision missing or malformed"]
     for call in reviews:
         efforts = observed_efforts(call)
         if (
-            call.get("status") != "succeeded"
+            (require_success and call.get("status") != "succeeded")
             or call.get("provider_policy_ref") != configuration["provider_policy_ref"]
             or call.get("gateway_model") != configuration["gateway_model"]
-            or not matches_model(call.get("model"), configuration["model"])
+            or not ledger_model_matches(call, configuration["gateway_model"], configuration["model"])
             or not efforts or any(effort != configuration["reasoning_effort"] for effort in efforts)
         ):
             return ["contextual reviewer ledger does not confirm the frozen configuration"]
@@ -909,7 +907,7 @@ def run_once(args: argparse.Namespace, order: dict, attempt: int, stack: dict | 
             # A failed transport records its requested alias rather than a response model.
             if all(
                 all(call.get(key) == value for key, value in selected.items())
-                and generation_model_matches(call, alias, model)
+                and ledger_model_matches(call, alias, model)
                 and all(value == effort for value in observed_efforts(call))
                 for call in generation
             ):
