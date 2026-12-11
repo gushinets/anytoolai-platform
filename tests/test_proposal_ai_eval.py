@@ -1403,3 +1403,28 @@ def test_proposal_judgment_requires_frozen_reviewer_proof(config, status):
     approved = {c["id"]: "yes" for c in proposal_ai_eval.criteria_for(ORDER, run)}
     verdicts = proposal_ai_eval.latest_verdicts(decide(run, approved))
     assert proposal_ai_eval.judge_run(run, ORDER, verdicts)["status"] == status
+
+def test_worker_snapshot_retains_only_unambiguous_model_settings():
+    entries = [
+        {"model_name": "gen", "litellm_params": {"model": "one", "reasoning_effort": "high"}},
+        {"model_name": "gen", "litellm_params": {"model": "another", "reasoning_effort": "low"}},
+        {"model_name": "review", "litellm_params": {
+            "model": "reviewer", "reasoning_effort": "medium", "api_key": "private",
+        }},
+    ]
+    policies = {"provider_policies": [
+        {"provider_policy_ref": "gen-policy",
+         "metadata": {"contextual_review_policy_ref": "check"}},
+        {"provider_policy_ref": "check", "model": "review"},
+    ]}
+    profile = {"enabled_products": {"proposal_ai": {"provider_policy_ref": "gen-policy"}}}
+    with patch.object(proposal_ai_eval, "_docker", side_effect=[
+        "abc prompt.md", json.dumps({"model_list": entries}), json.dumps(policies),
+        json.dumps(profile),
+    ]):
+        stack = proposal_ai_eval.read_stack("live")
+    assert stack["models"] == {"review": {"model": "reviewer", "reasoning_effort": "medium"}}
+    assert stack["reviewer_configuration"] == {
+        "provider_policy_ref": "check", "gateway_model": "review",
+        "model": "reviewer", "reasoning_effort": "medium",
+    }

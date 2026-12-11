@@ -445,6 +445,14 @@ def test_collector_binds_suite_to_current_worker_prompt(tmp_path, suite_name, pr
             eval_module.collect(args)
             manifest = json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))
             assert manifest["prompt_sha256"] == hashlib.sha256(prompt.encode()).hexdigest()
+            if suite_name == "prepaid_scope_grammar.json":
+                assert manifest["reviewer_configuration"] == {
+                    "provider_policy_ref": "language_literal_review_v1",
+                    "gateway_model": "anytoolai.language_review", "model": "openai/gpt-6.1-terra",
+                    "reasoning_effort": "medium",
+                }
+            else:
+                assert "reviewer_configuration" not in manifest
         browser.assert_not_called()
         assert docker.call_args.args == ("local", "platform-worker", "cat", f"/app/{prompt_path}")
 

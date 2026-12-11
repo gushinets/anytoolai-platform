@@ -515,7 +515,9 @@ def collect(args: argparse.Namespace) -> None:
                 "provider_calls": provider_calls(args.project, observed["session_id"]),
                 "origin": origin,
             }
-            technical, problems = evidence_status(record, args.out, reviewer=reviewer)
+            technical, problems = evidence_status(
+                record, args.out, reviewer=snapshot.get("reviewer_configuration"),
+            )
             record["status"] = "FAIL" if technical == "FAIL" else "PENDING"
             record["review_needed"] = problems or ["human semantic review required"]
             with (args.out / "runs.jsonl").open("a", encoding="utf-8") as stream:
