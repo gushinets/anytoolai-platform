@@ -41,6 +41,7 @@ from proposal_ai_eval import (
     _git_state,
     _parse_compose_project,
     evidence_problems,
+    has_reviewer_definition,
     ledger_purpose,
     matches_model,
     observed_efforts,
@@ -155,6 +156,8 @@ def revision_problems(manifest: dict, run: dict) -> list[str]:
     # Runs inherit clean state from their matching manifest unless they explicitly contradict it.
     if run.get("git_dirty", False) is not False:
         problems.append("run source revision is not proven clean")
+    if reviewed_run(run) and not confirms_reviewer(run, manifest.get("reviewer_configuration")):
+        problems.append("run does not confirm the frozen reviewer configuration")
     return problems
 
 
@@ -341,6 +344,12 @@ def provider_calls(project: str, session_id: str | None) -> list[dict]:
     )
 
 
+def confirms_reviewer(run: dict, frozen: dict | None) -> bool:
+    return valid_reviewer_configuration(frozen) and has_reviewer_definition(frozen) and (
+        run.get("reviewer_configuration") == frozen
+    )
+
+
 def evidence_status(
     record: dict, directory: Path, *, reviewer: dict | None = None,
 ) -> tuple[EvaluationStatus, list[str]]:
@@ -350,7 +359,7 @@ def evidence_status(
     problems = evidence_problems(record, {"channel": "web_form"}, directory)
     ledger = record["provider_calls"]
     problems.extend(reviewer_problems(ledger, reviewer))
-    if reviewed_run(record) and record.get("reviewer_configuration") != reviewer:
+    if reviewed_run(record) and not confirms_reviewer(record, reviewer):
         problems.append("run does not confirm the frozen reviewer configuration")
     calls = [call for call in ledger if ledger_purpose(call) == "generation"]
     if not calls:

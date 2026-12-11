@@ -2057,3 +2057,30 @@ def test_cuw_report_and_resume_bind_reviewed_runs_to_worker_definitions(tmp_path
     else:
         eval_module.validate_resume_manifest(frozen, snapshot)
         assert report_module.summarize(tmp_path)["status"] == "PASS"
+
+
+@pytest.mark.parametrize("proof", ["absent", "legacy", "verified", "generation-only"])
+def test_failed_ui_attempt_still_requires_its_reviewer_revision_for_series_pass(tmp_path, proof):
+    directory, runs = proved_report_experiment(tmp_path, repeats=3, minimum=2)
+    manifest_path = directory / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    reviewer = dict(_REVIEWER_CONFIG)
+    if proof == "legacy":
+        reviewer.pop("definition_sha256")
+    manifest["reviewer_configuration"] = reviewer
+    for router in (manifest["router"], manifest["original_router"]):
+        router["model_list"].append({"model_name": reviewer["gateway_model"], "litellm_params": {
+            "model": reviewer["model"], "reasoning_effort": reviewer["reasoning_effort"],
+        }})
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    failed = runs[-1]
+    failed.update(output=None, output_sha256=eval_module.digest(None), visible_text=None)
+    failed["origin"]["ui_outcome"] = "error"
+    if proof != "generation-only":
+        failed["provider_calls"].append(_REVIEW_CALL)
+    if proof in {"legacy", "verified"}:
+        failed["reviewer_configuration"] = reviewer
+    write_rows(directory / "runs.jsonl", runs)
+    summary = report_module.summarize(tmp_path)
+    assert summary["status"] == ("PASS" if proof in {"verified", "generation-only"} else "PENDING")
+    assert summary["series"]["medium"]["groups"]["case"]["usable"] == 2

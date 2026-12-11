@@ -790,6 +790,11 @@ def reviewer_matches_plan(observed: dict | None, declared: dict) -> bool:
     )
 
 
+def has_reviewer_definition(configuration: dict | None) -> bool:
+    revision = configuration.get("definition_sha256") if isinstance(configuration, dict) else None
+    return isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{64}", revision) is not None
+
+
 def reviewer_problems(calls: list[dict], configuration: dict | None) -> list[str]:
     if any(ledger_purpose(call) is None for call in calls):
         return ["unrecognized or conflicting provider call purpose"]
@@ -801,8 +806,7 @@ def reviewer_problems(calls: list[dict], configuration: dict | None) -> list[str
         return ["successful generation provider call missing"]
     if not valid_reviewer_configuration(configuration):
         return ["frozen contextual reviewer configuration missing"]
-    revision = configuration.get("definition_sha256")
-    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision):
+    if not has_reviewer_definition(configuration):
         return ["contextual reviewer definition revision missing or malformed"]
     for call in reviews:
         efforts = observed_efforts(call)
