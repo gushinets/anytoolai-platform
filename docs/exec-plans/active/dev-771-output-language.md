@@ -1343,3 +1343,5 @@ In four isolated containers using the Spanish live run's worker image, the origi
 A three-attempt report with two deliveries and one UI failure also needs the failed attempt's reviewer revision when adjudication ran. With that evidence the original two-of-three threshold applies. Without it the report remains pending. Generation-only failures retain their original treatment.
 
 Independent review reproduced a false pass when a failed delivery claimed the frozen reviewer but its physical call contradicted the model or effort. The report now checks the call's recorded policy, routing alias, model, effort and purpose for undelivered attempts too. An attributable transport failure still counts as a failed delivery.
+
+Both product workflows recorded the requested reviewer alias and no response effort on an actual controlled transport timeout. The collectors attribute this failed attempt to its frozen route, while a successful call still needs observed effort. A run claiming adjudication needs a corresponding review call. An ambiguous call purpose or contradictory reviewer identity leaves the attempt unverified.

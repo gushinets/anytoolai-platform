@@ -47,7 +47,7 @@ from proposal_ai_eval import (
     read_jsonl,
     reviewer_configuration,
     reviewer_matches_plan,
-    reviewer_problems,
+    run_reviewer_problems,
     reviewed_run,
     router_deployment,
     valid_reviewer_configuration,
@@ -344,19 +344,13 @@ def provider_calls(project: str, session_id: str | None) -> list[dict]:
     )
 
 
-def run_reviewer_problems(run: dict, frozen: dict | None, *, require_success: bool) -> list[str]:
-    problems = reviewer_problems(run.get("provider_calls") or [], frozen, require_success=require_success)
-    if reviewed_run(run) and run.get("reviewer_configuration") != frozen:
-        problems.append("run does not confirm the frozen reviewer configuration")
-    return problems
-
-
 def evidence_status(
     record: dict, directory: Path, *, reviewer: dict | None = None,
 ) -> tuple[EvaluationStatus, list[str]]:
     """Technical proof only; PASS never substitutes for a human semantic decision."""
     if (record.get("origin") or {}).get("ui_outcome") == "error":
-        return "FAIL", ["UI did not deliver a result"]
+        issues = run_reviewer_problems(record, reviewer, require_success=False)
+        return ("PENDING" if issues else "FAIL"), ["UI did not deliver a result", *issues]
     problems = evidence_problems(record, {"channel": "web_form"}, directory)
     ledger = record["provider_calls"]
     problems.extend(run_reviewer_problems(record, reviewer, require_success=True))

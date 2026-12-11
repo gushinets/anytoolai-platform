@@ -2063,7 +2063,9 @@ def test_cuw_report_and_resume_bind_reviewed_runs_to_worker_definitions(tmp_path
     ("absent", "PENDING"), ("legacy", "PENDING"), ("verified", "PASS"),
     ("generation-only", "PASS"), ("model", "PENDING"), ("gateway_model", "PENDING"),
     ("provider_policy_ref", "PENDING"), ("wrong-effort", "PENDING"), ("no-effort", "PENDING"),
-    ("verified-transport-failure", "PASS"), ("conflicting-purpose", "PENDING"),
+    ("verified-transport-failure", "PASS"), ("timeout-wrong-effort", "PENDING"),
+    ("timeout-wrong-alias", "PENDING"), ("conflicting-purpose", "PENDING"),
+    ("missing-purpose", "PENDING"), ("explicit-generation", "PENDING"), ("mixed-purpose", "PENDING"),
 ])
 def test_failed_ui_attempt_still_requires_reviewer_evidence_for_series_pass(tmp_path, proof, expected):
     directory, runs = proved_report_experiment(tmp_path, repeats=3, minimum=2)
@@ -2088,10 +2090,23 @@ def test_failed_ui_attempt_still_requires_reviewer_evidence_for_series_pass(tmp_
         call["metadata"] = {"call_purpose": "contextual_language_review"}
         if proof == "wrong-effort":
             call["metadata"]["reasoning_effort"] = "low"
+    elif proof in {"missing-purpose", "explicit-generation", "mixed-purpose"}:
+        call["metadata"].pop("call_purpose")
+        if proof == "explicit-generation":
+            call["call_purpose"] = "generation"
+        if proof == "mixed-purpose":
+            failed["provider_calls"].append(_REVIEW_CALL)
     elif proof == "conflicting-purpose":
         call["call_purpose"] = "generation"
-    elif proof == "verified-transport-failure":
-        call.update(status="timed_out", model=reviewer["gateway_model"])
+    elif proof in {"verified-transport-failure", "timeout-wrong-effort", "timeout-wrong-alias"}:
+        call.update(status="timed_out", model=reviewer["gateway_model"], metadata={
+            "call_purpose": "contextual_language_review", "reasoning_effort": None,
+            "litellm": {"model_group": reviewer["gateway_model"]},
+        })
+        if proof == "timeout-wrong-effort":
+            call["metadata"]["reasoning_effort"] = "low"
+        if proof == "timeout-wrong-alias":
+            call["gateway_model"] = call["model"] = "unexpected"
     if proof != "generation-only":
         failed["provider_calls"].append(call)
     if proof not in {"absent", "generation-only"}:

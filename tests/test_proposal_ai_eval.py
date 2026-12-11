@@ -1562,3 +1562,26 @@ def test_accept_binds_reviewed_series_to_worker_definitions(tmp_path, capsys, ch
                 "reasoning_effort": "medium", "reviewer_configuration": declared}]
     code, output = run_accept(tmp_path, runs, confirmed(runs), capsys, program=program)
     assert code == (0 if change is None else 2), output
+
+
+@pytest.mark.parametrize(("review_change", "expected"), [
+    ({}, "PASS"), ({"gateway_model": "other"}, "PENDING"),
+    ({"observed_reasoning_effort": "low"}, "PENDING"), ({"status": "succeeded"}, "PENDING"),
+    ({"metadata": {}}, "PENDING"), ({"metadata": {"call_purpose": "generation"}}, "PENDING"),
+])
+def test_review_transport_timeout_counts_as_an_attributable_failed_attempt(tmp_path, capsys, review_change, expected):
+    runs = attempts(3)
+    failed = runs[-1]
+    failed.update(runtime_status="error", output=None, reviewer_configuration=_REVIEW_CONFIG)
+    failed["origin"]["ui_outcome"] = "error"
+    failed["provider_calls"] = [_GENERATION, {
+        **_REVIEW, "status": "timed_out", "model": _REVIEW_CONFIG["gateway_model"],
+        "metadata": {"call_purpose": "contextual_language_review",
+                     "reasoning_effort": None, "litellm": {"model_group": _REVIEW_CONFIG["gateway_model"]}},
+        **review_change,
+    }]
+    judged = proposal_ai_eval.judge_run(failed, ORDER, {})
+    assert judged["quality_failed"] == (expected == "PASS")
+    code, report = run_accept(tmp_path, runs, confirmed(runs[:2]), capsys)
+    assert code == (0 if expected == "PASS" else 1), report
+    assert f"# Suite t: {expected}" in report

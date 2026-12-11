@@ -421,10 +421,16 @@ def judge_run(
     if origin.get("ui_outcome") not in (None, "result"):
         fails.append(f"web form showed {origin['ui_outcome']} after {origin.get('ui_latency_ms')} ms")
     evidence = [f"evidence: {problem}" for problem in evidence_problems(run, group, base)] if group else []
-    evidence.extend(
-        reviewer_problems(run.get("provider_calls") or [], run.get("reviewer_configuration"))
+    undelivered = not run.get("output") and (
+        run["runtime_status"] != "ok" or origin.get("ui_outcome") == "error"
     )
+    frozen = run.get("reviewer_configuration") or (group or {}).get("reviewer_configuration")
+    review_issues = run_reviewer_problems(run, frozen, require_success=not undelivered)
     foreign = [f"not this configuration: {problem}" for problem in config_mismatches(run, group)] if group else []
+    if undelivered:
+        foreign.extend(review_issues)
+    else:
+        evidence.extend(review_issues)
     critical_open, answers, reopen = False, {}, []
     if run.get("output"):
         checks = formal_checks(run, order)
@@ -790,6 +796,23 @@ def reviewer_matches_plan(observed: dict | None, declared: dict) -> bool:
     )
 
 
+def run_reviewer_problems(
+    run: dict, frozen: dict | None, *, require_success: bool,
+) -> list[str]:
+    calls = run.get("provider_calls") or []
+    observed = run.get("reviewer_configuration")
+    if observed is not None and not reviewed_run(run):
+        return ["run declares a reviewer but its ledger contains no contextual review"]
+    if reviewed_run(run) and observed != frozen:
+        return ["run does not confirm the frozen reviewer configuration"]
+    policy = frozen.get("provider_policy_ref") if isinstance(frozen, dict) else None
+    if policy and any(
+        ledger_purpose(call) == "generation" and call.get("provider_policy_ref") == policy for call in calls
+    ):
+        return ["generation call conflicts with the configured contextual reviewer policy"]
+    return reviewer_problems(calls, frozen, require_success=require_success)
+
+
 def reviewer_problems(
     calls: list[dict], configuration: dict | None, *, require_success: bool = True,
 ) -> list[str]:
@@ -808,12 +831,17 @@ def reviewer_problems(
         return ["contextual reviewer definition revision missing or malformed"]
     for call in reviews:
         efforts = observed_efforts(call)
+        # No response exists for a transport failure. The worker ledger records the requested alias.
+        failed_request = call.get("status") in ("failed", "timed_out") and (
+            call.get("model") == configuration["gateway_model"]
+        )
         if (
             (require_success and call.get("status") != "succeeded")
             or call.get("provider_policy_ref") != configuration["provider_policy_ref"]
             or call.get("gateway_model") != configuration["gateway_model"]
             or not ledger_model_matches(call, configuration["gateway_model"], configuration["model"])
-            or not efforts or any(effort != configuration["reasoning_effort"] for effort in efforts)
+            or (not efforts and not failed_request)
+            or any(effort != configuration["reasoning_effort"] for effort in efforts)
         ):
             return ["contextual reviewer ledger does not confirm the frozen configuration"]
     return []
