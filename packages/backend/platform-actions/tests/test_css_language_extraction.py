@@ -451,6 +451,24 @@ def test_html_attributes_and_css_selectors_share_value_roles(name, value, metada
     assert (value not in " ".join(parts)) == metadata
 
 
+@pytest.mark.parametrize(("value", "authored"), [
+    ("BuTToN switch doc-pageheader graphics-symbol", ""),
+    ("Por favor confirme el pago", "Por favor confirme el pago"),
+    ("note Por favor confirme el pago status", "Por favor confirme el pago"),
+    ("command widget doc-unknown", "command widget doc-unknown"),
+    ("nota кнопку", "nota кнопку"),
+    ("note\u00a0status", "note\u00a0status"),
+])
+def test_role_tokens_in_html_and_css_keep_only_authored_text(value, authored):
+    body = "Текст"
+    html = f'<span role="{value}">{body}</span>'
+    assert set(_language_views(html, "html")) == {body, (body + "\n" + authored).strip()}
+    style = f'[role="{value}"] {{ color: red; }}'
+    assert stylesheet_language_parts(style, is_markup_metadata=_is_markup_metadata) == (
+        (authored,) if authored else ()
+    )
+
+
 @pytest.mark.parametrize("word", ["Hoi", "Hej", "Merhaba", "Danke", "merci"])
 @pytest.mark.parametrize(
     "template",

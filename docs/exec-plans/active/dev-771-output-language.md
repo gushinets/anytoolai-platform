@@ -1371,3 +1371,11 @@ When a suite omits the gap language, ask the reviewer to compare delivered descr
 ### Paid recovery with a different visible draft
 
 Keep the restored request as the source of a terminal language rejection. Show inline guidance when its field on the visible form still matches the rejected input. Otherwise show the existing localized failure message and preserve the draft. Check missing, edited and matching drafts, including editing back to the rejected values. The paid ProposalAI component tests reproduced two silent failures before the fix and passed all three cases afterward.
+
+### ARIA roles in the A06 language check
+
+Use the concrete roles from WAI-ARIA 1.2, DPUB-ARIA 1.1 and Graphics-ARIA 1.0 as structural tokens in HTML role attributes and CSS attribute selectors. Preserve unrecognized tokens as authored text, including in mixed lists. Only the language check reads this projection. The published HTML retains its original spelling and spacing.
+
+On a local Atom Lab HTTP server with a real worker, an isolated SQLite database and fixed provider responses, the parent revision published the reported Spanish phrase in a Russian HTML result. With the fix, the original and mixed-role reproductions ended in failure after two attempts and the history API returned no result. Plain text, valid roles in RU/EN/ES HTML, raw HTML in Markdown, and an unknown Russian value passed. The mixed Markdown control also failed as expected.
+
+The neighboring A06, CSS, contextual review, Atom Lab execution and history suites passed 3,365 tests. Replaying the historical inputs and delivered outputs matched the prior decisions on 30 ProposalAI gap sets, 30 proposals and 18 Prepaid texts. A separate attempt to generate through the configured external provider stopped at HTTP 401 before model output was available.

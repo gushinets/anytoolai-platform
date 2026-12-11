@@ -11,6 +11,7 @@ from markdown_it import MarkdownIt
 from markdown_it.common.utils import unescapeAll
 from markdown_it.token import Token
 
+from ._aria import role_language_text
 from ._css import (
     collect_css_symbols,
     style_attribute_language_parts,
@@ -308,7 +309,7 @@ def _reader_text(value: str, text_format: Any, *, skip_code: bool = False) -> st
 # (including title, alt, aria-label and data attributes) remain authored.
 _MARKUP_IDENTIFIER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]*")
 _IDENTIFIER_LIST_ATTRIBUTES = frozenset({
-    "class", "rel", "role", "headers", "aria-labelledby", "aria-describedby", "aria-controls",
+    "class", "rel", "headers", "aria-labelledby", "aria-describedby", "aria-controls",
     "aria-flowto", "aria-owns",
 })
 _IDENTIFIER_ATTRIBUTES = frozenset({
@@ -401,6 +402,8 @@ class _HtmlLanguageExtractor(_HtmlTextExtractor):
         ):
             self._style_chunks = []
         for name, value in attrs:
+            if name == "role" and value:
+                value = role_language_text(value)
             if not value or _is_markup_metadata(name, value):
                 continue
             if name == "style":

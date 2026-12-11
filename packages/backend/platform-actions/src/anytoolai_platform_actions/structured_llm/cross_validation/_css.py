@@ -13,6 +13,8 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
+from ._aria import role_language_text
+
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 _WS_CHARS = frozenset(" \t\n")
 _NON_ASCII_MIN = 0x80
@@ -1603,8 +1605,10 @@ def _is_structural_attr_selector(
         or val_node.kind not in ("string", "ident")
     ):
         return False
-    if not is_markup_metadata(tokens[0].value.lower(), val_node.value):
-        authored.append(val_node.value)
+    name = tokens[0].value.lower()
+    value = role_language_text(val_node.value) if name == "role" else val_node.value
+    if value and not is_markup_metadata(name, value):
+        authored.append(value)
     return True
 
 
