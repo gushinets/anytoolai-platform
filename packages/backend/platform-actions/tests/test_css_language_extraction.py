@@ -48,6 +48,11 @@ from anytoolai_platform_core.structured_output.validator import validate_structu
         'background-image: url("https://example.com/bg.png");',
         "background-image: url(https://example.com/bg.png);",
         "grid-template-columns: repeat(2, minmax(0, 1fr));",
+        'grid-template-areas: "header header" "aside main";',
+        'grid-template-areas: "header..main" "header..main";',
+        "grid-template-columns: [main-start] repeat(2, minmax(0, 1fr)) [main-end];",
+        r'font-feature-settings: "\6c iga" 1, "kern" ON, "ss01";',
+        'font-variation-settings: "wght" 700, "slnt" -0.5; font-language-override: "SRB";',
         "display: flex !important; -webkit-text-size-adjust: 100%;",
         "color: var(--brand-color, #111827); font-family: var(--font-body, 'Times New Roman');",
         "--accent: #112233; --gap: 12px; --bg: rgb(0, 0, 0);",
@@ -99,6 +104,13 @@ def test_structural_inline_css_yields_no_authored_parts(style: str) -> None:
         ('color: var(--x, "Please confirm the payment");', "Please confirm the payment"),
         ("color: var(--x, Please confirm the payment);", "Please confirm the payment"),
         ('grid-template-areas: "Por favor confirme el pago";', "Por favor confirme el pago"),
+        ('grid-template-areas: "header aside" "header";', "header aside"),
+        ('grid-template-areas: "header header" "header main";', "header main"),
+        ('font-feature-settings: "Please confirm" 1;', "Please confirm"),
+        ('font-feature-settings: "liga" -1;', "liga"),
+        ('font-feature-settings: "liga" on,;', "liga"),
+        ('font-variation-settings: "wght" on;', "wght"),
+        ('font-language-override: "SRB", "ENG";', "SRB"),
         ('background-image: url("Please confirm the payment");', "Please confirm the payment"),
         ("/* Please confirm the payment */ color: red;", "Please confirm the payment"),
         ("color: red; /* Please confirm the payment", "Please confirm the payment"),
@@ -396,6 +408,38 @@ def test_html_cross_block_css_declared_symbols_are_shared_with_inline_style() ->
     )
     undeclared_font_views = _language_views(undeclared_font, "html")
     assert any("Brand Sans" in view for view in undeclared_font_views), undeclared_font_views
+
+
+def test_custom_grid_placement_and_counter_only_exclude_corresponding_css_roles() -> None:
+    body = "Пожалуйста подтвердите согласованные условия оплаты."
+    html = (
+        "<style>@media print { .total { grid-area: total; } }</style>"
+        '<div style=\'grid-template-areas: "total total" "aside main"; counter-reset: item;\'>'
+        f'<p style=\'content: counter(item, decimal) ". " !important;\'>{body}</p></div>'
+    )
+    views = _language_views(html, "html")
+    assert all("total" not in view and "item" not in view and "important" not in view
+               for view in views)
+    for view in views:
+        require_language(view, "ru", field="text")
+    html = html.replace('". "', r'"\50 lease confirm the payment"')
+    assert any("Please confirm the payment" in view for view in _language_views(html, "html"))
+
+
+@pytest.mark.parametrize(("name", "value", "metadata"), [
+    ("aria-live", "polite", True), ("aria-hidden", "true", True),
+    ("spellcheck", "FALSE", True), ("align", "center", True),
+    ("aria-pressed", "mixed", True), ("disabled", "disabled", True),
+    ("aria-label", "polite", False), ("title", "center", False),
+    ("aria-live", "center", False), ("aria-hidden", "Please confirm", False),
+    ("disabled", "Please confirm", False), ("aria-description", "true", False),
+])
+def test_html_attributes_and_css_selectors_share_value_roles(name, value, metadata) -> None:
+    html = f'<p {name}="{value}">Текст</p>'
+    style = f'[{name}="{value}"] {{ color: red; }}'
+    assert (value not in " ".join(_language_views(html, "html"))) == metadata
+    parts = stylesheet_language_parts(style, is_markup_metadata=_is_markup_metadata)
+    assert (value not in " ".join(parts)) == metadata
 
 
 @pytest.mark.parametrize("word", ["Hoi", "Hej", "Merhaba", "Danke", "merci"])

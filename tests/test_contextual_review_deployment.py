@@ -337,6 +337,23 @@ FOREIGN_REQUEST = (
 )
 
 
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize(("source", "language", "text"), [
+    ("I work with Python Django and PostgreSQL", "en", PAYMENT),
+    ("Я работаю с React TypeScript и Firebase", "ru",
+     "Пожалуйста подтвердите согласованные условия оплаты перед началом проекта."),
+    ("Crear una tienda virtual en Shopify y WordPress", "es", FOREIGN_REQUEST),
+    ("Anticipo para crear tienda virtual en Shopify y WordPress", "es", FOREIGN_REQUEST),
+    ("Crear una tienda virtual en shopify y wordpress", "es", FOREIGN_REQUEST),
+])
+def test_technical_names_do_not_select_the_workflow_language(
+    live_registry, path, source, language, text,
+):
+    with pytest.raises(LanguageSourceUnresolvedError):
+        _validate_mapped_language(live_registry, path, source, text)
+    _validate_mapped_language(live_registry, path, source, text, explicit=language)
+
+
 # These tests exercise the common A06 cross-validator on the final delivery format.
 # The Prepaid executor prepares model output before it reaches that validator.
 @pytest.mark.parametrize("output_format", ["html", "markdown"])
@@ -543,36 +560,69 @@ def test_deployed_a06_rejects_standalone_foreign_greetings(live_registry, path):
 
 @pytest.mark.parametrize("product,workflow_id,index,generation_policy", PATHS)
 @pytest.mark.parametrize(
-    ("expected_lang", "body", "role", "should_pass"),
+    ("fragment", "expected_lang", "body", "role", "should_pass"),
     [
         (
+            "Hoi",
             "en",
             "I build accessible landing pages and will share the agreed terms.",
             "authored_text",
             False,
         ),
         (
+            "Hoi",
             "en",
             "I build accessible landing pages and will share the agreed terms.",
             "uncertain",
             False,
         ),
         (
+            "Hoi",
             "en",
             "I build accessible landing pages and will share the agreed terms.",
             "neutral_data",
             False,
         ),
         (
+            "Hoi",
             "nl",
             "Ik kan uw website bouwen en het ontwerp volgens afspraak opleveren.",
             "expected_language",
             True,
         ),
         (
+            "Hoi",
             "nl",
             "Ik kan uw website bouwen en het ontwerp volgens afspraak opleveren.",
             "neutral_data",
+            False,
+        ),
+        (
+            "Sin duda",
+            "es",
+            "Confirme el importe del anticipo antes de comenzar el proyecto.",
+            "expected_language",
+            True,
+        ),
+        (
+            "en PDF y PPTX",
+            "es",
+            "Confirme el importe del anticipo antes de comenzar el proyecto.",
+            "expected_language",
+            True,
+        ),
+        (
+            "Por favor",
+            "it",
+            "Confermi la valuta del pagamento prima di iniziare il progetto.",
+            "authored_text",
+            False,
+        ),
+        (
+            "I can document limitations",
+            "fr",
+            "Veuillez confirmer la devise du paiement avant de commencer le projet.",
+            "authored_text",
             False,
         ),
     ],
@@ -583,12 +633,13 @@ def test_deployed_short_fragment_greeting_review_gate(
     workflow_id,
     index,
     generation_policy,
+    fragment,
     expected_lang,
     body,
     role,
     should_pass,
 ):
-    text = f"Hoi:\n\n{body}"
+    text = f"{fragment}:\n\n{body}"
     if product == "proposal_ai":
         values = {
             "task_text": body,
@@ -658,7 +709,7 @@ def test_deployed_short_fragment_greeting_review_gate(
     evidence = json.loads(reviewed.prompt.split("Evidence JSON:\n", 1)[1])["items"]
     assert len(evidence) == 1
     assert evidence[0]["review_kind"] == "short_fragment"
-    assert evidence[0]["fragment"] == "Hoi"
+    assert evidence[0]["fragment"] == fragment
     assert evidence[0]["sources"] == []
 
 
@@ -668,6 +719,11 @@ def test_deployed_short_fragment_greeting_review_gate(
     [
         ("Please confirm the payment currency; merci.", "merci"),
         ("Please confirm the payment currency, Danke, before Friday.", "Danke"),
+        ("Bom dia,\n\nPlease confirm the agreed deposit before work starts.", "Bom dia"),
+        ("Experience with Shopify stores is not mentioned; Bom dia.", "Bom dia"),
+        ("Please confirm the payment currency; Bonne chance.", "Bonne chance"),
+        ("I have no Shopify Plus experience; however, I can document limitations.",
+         "I can document limitations"),
     ],
 )
 @pytest.mark.parametrize(
@@ -762,6 +818,56 @@ def test_deployed_short_fragment_closing_and_middle_clauses_require_review(
     assert evidence[0]["review_kind"] == "short_fragment"
     assert evidence[0]["fragment"] == expected_fragment
     assert evidence[0]["sources"] == []
+
+
+def test_generic_a06_uncertain_phrase_requires_an_explicit_language_contract():
+    payload = {"context": {"notes": PAYMENT}, "constraints": {"format": "plain_text"}}
+    output = {"text": f"Bom dia,\n\n{PAYMENT}"}
+    validator = PersuasiveTextCrossValidator()
+    validator.validate(input_payload=payload, output=output)
+    payload["constraints"].update(language="en", language_source_field="notes")
+    validator.validate(input_payload=payload, output={"text": f"Good morning! {PAYMENT}"})
+    with pytest.raises(ContextualReviewRequired) as error:
+        validator.validate(input_payload=payload, output=output)
+    assert [item.fragment for item in error.value.literals] == ["Bom dia"]
+
+
+@pytest.mark.parametrize("source", ["Bom", "Bom dia"])
+def test_multiword_contextual_provenance_requires_the_whole_phrase(source):
+    notes = f"{PAYMENT} {source}."
+    output = {"text": f"{PAYMENT} Bom dia."}
+    with pytest.raises(ContextualReviewRequired) as error:
+        PersuasiveTextCrossValidator().validate(
+            input_payload={"context": {"notes": notes},
+                           "constraints": {"language": "en", "language_source_field": "notes"}},
+            output=output,
+        )
+    (item,) = error.value.literals
+    assert item.fragment == "Bom dia"
+    assert item.sources == ((notes,) if source == item.fragment else ())
+    assert [notes[span.raw_start:span.raw_end] for span in item.source_spans] == (
+        [item.fragment] if source == item.fragment else []
+    )
+
+
+@pytest.mark.parametrize("grounded", [False, True])
+def test_short_phrase_with_url_preserves_exact_opaque_identity(grounded):
+    url = "https://example.com/propuesta"
+    fragment = f"en {url} y PPTX"
+    body = "Confirme el importe del anticipo antes de comenzar el proyecto."
+    with pytest.raises(StructuredOutputValidationError) as error:
+        PersuasiveTextCrossValidator().validate(
+            input_payload={
+                "context": {"notes": f"{body} {url}" if grounded else body},
+                "constraints": {"language": "es", "language_source_field": "notes"},
+            },
+            output={"text": f"{fragment}:\n\n{body}"},
+        )
+    if grounded:
+        assert isinstance(error.value, ContextualReviewRequired)
+        assert [item.fragment for item in error.value.literals] == [fragment]
+    else:
+        assert type(error.value) is StructuredOutputValidationError
 
 
 @pytest.mark.parametrize("path", PATHS)

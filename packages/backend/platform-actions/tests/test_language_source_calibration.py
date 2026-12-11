@@ -336,3 +336,30 @@ def test_short_source_breadth_requires_intent_without_detectors(expected, monkey
 ])
 def test_identifiers_do_not_pad_short_authored_language(source):
     assert _identified(source) is None
+
+
+@pytest.mark.parametrize(("language", "source"), [
+    ("en", "Please send the signed agreement before we start the project."),
+    ("ru", "Прошу подтвердить согласованные условия оплаты до начала работы над проектом."),
+    ("es", "Necesito un anticipo para empezar el proyecto de diseño."),
+    ("fr", "Nous avons besoin de confirmer votre devis avant de lancer le projet."),
+    ("pt", "A proposta descreve o pagamento inicial antes da entrega do projeto."),
+    ("de", "Der Kunde benötigt Unterstützung beim Erstellen der neuen Webseite."),
+    ("eo", "Mi ŝatus konstrui retejon pri nia granda urbo."),
+    ("la", "Nihil est enim tam rationi et constantiae contrarium."),
+])
+def test_typographic_case_preserves_identifiable_source_prose(language, source):
+    for text in (source, source.lower(), source.upper(), source.title()):
+        assert source_language(text, field="sample") == language
+
+
+@pytest.mark.parametrize(("language", "source"), [
+    ("ru", "Я работаю с Business Intelligence и Cloud Storage"),
+    ("es", "Configurar react y typescript firebase para mi empresa"),
+    ("es", "Implementar ahora business con intelligence dashboard"),
+    ("es", "Crear una tienda virtual en Spring y Boot Database Index Lifecycle Management"),
+    ("en", "I work with Python Django and PostgreSQL"),
+])
+def test_technical_names_cannot_outvote_the_authored_source(language, source):
+    for text in (source, source.lower()):
+        assert _identified(text) in (None, language)

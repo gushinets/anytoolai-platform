@@ -1313,3 +1313,9 @@ Verification: 4,879 backend regression tests passed; the 25 PostgreSQL-only case
 Preserve the parsed ordinal of each ordered list item during HTML serialization. Verify gaps, repeated and decreasing ordinals, nested and sequential lists, and the final character limit through the Prepaid API and worker.
 
 The Prepaid workflow ran with SQLite and controlled provider responses. For clauses 1 and 3, the result API returned the exact 204-character HTML including `<li value="3">` at a limit of 204. At 203 the worker exhausted validation retries and published no artifact. The adjacent backend suites passed 1,200 tests. Fourteen PostgreSQL matrix cases were skipped because the test database URL was unset. The web formatted-result copy test also passed.
+
+### Source evidence, short clauses and Atom Lab HTML
+
+Check the language inferred from technical profiles, tasks and payment notes against the words that carry authored language. Route independently separated uncertain phrases through the existing contextual review. In generic A06 HTML, distinguish validated attribute and CSS roles from authored text. Exercise the product mappings, Atom Lab admission through result retrieval, and the recorded EN/RU/ES acceptance outputs before reviewing the complete comparison.
+
+The source selection probe covered 1,012 technology-heavy variations in English, Russian and Spanish. It selected the expected language in 261 cases and requested explicit selection in 751. Replaying the archived 30 ProposalAI and 19 Prepaid results through the updated mapped validators produced no hard failures. Twenty proposal texts required contextual adjudication in this replay. The two Atom Lab prompt modes returned the original Russian HTML in API/worker tests. All 1,452 web-mirror tests passed.

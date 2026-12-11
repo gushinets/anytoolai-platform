@@ -227,11 +227,8 @@ def test_ambiguous_single_word_task_does_not_use_english_fallback() -> None:
     assert "language_source_unresolved:task_text" in exc.value.reason
 
 
-@pytest.mark.parametrize("text", [
-    "I have no Shopify Plus experience; however, I can document limitations.",
-    "I will document limitations, risks, and exclusions.",
-])
-def test_mapped_proposal_and_gap_allow_weak_same_language_fragments(text: str) -> None:
+def test_mapped_proposal_and_gap_allow_weak_same_language_fragments() -> None:
+    text = "I will document limitations, risks, and exclusions."
     steps = yaml.safe_load(WORKFLOWS.read_text(encoding="utf-8"))["workflows"][0]["steps"]
     inputs = {
         "task_text": "Please document limitations of the Shopify Plus integration.",

@@ -308,20 +308,57 @@ def _reader_text(value: str, text_format: Any, *, skip_code: bool = False) -> st
 # (including title, alt, aria-label and data attributes) remain authored.
 _MARKUP_IDENTIFIER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]*")
 _IDENTIFIER_LIST_ATTRIBUTES = frozenset({
-    "class", "rel", "role", "headers", "aria-labelledby", "aria-describedby",
+    "class", "rel", "role", "headers", "aria-labelledby", "aria-describedby", "aria-controls",
+    "aria-flowto", "aria-owns",
 })
 _IDENTIFIER_ATTRIBUTES = frozenset({
-    "id", "for", "name", "dir", "target", "scope", "charset", "encoding", "data-testid",
+    "id", "for", "name", "target", "charset", "encoding", "data-testid", "aria-activedescendant",
+    "aria-details", "aria-errormessage",
 })
+_BOOLEAN_STATES = frozenset({"true", "false"})
+_ENUMERATED_ATTRIBUTES = {
+    **dict.fromkeys((
+        "spellcheck", "draggable", "aria-atomic", "aria-busy", "aria-disabled", "aria-modal",
+        "aria-multiline", "aria-multiselectable", "aria-readonly", "aria-required",
+    ), _BOOLEAN_STATES),
+    **dict.fromkeys((
+        "aria-expanded", "aria-grabbed", "aria-hidden", "aria-selected",
+    ), _BOOLEAN_STATES | {"undefined"}),
+    **dict.fromkeys(("aria-checked", "aria-pressed"), _BOOLEAN_STATES | {"mixed", "undefined"}),
+    "aria-autocomplete": {"none", "inline", "list", "both"},
+    "aria-current": _BOOLEAN_STATES | {"page", "step", "location", "date", "time"},
+    "aria-haspopup": _BOOLEAN_STATES | {"menu", "listbox", "tree", "grid", "dialog"},
+    "aria-invalid": _BOOLEAN_STATES | {"grammar", "spelling"},
+    "aria-live": {"off", "polite", "assertive"},
+    "aria-orientation": {"horizontal", "vertical", "undefined"},
+    "aria-sort": {"ascending", "descending", "other", "none"},
+    "align": {"left", "right", "center", "justify", "char", "top", "middle", "bottom"},
+    "contenteditable": _BOOLEAN_STATES | {"plaintext-only"},
+    "dir": {"ltr", "rtl", "auto"},
+    "scope": {"row", "col", "rowgroup", "colgroup"},
+    "translate": {"yes", "no"},
+    "hidden": {"hidden", "until-found"},
+    **{boolean: {boolean} for boolean in (
+        "allowfullscreen", "async", "autofocus", "autoplay", "checked", "controls", "default",
+        "defer", "disabled", "formnovalidate", "inert", "ismap", "itemscope", "loop", "multiple",
+        "muted", "nomodule", "novalidate", "open", "playsinline", "readonly", "required",
+        "reversed", "selected",
+    )},
+}
 _LOCALE_METADATA = re.compile(r"[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*")
 _URL_ATTRIBUTES = frozenset({"href", "src", "action", "cite", "poster"})
 _TYPE_METADATA = re.compile(r"[A-Za-z0-9_.+-]+(?:/[A-Za-z0-9_.+-]+)?")
 _SCALAR_METADATA_PATTERNS = {
     "lang": _LOCALE_METADATA, "xml:lang": _LOCALE_METADATA, "type": _TYPE_METADATA,
+    "aria-relevant": re.compile(
+        r"(?:additions|removals|text|all)(?:\s+(?:additions|removals|text|all))*", re.ASCII | re.I
+    ),
 }
 
 
 def _is_markup_metadata(name: str, value: str) -> bool:
+    if name in _ENUMERATED_ATTRIBUTES:
+        return value.isascii() and value.lower() in _ENUMERATED_ATTRIBUTES[name]
     if pattern := _SCALAR_METADATA_PATTERNS.get(name):
         return pattern.fullmatch(value) is not None
     if name in _IDENTIFIER_LIST_ATTRIBUTES:

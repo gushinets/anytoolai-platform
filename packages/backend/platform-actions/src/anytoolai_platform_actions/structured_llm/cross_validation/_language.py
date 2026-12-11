@@ -149,6 +149,11 @@ _GREETING_LANGUAGES: dict[str, frozenset[str]] = {
     "olá": frozenset(("pt",)),
     "oi": frozenset(("pt",)),
 }
+# Attested shared courtesy forms in the product's direct-validation controls.
+_COURTESY_LANGUAGES = (
+    (re.compile(r"\W*por\s+favor\W*", re.I), frozenset({"es", "pt"})),
+    (re.compile(r"\W*per\s+favore\W*", re.I), frozenset({"it"})),
+)
 
 
 @lru_cache(maxsize=1)
@@ -352,9 +357,49 @@ def _substantive_source_shape(evidence: str) -> bool:
     )
 
 
+def _identify_segmented_source(evidence: str) -> str | None:
+    words = _words(evidence)
+    if evidence.isupper() or all(word.istitle() for word in words):
+        evidence = evidence.lower()
+        words = _words(evidence)
+    strong = _identify(evidence, short_passage=True)
+    language = strong or _identify(evidence)
+    if language is None:
+        return None
+    if strong is None:
+        secondary = _secondary_scores(evidence.lower())
+        if not secondary or not _matches_language(language, _primary(secondary[0].lang)):
+            return None
+
+    # Withhold possible names as a second reading. They cannot supply all
+    # the evidence for a source target, and are never removed from the output.
+    prose = [word for i, word in enumerate(words) if i == 0 or word == word.lower()]
+    if prose != words and (
+        len(prose) < _MIN_PASSAGE_WORDS or _identify(" ".join(prose)) != language
+    ):
+        return None
+
+    spans = _detector().detect_multiple_languages_of(evidence)
+    support = sum(
+        span.word_count for span in spans if span.language.iso_code_639_1.name.lower() == language
+    )
+    if 2 * support <= sum(span.word_count for span in spans):
+        return None
+    # A long cluster of names can outvote the prose at either end. Respect
+    # natural boundaries, e.g. a leading address has its own language role.
+    clauses = [_words(evidence[start:end]) for start, end in _clause_spans(evidence)]
+    clauses = [clause for clause in clauses if clause]
+    for section in (clauses[0][:_MIN_PASSAGE_WORDS], clauses[-1][-_MIN_PASSAGE_WORDS:]):
+        if len(section) == _MIN_PASSAGE_WORDS and _brief_fragment_conflicts(
+            " ".join(section), language
+        ):
+            return None
+    return language
+
+
 def _identify_source(evidence: str) -> str | None:
     if _source_word_count(evidence) >= _SUBSTANTIVE_PASSAGE_WORDS:
-        return _identify(evidence)
+        return _identify_segmented_source(evidence)
     # The short-source boundary is eligibility, not a detector confidence guess.
     if not _substantive_unsegmented(evidence):
         return None
@@ -534,6 +579,14 @@ def _clause_spans(passage: str) -> Iterable[tuple[int, int]]:
             continue
         if left.isalnum() and right.isalnum() and (
             separator in _TOKEN_JOINERS or (left.isdigit() and right.isdigit())
+        ):
+            continue
+        if separator in {"%", "％", "٪", "‰", "‱"} and _next_to_amount(
+            lexical, match.start() - 1, -1,
+        ):
+            continue
+        if separator in {"<", ">", "<=", ">=", "≤", "≥", "="} and _next_to_amount(
+            lexical, match.end(), 1,
         ):
             continue
         yield start, match.start()
@@ -902,26 +955,61 @@ def _known_greeting_conflicts(span: str, expected: str) -> bool:
 
 
 def _unconfirmed_short_fragment(span: str, expected: str) -> bool:
-    """Return True when a 1-word standalone/opening fragment lacks local target support."""
+    """Check local target support for a separated, non-substantive fragment."""
     words = _words(span)
-    if len(words) != 1 or _substantive_unsegmented(span):
+    if not words or len(words) >= _SUBSTANTIVE_PASSAGE_WORDS or _substantive_unsegmented(span):
         return False
-    if _is_native_greeting(words[0], expected):
+    if len(words) == 1 and _is_native_greeting(words[0], expected):
         return False
-    scores = _detector().compute_language_confidence_values(span)
+    for expression, languages in _COURTESY_LANGUAGES:
+        if expression.fullmatch(span):
+            return expected not in languages
+    phrase = " ".join(words).lower() if len(words) > 1 else span
+    scores = _detector().compute_language_confidence_values(phrase)
     if not scores:
         return True
-    if _matches_language(scores[0].language.iso_code_639_1.name.lower(), expected):
-        return False
     target = max(
-        (
-            score.value
-            for score in scores
-            if _matches_language(score.language.iso_code_639_1.name.lower(), expected)
-        ),
+        (score.value for score in scores
+         if _matches_language(score.language.iso_code_639_1.name.lower(), expected)),
         default=0.0,
     )
-    return target < _MIN_CONFIDENCE
+    if len(words) == 1:
+        return target < _MIN_CONFIDENCE and not _matches_language(
+            scores[0].language.iso_code_639_1.name.lower(), expected
+        )
+    return not _confirmed_phrase(phrase, expected, scores, target)
+
+
+def _confirmed_phrase(
+    phrase: str, expected: str, scores: list[ConfidenceValue], target: float,
+) -> bool:
+    if _matches_language(_decisive_primary(scores, short_passage=True), expected):
+        return True
+    # Weak phrase evidence needs independent corroboration. The secondary
+    # detector represents Norwegian with its macrolanguage code.
+    secondary_target = "no" if expected in ("nb", "nn") else expected
+    secondary = sum(
+        score.prob for score in _secondary_scores(phrase)
+        if _primary(score.lang) == secondary_target
+    )
+    if secondary and target >= _MIN_CONFIDENCE:
+        return True
+    if target >= _SECONDARY_MIN_LINGUA_SCORE and secondary >= _SECONDARY_MIN_CONFIDENCE:
+        return True
+    if not _matches_language(_decisive_primary(scores, short_passage=False), expected):
+        return False
+    # Check that support survives on both sides of the phrase instead of being
+    # carried by a single term. "I can document limitations" scores French on
+    # its last two words, while "confirma la moneda del pago" stays Spanish.
+    words = phrase.split()
+    middle = len(words) // 2
+    for part in (words[:middle], words[middle:]):
+        part_scores = _detector().compute_language_confidence_values(" ".join(part))
+        if not part_scores or part_scores[0].value < _MIN_CONFIDENCE or not _matches_language(
+            part_scores[0].language.iso_code_639_1.name.lower(), expected
+        ):
+            return False
+    return True
 
 
 def _secondary_fragment_conflicts(span: str, expected: str) -> bool:
@@ -1078,25 +1166,24 @@ def _build_short_fragment_literal(
     field: str,
     expected: str,
     text: str,
-    authored: str,
-    span: str,
     start: int,
+    end: int,
     boundaries: Sequence[int | None],
-    output_opaque: Sequence[tuple[int, int]],
+    ungrounded_opaque: Sequence[tuple[int, int, str]],
     source_texts: Sequence[str],
     reason: str,
 ) -> DisputedLiteral:
-    (word_start, word_end, literal), *_ = _word_spans(span)
-    literal_start = start + word_start
-    literal_end = start + word_end
-    raw_start, raw_end = boundaries[literal_start], boundaries[literal_end]
-    if (
-        raw_start is None
-        or raw_end is None
-        or unicodedata.normalize("NFC", text[raw_start:raw_end]) != literal
-        or _overlaps_opaque(raw_start, raw_end, output_opaque)
-    ):
+    left, right = boundaries[start], boundaries[end]
+    if left is None or right is None:
         raise _cross_validation_error(reason)
+    # Keep neutral terms inside the reviewed phrase (e.g. "en PDF y PPTX").
+    # The detector's language-only projection cannot supply their original text.
+    tokens = list(re.finditer(r"\w+", _lexical_marks(text[left:right])))
+    raw_start, raw_end = left + tokens[0].start(), left + tokens[-1].end()
+    if _overlaps_opaque(raw_start, raw_end, ungrounded_opaque):
+        raise _cross_validation_error(reason)
+    literal = unicodedata.normalize("NFC", text[raw_start:raw_end])
+    literal_start = len(unicodedata.normalize("NFC", text[:raw_start]))
     matches, source_spans = _collect_source_grounding(source_texts, literal)
     return DisputedLiteral(
         field,
@@ -1104,9 +1191,9 @@ def _build_short_fragment_literal(
         text,
         literal,
         matches,
-        authored,
+        unicodedata.normalize("NFC", text),
         literal_start,
-        literal_end,
+        literal_start + len(literal),
         raw_start,
         raw_end,
         source_spans,
@@ -1185,29 +1272,32 @@ def require_language(
     pending: list[DisputedLiteral] = []
     projected = list(authored)
     output_opaque = tuple(opaque_spans(text))
+    ungrounded_opaque = tuple(
+        item for item in output_opaque if raw_evidence[item[0]:item[1]].strip()
+    )
 
     def check_span(
         start: int,
         end: int,
         *,
         fragment: bool = False,
+        independent: bool = True,
     ) -> None:
         span = "".join(projected[start:end])
         if _low_information(span):
             return
         if not _span_conflicts(span, expected, fragment=fragment):
-            if not _unconfirmed_short_fragment(span, expected):
+            if not independent or not _unconfirmed_short_fragment(span, expected):
                 return
             pending.append(
                 _build_short_fragment_literal(
                     field=field,
                     expected=expected,
                     text=text,
-                    authored=authored,
-                    span=span,
                     start=start,
+                    end=end,
                     boundaries=boundaries,
-                    output_opaque=output_opaque,
+                    ungrounded_opaque=ungrounded_opaque,
                     source_texts=source_texts,
                     reason=reason,
                 )
@@ -1253,7 +1343,7 @@ def require_language(
         if len(clauses) > 1:
             for left, right in clauses:
                 check_span(left, right, fragment=True)
-        check_span(start, end)
+        check_span(start, end, independent=len(clauses) <= 1)
     remaining = "".join(projected)
     if _low_information(remaining) or not _matches_language(_identify(remaining), expected):
         raise _cross_validation_error(reason)

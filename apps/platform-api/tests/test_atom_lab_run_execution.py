@@ -236,8 +236,9 @@ def test_a06_notice_recovery_requires_string_category(app, category, source):
 @pytest.mark.parametrize("use_product_prompt", [False, True])
 def test_generic_a06_keeps_model_authored_html(app, use_product_prompt):
     submitted = _payload("A06", input={
-        "context": {"service": "Research"}, "objective": "Describe the offer.",
-        "constraints": {"format": "html"},
+        "context": {"notes": "Пожалуйста, запросите согласованную предоплату до начала проекта."},
+        "objective": "Составить сообщение.",
+        "constraints": {"format": "html", "language": "ru", "language_source_field": "notes"},
     })
     if use_product_prompt:
         ref = "client_update_writer.prepaid_request_compose_persuasive_text.v1"
@@ -245,7 +246,12 @@ def test_generic_a06_keeps_model_authored_html(app, use_product_prompt):
         submitted.update(prompt_source_ref=ref, prompt=product_prompt.content)
     accepted = _post(app, submitted)
     assert accepted.status_code == HTTPStatus.ACCEPTED, accepted.text
-    output = {"text": '<p style="color: red;">Please confirm the research terms.</p>'}
+    output = {"text": (
+        '<p aria-live="polite" aria-hidden="false" spellcheck="false" align="center" '
+        'style="color: red; grid-template-areas: \'header header\' \'aside main\'; '
+        'font-feature-settings: \'liga\' 1;">'
+        'Пожалуйста, подтвердите согласованные условия оплаты перед началом проекта.</p>'
+    )}
     adapter = _FinalAnswerAdapter(json.dumps(output))
     worker = build_worker(
         session_factory=_factory(app), config_registry=app.state.runtime.config_registry,

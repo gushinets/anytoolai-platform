@@ -386,6 +386,18 @@ _FORBIDDEN_UNQUOTED_FONT_KEYWORDS = (
 )
 _FONT_NAME_TOKEN = re.compile(r"[A-Za-z0-9_-]+")
 _INT_TOKEN = re.compile(r"^[+-]?\d+$")
+_GRID_REGION_NAMES = frozenset({
+    "header", "footer", "aside", "main", "nav", "section", "article", "form", "search",
+    "banner", "complementary", "contentinfo", "navigation", "region",
+})
+_OPENTYPE_PROPERTIES = frozenset({
+    "font-feature-settings", "font-variation-settings", "font-language-override",
+})
+_FONT_TAG = re.compile(r"[ -~]{4}")
+_LANGUAGE_SYSTEM_TAG = re.compile(r"[ -~]{1,4}")
+_NONNEGATIVE_INT = re.compile(r"\+?[0-9]+|-0+")
+_GRID_CELL = re.compile(r"[a-zA-Z0-9_\-\x80-\U0010ffff]+|\.+|[^ \t\n]")
+_GRID_RESERVED = _CSS_WIDE_KEYWORDS | {"default", "auto", "span"}
 
 _MetadataCheck = Callable[[str, str], bool]
 
@@ -396,6 +408,7 @@ class _CssDeclaredSymbols:
     font_families: frozenset[str] = frozenset()
     containers: frozenset[str] = frozenset()
     counters: frozenset[str] = frozenset()
+    grid_placements: frozenset[str] = frozenset()
 
 
 _EMPTY_SYMBOLS = _CssDeclaredSymbols()
@@ -1128,8 +1141,17 @@ def _is_structural_value_node(
     if isinstance(node, _CssToken):
         return _is_structural_token(node, prop=prop, symbols=symbols)
     if isinstance(node, _CssBlock):
-        return node.open_char == "(" and _is_structural_value_nodes(
-            node.items, prop=prop, symbols=symbols
+        return (
+            node.open_char == "[" and prop in ("grid-template-columns", "grid-template-rows")
+            and all(
+                _is_token(item, "ws") or (
+                    isinstance(item, _CssToken) and item.kind == "ident"
+                    and item.value.lower() not in _GRID_RESERVED
+                ) for item in node.items
+            )
+        ) or (
+            node.open_char == "("
+            and _is_structural_value_nodes(node.items, prop=prop, symbols=symbols)
         )
     func = node.name.lower()
     if func == "url":
@@ -1147,7 +1169,7 @@ def _is_structural_value_node(
             and _ASCII_IDENT.fullmatch(inner[0].value) is not None
         )
     return func in _STRUCTURAL_FUNCTIONS and _is_structural_value_nodes(
-        node.items, prop=None, symbols=symbols
+        node.items, prop=prop if func == "repeat" else None, symbols=symbols
     )
 
 
@@ -1306,6 +1328,83 @@ def _is_structural_font_face_descriptor(
     return _is_structural_value_nodes(cleaned, prop=prop, symbols=symbols)
 
 
+def _is_single_keyword(nodes: Sequence[_CssNode], allowed: frozenset[str]) -> bool:
+    return (
+        len(nodes) == 1 and isinstance(nodes[0], _CssToken)
+        and nodes[0].kind == "ident" and nodes[0].value.lower() in allowed
+    )
+
+
+def _is_opentype_setting(prop: str, group: Sequence[_CssNode]) -> bool:
+    items = [node for node in group if not _is_token(node, "ws")]
+    if not items or not isinstance(items[0], _CssToken) or items[0].kind != "string":
+        return False
+    tag, *settings = items
+    if prop == "font-language-override":
+        return not settings and _LANGUAGE_SYSTEM_TAG.fullmatch(tag.value) is not None
+    if not _FONT_TAG.fullmatch(tag.value):
+        return False
+    if prop == "font-variation-settings":
+        return len(settings) == 1 and _is_token(settings[0], "number")
+    if not settings or _is_single_keyword(settings, frozenset({"on", "off"})):
+        return True
+    return (
+        len(settings) == 1 and isinstance(settings[0], _CssToken)
+        and settings[0].kind == "number"
+        and _NONNEGATIVE_INT.fullmatch(settings[0].value) is not None
+    )
+
+
+def _is_opentype_value(cleaned: Sequence[_CssNode], prop: str) -> bool:
+    if _is_single_keyword(cleaned, _CSS_WIDE_KEYWORDS | {"normal"}):
+        return True
+    groups = _split_top_level(cleaned, ",")
+    return (prop != "font-language-override" or len(groups) == 1) and all(
+        _is_opentype_setting(prop, group) for group in groups
+    )
+
+
+def _is_grid_template(nodes: Sequence[_CssNode], placements: frozenset[str]) -> bool:
+    if _is_single_keyword(nodes, _CSS_WIDE_KEYWORDS | {"none"}):
+        return True
+    # An arbitrary sentence is also a syntactically valid one-row template. Exclude
+    # only layout region names or names corroborated by actual grid-area placements.
+    areas: dict[str, list[tuple[int, int]]] = {}
+    width = None
+    for y, row in enumerate(node for node in nodes if not _is_token(node, "ws")):
+        if not isinstance(row, _CssToken) or row.kind != "string":
+            return False
+        cells = _GRID_CELL.findall(row.value)
+        if not cells or (width is not None and width != len(cells)):
+            return False
+        width = len(cells)
+        for x, cell in enumerate(cells):
+            if cell.startswith("."):
+                continue
+            if cell not in _GRID_REGION_NAMES and cell not in placements:
+                return False
+            areas.setdefault(cell, []).append((y, x))
+    for positions in areas.values():
+        ys, xs = zip(*positions, strict=True)
+        if len(positions) != (max(ys) - min(ys) + 1) * (max(xs) - min(xs) + 1):
+            return False
+    return width is not None
+
+
+def _is_declared_numeric_counter(node: _CssNode, symbols: _CssDeclaredSymbols) -> bool:
+    if not isinstance(node, _CssFunction) or node.name.lower() != "counter":
+        return False
+    groups = [_trim_ws(group) for group in _split_top_level(node.items, ",")]
+    name, *style = groups
+    return (
+        len(name) == 1 and isinstance(name[0], _CssToken) and name[0].kind == "ident"
+        and name[0].value in symbols.counters
+        and (not style or (
+            len(style) == 1 and _is_single_keyword(style[0], frozenset({"decimal"}))
+        ))
+    )
+
+
 def _is_structural_regular_property(
     prop: str, cleaned: Sequence[_CssNode], *, symbols: _CssDeclaredSymbols
 ) -> bool:
@@ -1319,6 +1418,13 @@ def _is_structural_regular_property(
         return _is_structural_container_declaration(prop, cleaned)
     if prop in _COUNTER_PROPERTIES:
         return _is_structural_counter_declaration(prop, cleaned, symbols=symbols)
+    if prop == "grid-template-areas":
+        return _is_grid_template(cleaned, symbols.grid_placements)
+    if prop == "grid-area":
+        return _is_single_keyword(cleaned, _CSS_WIDE_KEYWORDS | {"auto"}) or (
+            len(cleaned) == 1 and isinstance(cleaned[0], _CssToken)
+            and cleaned[0].kind == "ident" and cleaned[0].value in symbols.grid_placements
+        )
     return (
         prop == "content"
         and len(cleaned) == 1
@@ -1346,6 +1452,8 @@ def _is_structural_declaration_value(
     prop = prop_raw.lower()
     if at_rule == "property":
         return _is_structural_property_descriptor(prop, cleaned)
+    if prop in _OPENTYPE_PROPERTIES:
+        return _is_opentype_value(cleaned, prop)
     if at_rule == "font-face":
         return _is_structural_font_face_descriptor(prop, cleaned, symbols=symbols)
     return _is_structural_regular_property(prop, cleaned, symbols=symbols)
@@ -1388,6 +1496,13 @@ def _inspect_declaration_list(
             prop_raw, val_nodes, at_rule=at_rule, symbols=symbols
         ):
             continue
+        if allow_structural and prop_raw.lower() == "content" and at_rule not in (
+            "font-face", "property",
+        ):
+            val_nodes, _ = _strip_important(val_nodes)
+            val_nodes = tuple(
+                node for node in val_nodes if not _is_declared_numeric_counter(node, symbols)
+            )
         decoded = _nodes_decoded_text(val_nodes)
         if decoded:
             authored.append(decoded)
@@ -2007,6 +2122,7 @@ def _collect_symbols_from_declarations(
     *,
     containers: set[str],
     counters: set[str],
+    grid_placements: set[str],
 ) -> None:
     for prop, cleaned in _iter_declaration_pairs(nodes):
         if prop in ("container-name", "container"):
@@ -2015,6 +2131,12 @@ def _collect_symbols_from_declarations(
                 cname = _declared_container_name(name_part)
                 if cname is not None:
                     containers.add(cname)
+        elif (
+            prop == "grid-area" and len(cleaned) == 1
+            and isinstance(cleaned[0], _CssToken) and cleaned[0].kind == "ident"
+            and cleaned[0].value.lower() not in _GRID_RESERVED
+        ):
+            grid_placements.add(cleaned[0].value)
         elif prop == "counter-reset":
             counter_name = _declared_counter_reset_name(cleaned)
             if counter_name is not None:
@@ -2028,6 +2150,7 @@ def _collect_symbols_from_rule_list(
     font_families: set[str],
     containers: set[str],
     counters: set[str],
+    grid_placements: set[str],
 ) -> None:
     index = 0
     length = len(nodes)
@@ -2060,6 +2183,7 @@ def _collect_symbols_from_rule_list(
                             font_families=font_families,
                             containers=containers,
                             counters=counters,
+                            grid_placements=grid_placements,
                         )
                     break
                 prelude.append(cur)
@@ -2078,6 +2202,7 @@ def _collect_symbols_from_rule_list(
             block.items,
             containers=containers,
             counters=counters,
+            grid_placements=grid_placements,
         )
 
 
@@ -2089,6 +2214,7 @@ def collect_css_symbols(
     font_families: set[str] = set()
     containers: set[str] = set()
     counters: set[str] = set()
+    grid_placements: set[str] = set()
     for sheet in stylesheets:
         raw = _preprocess_css(sheet)
         if not raw.strip():
@@ -2101,6 +2227,7 @@ def collect_css_symbols(
                 font_families=font_families,
                 containers=containers,
                 counters=counters,
+                grid_placements=grid_placements,
             )
     for attr in style_attributes:
         raw = _preprocess_css(attr)
@@ -2112,12 +2239,14 @@ def collect_css_symbols(
                 nodes,
                 containers=containers,
                 counters=counters,
+                grid_placements=grid_placements,
             )
     return _CssDeclaredSymbols(
         keyframes=frozenset(keyframes),
         font_families=frozenset(font_families),
         containers=frozenset(containers),
         counters=frozenset(counters),
+        grid_placements=frozenset(grid_placements),
     )
 
 
@@ -2172,18 +2301,21 @@ def stylesheet_language_parts(
         font_families: set[str] = set()
         containers: set[str] = set()
         counters: set[str] = set()
+        grid_placements: set[str] = set()
         _collect_symbols_from_rule_list(
             nodes,
             keyframes=keyframes,
             font_families=font_families,
             containers=containers,
             counters=counters,
+            grid_placements=grid_placements,
         )
         symbols = _CssDeclaredSymbols(
             keyframes=frozenset(keyframes),
             font_families=frozenset(font_families),
             containers=frozenset(containers),
             counters=frozenset(counters),
+            grid_placements=frozenset(grid_placements),
         )
     else:
         symbols = declared_symbols

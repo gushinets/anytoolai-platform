@@ -623,6 +623,7 @@ def test_wrong_language_is_retried_before_result_publication(
     "short", "mixed", "noise_padded", "labelled_mixed", "two_labelled_mixed", "header_padded",
     "named_colon_mixed", "nested_label_mixed", "generic_name",
     "upper_mixed", "decomposed_short", "abbreviation_padding", "iso_padding", "identifier_padding",
+    "technology_names",
 ])
 def test_unresolved_auto_inputs_fail_without_generation_retry(
     app: Any, request_platform_api, session_factory: SessionFactory, kind: str, source_case: str,
@@ -647,6 +648,7 @@ def test_unresolved_auto_inputs_fail_without_generation_retry(
         "abbreviation_padding": "Diseña catálogo rápido pdf ui ux api",
         "iso_padding": "Diseña catálogo rápido ALL TRY RUB",
         "identifier_padding": "Crea un sitio web ID1 ID2 ID3",
+        "technology_names": "React Django TypeScript Laravel Rails PostgreSQL",
         "labelled_mixed": f"Client: {english} Notes: {spanish}",
         "two_labelled_mixed": f"Client name: Elena. Notes: {english} Message: {spanish}",
     }

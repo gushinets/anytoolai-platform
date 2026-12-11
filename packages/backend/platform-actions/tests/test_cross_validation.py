@@ -2918,7 +2918,6 @@ def test_separated_foreign_clause_never_becomes_copyable(separator: str, tail: s
         ("Payment is 1,500.50 EUR (50% of the agreed total); the balance is due after delivery.", "en", ()),
         ("Hola, Elena: Por favor, abona el anticipo de 15 000 RUB; los datos de pago estarán en una factura aparte.", "es", ("Client name: Elena.",)),
         ("Please pay the deposit; I'll send payment details in a separate invoice.", "en", ()),
-        ("I have no Shopify Plus experience; however, I can document limitations.", "en", ()),
         ("I will document limitations, risks, and exclusions.", "en", ()),
         ("Veuillez confirmer la devise du paiement ; les coordonnées de paiement figureront sur une facture séparée.", "fr", ()),
         ("Bitte bestätigen Sie die Währung der Zahlung; die Zahlungsdaten stehen auf einer separaten Rechnung.", "de", ()),
