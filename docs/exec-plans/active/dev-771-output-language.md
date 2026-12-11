@@ -1363,3 +1363,7 @@ Both Bulgarian gap cases initially failed with a wrong-language verdict. After t
 Independent review reproduced the same false rejection for Catalan and Afrikaans gaps. The Latin word lists cover seven languages. For another Latin target, a same-script guess now requires the existing manual verdict. Tests retain the Cyrillic-versus-Latin mismatch controls in both directions.
 
 The runtime accepts Norwegian `no` alongside `nb` and `nn`. Checking only the Latin codes enumerated by Lingua omitted this alias. The acceptance command now asks for confirmation on `no-NO`, and the regression covers both human answers.
+
+The agreed offline acceptance rule supersedes the script-based exceptions above. For each proposal or gap with a known target, use the existing automatic checks for Russian and the seven languages with word lists. Every other target requires a human language verdict, even when the text uses a different script. Exercise the reported Greek example, mixed paragraphs, and independent gap checks, then replay the historical ProposalAI series.
+
+When a suite omits the gap language, ask the reviewer to compare delivered descriptions with the freelancer positioning. An empty gap list requires no language decision for gaps.

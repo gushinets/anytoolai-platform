@@ -73,7 +73,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import re2
-from lingua import Language
 
 from anytoolai_platform_actions.structured_llm.cross_validation.persuasive_text import numbers_absent_from_context
 from anytoolai_platform_core.providers.models import CONTEXTUAL_REVIEW_PURPOSE
@@ -126,26 +125,14 @@ _FUNCTION_WORDS = {
 OTHER_CYRILLIC = re.compile(r"[іїєґўјљњћђџѓќѕ]|ъ(?![еёюя])|\bще\b")
 
 
-# The heuristic has no positive word evidence for these languages.
-_OTHER_CYRILLIC_TARGETS = {
-    lang.iso_code_639_1.name.lower() for lang in Language.all_with_cyrillic_script()
-    if lang != Language.RUSSIAN
-}
-_NON_LATIN_TARGETS = {
-    lang.iso_code_639_1.name.lower() for lang in Language.all() - Language.all_with_latin_script()
-}
-
-
 def detect_language(text: str, min_words: int = 20, *, expected: str | None = None) -> str | None:
     """Return a language guess, or None when the expected language needs human confirmation."""
+    if expected is not None and expected != "ru" and expected not in _FUNCTION_WORDS:
+        return None
     if _cyrillic_share(text) > 0.5:
-        # A Russian guess based only on script cannot disprove a Bulgarian or other Cyrillic target.
-        if expected in _OTHER_CYRILLIC_TARGETS or OTHER_CYRILLIC.search(text.lower()):
+        if OTHER_CYRILLIC.search(text.lower()):
             return None
         return "ru"
-    # Locale aliases such as Norwegian "no" need confirmation too.
-    if expected is not None and expected not in _FUNCTION_WORDS and expected not in _NON_LATIN_TARGETS:
-        return None
     words = re.findall(r"[^\W\d_]+", text.lower())
     if len(words) < min_words:
         return None
@@ -186,7 +173,7 @@ def check_proposal(
     return {
         "wrong_language": any(found not in (None, expected) for found in [language, *passages]),
         "wrong_gaps_language": any(found not in (None, gap_expected) for found in gap_languages),
-        "language_unverified": None in [language, *passages, *gap_languages],
+        "language_unverified": None in [language, *passages, *gap_languages] or (bool(gaps) and not gap_expected),
         "placeholder": bool(PLACEHOLDER.search(text)),
         "meta_phrase": bool(META.search(text)),
         "invented_number": _has_invented_number(text, order["task_text"], profile),

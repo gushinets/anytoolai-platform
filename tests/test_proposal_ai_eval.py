@@ -799,6 +799,9 @@ def test_every_part_of_the_answer_is_checked_for_its_language(tmp_path: Path, ca
     ("profile_language", "af", "Geen ervaring met die ontwerp van webwerwe vir die maatskappy "
                                  "word in die profiel genoem."),
     ("profile_language", "no-NO", "Erfaring med de aktuelle verktøyene for webutvikling er ikke nevnt i profilen."),
+    ("profile_language", "el", 'Δεν δηλώνεται εμπειρία με τις πλατφόρμες "The Graph" και "The Trade Desk".'),
+    ("profile_language", "bg", "The profile does not mention this skill."),
+    ("profile_language", "el", "В профиле не указан опыт работы с этой платформой."),
 ])
 def test_unmodeled_gap_language_needs_a_human_verdict(tmp_path, capsys, setting, locale, description):
     order = {**ORDER, setting: locale}
@@ -813,11 +816,6 @@ def test_unmodeled_gap_language_needs_a_human_verdict(tmp_path, capsys, setting,
         assert report.startswith(f"# Suite t: {expected}"), report
         assert code == (0 if expected == "PASS" else 1)
 
-    other_script = ("The profile does not mention this skill." if locale.startswith("bg")
-                    else "В профиле не указан опыт работы с этой платформой.")
-    run["output"]["gaps"].append({"description": other_script})
-    assert proposal_ai_eval.formal_checks(run, order)["wrong_gaps_language"]
-
 
 def test_bulgarian_body_and_paragraphs_are_checked_separately_from_english_gaps():
     order = {**ORDER, "expect_language": "bg-BG"}
@@ -827,7 +825,21 @@ def test_bulgarian_body_and_paragraphs_are_checked_separately_from_english_gaps(
     assert checks["language_unverified"] and not checks["wrong_language"]
     assert not checks["wrong_gaps_language"]
     mixed = " ".join([body] * 5) + "\n\n" + TEXT
-    assert proposal_ai_eval.check_proposal(mixed, gaps, order, PROFILE_EN)["wrong_language"]
+    checks = proposal_ai_eval.check_proposal(mixed, SPANISH_GAPS, order, PROFILE_EN)
+    assert checks["language_unverified"] and not checks["wrong_language"]
+    assert checks["wrong_gaps_language"]
+
+
+def test_gaps_without_a_target_need_confirmation_against_the_freelancer_positioning():
+    order = {k: v for k, v in ORDER.items() if k != "expect_gaps_language"}
+    order["freelancer_positioning"] = "Έχω εμπειρία στην κατασκευή ιστοσελίδων."
+    run = make_run("implicit-gap-target", input=proposal_ai_eval.case_input(order))
+    run["output"] = {"text": TEXT, "gaps": []}
+    assert not proposal_ai_eval.formal_checks(run, order)["language_unverified"]
+    run["output"]["gaps"] = [{"description": "The profile does not mention this skill."}]
+    criteria = proposal_ai_eval.criteria_for(order, run)
+    assert criteria[-1]["id"] == "language-confirmed"
+    assert "freelancer positioning language" in criteria[-1]["question"]
 
 
 def test_an_api_result_or_a_web_form_error_never_satisfies_a_web_form_group(tmp_path: Path, capsys) -> None:
