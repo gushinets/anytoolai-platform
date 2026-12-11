@@ -1345,3 +1345,11 @@ A three-attempt report with two deliveries and one UI failure also needs the fai
 Independent review reproduced a false pass when a failed delivery claimed the frozen reviewer but its physical call contradicted the model or effort. The report now checks the call's recorded policy, routing alias, model, effort and purpose for undelivered attempts too. An attributable transport failure still counts as a failed delivery.
 
 Both product workflows recorded the requested reviewer alias and no response effort on an actual controlled transport timeout. The collectors attribute this failed attempt to its frozen route, while a successful call still needs observed effort. A run claiming adjudication needs a corresponding review call. An ambiguous call purpose or contradictory reviewer identity leaves the attempt unverified.
+
+### Recover an interrupted source deployment
+
+Keep the queue drain that protects jobs admitted against the previous workflow schemas. If a redeploy finds queued work, allow its existing worker container to finish it before starting the candidate. Exercise a stopped worker, an empty queue, and recovery failure. Verify the separate offline ProposalAI language finding on both the merge base and reviewed head.
+
+The original rollout check protected queued input such as `km-KH`, admitted by the previous API but rejected by the new registry. During recovery the runner starts only the existing worker by container ID if there is nonterminal work. An isolated Compose reproduction with PostgreSQL 18 and a test worker first timed out with a queued job, then drained that job with the same container and left the API and worker stopped before candidate startup. Sixty focused runner tests passed.
+
+On both the merge base and the reviewed head, the offline ProposalAI detector labels “Няма данни за опит с платформата за онлайн магазини.” as Russian. The base already flagged this as a wrong-language gap for an explicit evaluation expectation of Bulgarian. DEV-771 also applies the check to the profile language selected in the input. Replaying the same output with Terra and Sol model names gave identical formal verdicts. This limitation belongs to the evaluator and persists across model switches.
