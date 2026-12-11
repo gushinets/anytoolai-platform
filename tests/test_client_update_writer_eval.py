@@ -1998,3 +1998,24 @@ def test_cuw_report_keeps_reviewed_evidence_pending_without_a_frozen_reviewer(tm
     assert series["provider_calls"] == len(run["provider_calls"])
     assert series["provider_retries"] == 0
     assert series["ledger_estimated_cost"] == pytest.approx(0.03)
+
+
+def test_declared_cuw_reviewer_cannot_drift_on_report_or_resume(tmp_path):
+    directory, runs = proved_report_experiment(tmp_path)
+    file = directory / "manifest.json"
+    manifest = json.loads(file.read_text(encoding="utf-8"))
+    manifest["suite"]["reviewer_configuration"] = _REVIEWER_CONFIG
+    manifest["suite_sha256"] = eval_module.digest(manifest["suite"])
+    manifest["reviewer_configuration"] = {**_REVIEWER_CONFIG, "reasoning_effort": "low"}
+    file.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="frozen reviewer_configuration differs"):
+        report_module.summarize(tmp_path)
+    with pytest.raises(ValueError, match="frozen reviewer_configuration differs"):
+        eval_module.validate_resume_manifest(manifest, manifest)
+    manifest["reviewer_configuration"] = _REVIEWER_CONFIG
+    runs[0]["provider_calls"].append(_REVIEW_CALL)
+    runs[0]["reviewer_configuration"] = {**_REVIEWER_CONFIG, "reasoning_effort": "low"}
+    with pytest.raises(ValueError, match="configuration mismatch: reviewer_configuration"):
+        eval_module.validate_runs(manifest, runs)
+    runs[0].pop("reviewer_configuration")
+    eval_module.validate_runs(manifest, runs)

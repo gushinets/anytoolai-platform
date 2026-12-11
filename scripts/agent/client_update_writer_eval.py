@@ -47,7 +47,9 @@ from proposal_ai_eval import (
     read_jsonl,
     reviewer_configuration,
     reviewer_problems,
+    reviewed_run,
     router_deployment,
+    valid_reviewer_configuration,
 )
 
 EvaluationStatus = Literal["PASS", "FAIL", "PENDING"]
@@ -80,6 +82,9 @@ def validate_suite(suite: dict) -> str:
     """Validate a single-mode suite and return its prompt filename."""
     if not isinstance(suite, dict):
         raise ValueError("suite must be an object")
+    declared = suite.get("reviewer_configuration")
+    if declared is not None and not valid_reviewer_configuration(declared):
+        raise ValueError("suite reviewer_configuration is malformed")
     cases = suite.get("cases")
     if not isinstance(cases, list) or not cases:
         raise ValueError("suite must contain cases")
@@ -176,7 +181,7 @@ def active_product_configuration(project: str, router: dict) -> tuple[str, dict 
         (policy,) = matches
         group = policy["model"]
         if policy["provider"] == "litellm" and isinstance(group, str) and group.strip():
-            return group, reviewer_configuration(policies, ref, router)
+            return group, reviewer_configuration(policies, policy, router)
     except (KeyError, TypeError, ValueError, yaml.YAMLError, subprocess.CalledProcessError) as exc:
         raise ValueError("cannot resolve Client Update Writer provider policy") from exc
     raise ValueError("Client Update Writer requires an active LiteLLM model group")
@@ -238,6 +243,10 @@ def validate_manifest_identity(manifests: Iterable[dict]) -> None:
     for manifest in manifests:
         if "suite" in manifest and manifest.get("suite_sha256") != digest(manifest["suite"]):
             raise ValueError("suite manifest digest mismatch")
+        declared = manifest.get("suite", {}).get("reviewer_configuration")
+        frozen = manifest.get("reviewer_configuration")
+        if declared is not None and frozen is not None and declared != frozen:
+            raise ValueError("frozen reviewer_configuration differs from the evaluation suite")
     for field in ("suite_sha256", "prompt_sha256", "model_group", "reviewer_configuration"):
         values = {digest(m[field]) for m in manifests if m.get(field) is not None}
         if len(values) > 1:
@@ -270,6 +279,10 @@ def validate_runs(manifest: dict, runs: list[dict]) -> None:
         for field in ("input", "output"):
             if run[field + "_sha256"] != digest(run[field]):
                 raise ValueError(f"{field} digest mismatch")
+        if reviewed_run(run) and run.get("reviewer_configuration") is not None and (
+            run["reviewer_configuration"] != manifest.get("reviewer_configuration")
+        ):
+            raise ValueError("configuration mismatch: reviewer_configuration")
         for field in ("model", "reasoning_effort", "prompt_sha256"):
             if run[field] != manifest[field]:
                 raise ValueError(f"configuration mismatch: {field}")
@@ -462,6 +475,7 @@ def collect(args: argparse.Namespace) -> None:
     }
     if suite["cases"][0].get("mode") == "prepaid_request" and reviewer:
         snapshot["reviewer_configuration"] = reviewer
+    validate_manifest_identity((snapshot,))
     manifest_path = args.out / "manifest.json"
     if manifest_path.exists():
         saved = json.loads(manifest_path.read_text(encoding="utf-8"))

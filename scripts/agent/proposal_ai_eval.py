@@ -150,7 +150,8 @@ def _is_heading_like(line: str) -> bool:
 
 
 def check_proposal(
-    text: str, gaps: list, order: dict, profile: str, *, expect_language: str | None = None
+    text: str, gaps: list, order: dict, profile: str, *, expect_language: str | None = None,
+    profile_language: str | None = None,
 ) -> dict[str, bool | int]:
     """Formal checks (True means violated) plus the word count. `expect_language` overrides the
     order's own (an explicit `language`). A language the detector cannot tell apart is reported as
@@ -165,7 +166,7 @@ def check_proposal(
         for passage in re.split(r"\n\s*\n", text)
         if len(re.findall(r"[^\W\d_]+", passage)) >= PASSAGE_MIN_WORDS
     ]
-    gap_expected = order.get("expect_gaps_language")
+    gap_expected = _expected_gaps_language(order, profile_language)
     gap_languages = [detect_language(gap["description"], GAP_MIN_WORDS) for gap in gaps] if gap_expected else []
     return {
         "wrong_language": any(found not in (None, expected) for found in [language, *passages]),
@@ -218,16 +219,22 @@ def criteria_for(order: dict, run: dict | None = None) -> list[dict]:
     gets a question for the reviewer."""
     criteria = [NO_CRITICAL_ERROR, *order.get("criteria", [])]
     if run and run.get("output") and formal_checks(run, order)["language_unverified"]:
+        gaps_language = _expected_gaps_language(order, run["input"].get("profile_language"))
         criteria.append({
             "id": LANGUAGE_CONFIRMED, "kind": "requirement", "critical": False,
             "question": f"Is the proposal text in {_expected_language(run, order)} and is every gap description in "
-            f"{order.get('expect_gaps_language', 'the freelancer positioning language')}?",
+            f"{gaps_language or 'the freelancer positioning language'}?",
         })
     return criteria
 
 
 def _expected_language(run: dict, order: dict) -> str:
     return (run["input"].get("language") or order["expect_language"]).split("-")[0]
+
+
+def _expected_gaps_language(order: dict, explicit: str | None) -> str | None:
+    locale = explicit or order.get("profile_language") or order.get("expect_gaps_language")
+    return locale.split("-")[0] if locale else None
 
 
 def _digest(value: object) -> str:
@@ -272,7 +279,9 @@ def normalized_orders(fixture: dict, *, result_contract: str | None = None) -> l
 
 def case_input(order: dict) -> dict:
     """The whole input a run of this case must carry: no key more, no key less."""
-    return {key: order[key] for key in ("task_text", "freelancer_positioning", "tone", "language", "result_contract") if key in order}
+    fields = ("task_text", "freelancer_positioning", "tone", "language", "profile_language",
+              "result_contract")
+    return {key: order[key] for key in fields if key in order}
 
 
 def case_hash(order: dict) -> str:
@@ -312,6 +321,7 @@ def formal_checks(run: dict, order: dict) -> dict[str, bool | int]:
     return check_proposal(
         output["text"], output.get("gaps", []), order, run["input"]["freelancer_positioning"],
         expect_language=run["input"].get("language"),
+        profile_language=run["input"].get("profile_language"),
     )
 
 
@@ -328,9 +338,12 @@ def delivery_latency(run: dict) -> float | None:
 
 def config_mismatches(run: dict, group: dict) -> list[str]:
     """A run made with another channel, model, reasoning or prompt is not an observation of this group."""
+    fields = ["channel", "model", "reasoning_effort", "prompt_sha256"]
+    if group.get("reviewer_configuration") is not None and reviewed_run(run):
+        fields.append("reviewer_configuration")
     return [
         f"{field} is {run.get(field)!r}, the program requires {group[field]!r}"
-        for field in ("channel", "model", "reasoning_effort", "prompt_sha256")
+        for field in fields
         if run.get(field) != group[field]
     ]
 
@@ -466,6 +479,7 @@ def program_groups(suite: dict, orders: dict[str, dict]) -> dict[tuple[str, str]
     """One group per series and case; a block of the program shares everything but the case."""
     groups: dict[tuple[str, str], dict] = {}
     configurations: dict[str, tuple] = {}
+    reviewers: dict[str, dict] = {}
     if not suite.get("program"):
         raise SuiteError("program: nothing is planned")
     for block in suite["program"]:
@@ -483,6 +497,12 @@ def program_groups(suite: dict, orders: dict[str, dict]) -> dict[tuple[str, str]
         configuration = tuple(json.dumps(group[key], sort_keys=True) for key in ("channel", "model", "reasoning_effort", "prompt_sha256"))
         if configurations.setdefault(group["series"], configuration) != configuration:
             raise SuiteError(f"program: series {group['series']} is planned with two configurations")
+        reviewer = group.get("reviewer_configuration")
+        if reviewer is not None:
+            if not valid_reviewer_configuration(reviewer):
+                raise SuiteError(f"program: invalid reviewer_configuration for {group['series']}")
+            if reviewers.setdefault(group["series"], reviewer) != reviewer:
+                raise SuiteError(f"series {group['series']} declares two reviewer configurations")
         if not group["cases"]:
             raise SuiteError(f"program block {group['series']}: no cases")
         for case_id in group["cases"]:
@@ -491,6 +511,9 @@ def program_groups(suite: dict, orders: dict[str, dict]) -> dict[tuple[str, str]
             if (group["series"], case_id) in groups:
                 raise SuiteError(f"program: {group['series']} {case_id} planned twice")
             groups[(group["series"], case_id)] = group
+    for (series, _), group in groups.items():
+        if series in reviewers:
+            group["reviewer_configuration"] = reviewers[series]
     for case_id in {key[1] for key in groups}:
         if suite.get("cases", {}).get(case_id) != case_hash(orders[case_id]):
             raise SuiteError(f"case {case_id} is not the one that was approved (its input, checks or questions changed)")
@@ -501,6 +524,7 @@ def check_runs(runs: list[dict], groups: dict[tuple[str, str], dict], orders: di
     """Raise SuiteError for runs the program does not allow: repeated, unplanned, outside its attempts or
     sent with another input than their case."""
     seen_ids, seen, sessions = set(), set(), set()
+    observed_reviewers: dict[str, dict] = {}
     for run in runs:
         key = (run["series"], run["case_id"], run["attempt"])
         group = groups.get(key[:2])
@@ -508,6 +532,12 @@ def check_runs(runs: list[dict], groups: dict[tuple[str, str], dict], orders: di
             raise SuiteError(f"duplicate run {run['run_id']} ({key})")
         if group is None or not 1 <= run["attempt"] <= group["attempts"]:
             raise SuiteError(f"run {run['run_id']} is not in the program ({key})")
+        if group.get("reviewer_configuration") is None and reviewed_run(run):
+            reviewer = run.get("reviewer_configuration")
+            if valid_reviewer_configuration(reviewer) and (
+                observed_reviewers.setdefault(run["series"], reviewer) != reviewer
+            ):
+                raise SuiteError(f"series {run['series']} has conflicting reviewer configurations")
         if run["input"] != case_input(orders[run["case_id"]]):
             raise SuiteError(f"run {run['run_id']}: input is not the input of case {run['case_id']}")
         if run["runtime_status"] == "ok" and not run.get("session_id"):
@@ -615,17 +645,25 @@ def read_stack(project: str) -> dict:
         deployment = router_deployment(router, group)
         if deployment is not None:
             models[group] = {"model": deployment[0], "reasoning_effort": deployment[1]}
+    generation_policy = {}
     try:
         policies = yaml.safe_load(_docker(project, "platform-worker", "cat",
                                           "/app/configs/kernel/provider_policies.yaml"))
         profile = json.loads(_docker(project, "platform-worker", "cat",
                                      "/app/live-profile-manifest.json"))
         generation_ref = profile["enabled_products"]["proposal_ai"]["provider_policy_ref"]
-        reviewer = reviewer_configuration(policies, generation_ref, router)
+        policy = next((p for p in policies["provider_policies"]
+                       if p.get("provider_policy_ref") == generation_ref), {})
+        reviewer = reviewer_configuration(policies, policy, router)
+        if isinstance(policy.get("model"), str):
+            generation_policy = {
+                "provider_policy_ref": generation_ref, "gateway_model": policy["model"],
+            }
     except (KeyError, ValueError, TypeError, yaml.YAMLError, subprocess.CalledProcessError):
         # Unreviewed runs on older stacks only require the generation router.
         reviewer = None
-    return {"prompt_sha256": hashes, "models": models, "reviewer_configuration": reviewer}
+    return {"prompt_sha256": hashes, "models": models, "reviewer_configuration": reviewer,
+            **({"generation_policy": generation_policy} if generation_policy else {})}
 
 
 def ledger_purpose(call: dict) -> str | None:
@@ -665,9 +703,18 @@ def matches_model(actual: object, expected: object) -> bool:
     )
 
 
-def reviewer_configuration(policies: dict, generation_ref: str, router: dict) -> dict | None:
+def generation_model_matches(call: dict, alias: str, model: str | None) -> bool:
+    if not model:
+        return False
+    if call.get("status") == "succeeded":
+        return matches_model(call.get("model"), model)
+    return call.get("status") in ("failed", "timed_out") and (
+        call.get("model") == alias or matches_model(call.get("model"), model)
+    )
+
+
+def reviewer_configuration(policies: dict, policy: dict, router: dict) -> dict | None:
     policies_by_ref = {p["provider_policy_ref"]: p for p in policies["provider_policies"]}
-    policy = policies_by_ref.get(generation_ref, {})
     review_ref = policy.get("metadata", {}).get("contextual_review_policy_ref")
     group = policies_by_ref.get(review_ref, {}).get("model")
     if not group or not isinstance(review_ref, str):
@@ -694,6 +741,18 @@ def router_deployment(router: dict, group: str) -> tuple[str, str | None] | None
     return None
 
 
+def reviewed_run(run: dict) -> bool:
+    return any(ledger_purpose(call) == CONTEXTUAL_REVIEW_PURPOSE
+               for call in run.get("provider_calls") or [])
+
+
+def valid_reviewer_configuration(configuration: object) -> bool:
+    fields = ("provider_policy_ref", "gateway_model", "model", "reasoning_effort")
+    return isinstance(configuration, dict) and all(
+        isinstance(configuration.get(key), str) and configuration[key].strip() for key in fields
+    )
+
+
 def reviewer_problems(calls: list[dict], configuration: dict | None) -> list[str]:
     if any(ledger_purpose(call) is None for call in calls):
         return ["unrecognized or conflicting provider call purpose"]
@@ -703,10 +762,7 @@ def reviewer_problems(calls: list[dict], configuration: dict | None) -> list[str
     if not any(ledger_purpose(call) == "generation" and call.get("status") == "succeeded"
                for call in calls):
         return ["successful generation provider call missing"]
-    fields = ("provider_policy_ref", "gateway_model", "model", "reasoning_effort")
-    if not isinstance(configuration, dict) or not all(
-        isinstance(configuration.get(key), str) and configuration[key] for key in fields
-    ):
+    if not valid_reviewer_configuration(configuration):
         return ["frozen contextual reviewer configuration missing"]
     for call in reviews:
         efforts = observed_efforts(call)
@@ -788,16 +844,26 @@ def run_once(args: argparse.Namespace, order: dict, attempt: int, stack: dict | 
         costs = [call["estimated_cost"] for call in calls]
         record["estimated_cost"] = sum(costs) if costs and None not in costs else None
         generation = [call for call in calls if ledger_purpose(call) == "generation"]
-        if any(ledger_purpose(call) == CONTEXTUAL_REVIEW_PURPOSE for call in calls):
+        if reviewed_run(record):
             record["reviewer_configuration"] = stack.get("reviewer_configuration")
         recognized = all(ledger_purpose(call) is not None for call in calls)
         aliases = {call.get("gateway_model") for call in generation}
-        succeeded = [call for call in generation if call.get("status") == "succeeded"]
-        if recognized and len(aliases) == 1 and succeeded:
-            params = stack["models"].get(aliases.pop(), {})
+        if recognized and len(aliases) == 1:
+            alias = aliases.pop()
+            params = stack["models"].get(alias, {})
             model, effort = params.get("model"), params.get("reasoning_effort")
-            if all(matches_model(call.get("model"), model) for call in succeeded) and all(
-                value == effort for call in generation for value in observed_efforts(call)
+            selected = stack.get("generation_policy", {})
+            responded = any(call.get("status") == "succeeded" for call in generation)
+            if not responded and (record["runtime_status"] != "error" or (
+                not selected and list(stack["models"].values()).count(params) != 1
+            )):
+                return record
+            # A failed transport records its requested alias rather than a response model.
+            if all(
+                all(call.get(key) == value for key, value in selected.items())
+                and generation_model_matches(call, alias, model)
+                and all(value == effort for value in observed_efforts(call))
+                for call in generation
             ):
                 record["model"], record["reasoning_effort"] = model, effort
     return record

@@ -451,6 +451,30 @@ def make_run(run_id: str, text: str = TEXT, attempt: int = 1, case: str = ORDER[
     }
 
 
+def test_eval_pins_both_language_choices_and_checks_gaps_independently():
+    order = {
+        **ORDER, "language": "en", "profile_language": "es-MX",
+        "freelancer_positioning": "Shopify", "result_contract": proposal_ai_eval.RESULT_CONTRACT,
+    }
+    payload = proposal_ai_eval.case_input(order)
+    schema = REPO_ROOT / proposal_ai_eval.PROMPTS.parent / "schemas/generate_input.schema.json"
+    assert set(payload) == set(json.loads(schema.read_text())["properties"])
+    assert payload["profile_language"] == "es-MX"
+    assert proposal_ai_eval.case_hash(order) != proposal_ai_eval.case_hash(
+        {**order, "profile_language": "en"}
+    )
+    run = make_run("r1", input=payload, output={"text": TEXT, "gaps": SPANISH_GAPS})
+    checks = proposal_ai_eval.formal_checks(run, order)
+    assert not checks["wrong_language"] and not checks["wrong_gaps_language"]
+    run["output"]["gaps"] = [{"description": "The profile does not mention the required skill."}]
+    assert proposal_ai_eval.formal_checks(run, order)["wrong_gaps_language"]
+    run["output"]["gaps"] = [{"description": "Shopify."}]
+    criteria = proposal_ai_eval.criteria_for(order, run)
+    assert any(c["id"] == proposal_ai_eval.LANGUAGE_CONFIRMED
+               and "text in en" in c["question"] and "description in es?" in c["question"]
+               for c in criteria)
+
+
 def decide(run: dict, answers: dict[str, str], order: dict = ORDER) -> list[dict]:
     criteria = {c["id"]: c for c in proposal_ai_eval.criteria_for(order, run)}
     return [
@@ -1428,3 +1452,93 @@ def test_worker_snapshot_retains_only_unambiguous_model_settings():
         "provider_policy_ref": "check", "gateway_model": "review",
         "model": "reviewer", "reasoning_effort": "medium",
     }
+
+
+@pytest.mark.parametrize(("declared", "review_efforts", "status"), [
+    (True, [None, "medium", "medium"], 0),
+    (True, [None, None, None], 0),
+    (True, [None, "high", None], 1),
+    (False, [None, "medium", "medium"], 0),
+    (False, [None, "medium", "high"], 2),
+    (False, ["high", None, "medium"], 2),
+])
+def test_accept_requires_one_reviewer_for_reviewed_runs_in_a_series(
+    tmp_path, capsys, declared, review_efforts, status,
+):
+    runs = attempts(3)
+    for run, effort in zip(runs, review_efforts, strict=True):
+        run["provider_calls"] = [{**_GENERATION, "metadata": {"reasoning_effort": "medium"}}]
+        if effort:
+            run["reviewer_configuration"] = {**_REVIEW_CONFIG, "reasoning_effort": effort}
+            run["provider_calls"].append({**_REVIEW, "metadata": {
+                "call_purpose": "contextual_language_review", "reasoning_effort": effort,
+            }})
+    plan = [{"series": "luna-medium", "cases": [ORDER["id"]], "attempts": 3, "min_usable": 3,
+             "reasoning_effort": "medium", **({"reviewer_configuration": _REVIEW_CONFIG}
+                                              if declared else {})}]
+    code, out = run_accept(tmp_path, runs, confirmed(runs), capsys, program=plan)
+    assert code == status, out
+    if status:
+        assert "reviewer" in out
+
+
+def test_reviewer_is_a_series_setting_across_proposal_program_blocks(tmp_path):
+    case = {**ORDER, "id": "another"}
+    block = {"series": "s", "cases": [ORDER["id"]], "attempts": 1, "min_usable": 1,
+             "reasoning_effort": "medium"}
+    declared = {"reviewer_configuration": _REVIEW_CONFIG}
+    path = write_suite(tmp_path, [], [], orders=[ORDER, case],
+                       program=[block, {**block, **declared, "cases": [case["id"]]}])
+    suite, orders, _, _ = proposal_ai_eval.load_suite(path)
+    groups = proposal_ai_eval.program_groups(suite, orders)
+    assert all(group["reviewer_configuration"] == _REVIEW_CONFIG for group in groups.values())
+    suite["program"][0]["reviewer_configuration"] = {**_REVIEW_CONFIG, "reasoning_effort": "high"}
+    with pytest.raises(proposal_ai_eval.SuiteError, match="two reviewer configurations"):
+        proposal_ai_eval.program_groups(suite, orders)
+    suite["program"][0]["reviewer_configuration"] = {"model": "incomplete"}
+    with pytest.raises(proposal_ai_eval.SuiteError, match="invalid reviewer_configuration"):
+        proposal_ai_eval.program_groups(suite, orders)
+
+
+@pytest.mark.parametrize(("change", "pinned_policy", "counts_as_failure"), [
+    ({}, True, True), ({"status": "timed_out"}, True, True),
+    ({"model": "unexpected_response_model"}, True, False),
+    ({"gateway_model": "alternate", "model": "alternate"}, True, False),
+    ({"provider_policy_ref": "other_policy"}, True, False),
+    ({"call_purpose": "unknown"}, True, False), ({"status": "running"}, True, False),
+    ({"observed_reasoning_effort": "high"}, True, False),
+    ({}, False, False),
+])
+def test_cli_failed_provider_attempt_is_counted_only_for_its_frozen_target(
+    tmp_path, capsys, change, pinned_policy, counts_as_failure,
+):
+    order = {**ORDER, "result_contract": proposal_ai_eval.RESULT_CONTRACT}
+    orders = tmp_path / "orders.json"
+    orders.write_text(json.dumps({"orders": [order]}), encoding="utf-8")
+    target = {"model": "openai/gpt-6-luna", "reasoning_effort": "medium"}
+    scope = {"gateway_model": "gen", "provider_policy_ref": "gen-policy"}
+    stack = {"prompt_sha256": HASHES, "models": {"gen": target, "alternate": target}}
+    if pinned_policy:
+        stack["generation_policy"] = scope
+    call = {**scope, "model": "gen", "status": "failed", "estimated_cost": None, **change}
+    out = tmp_path / "evidence.jsonl"
+    with (
+        patch.object(proposal_ai_eval, "_git_state", return_value={}),
+        patch.object(proposal_ai_eval, "read_stack", return_value=stack),
+        patch.object(proposal_ai_eval, "read_provider_calls", return_value=[call]),
+        patch.object(proposal_ai_eval, "_request", side_effect=[
+            {"guest_id": "guest"}, {"scenario_session_id": "scenario_session_a"},
+            {"status": "failed"},
+        ]),
+    ):
+        assert proposal_ai_eval.main(["run", "--api-url", "http://local", "--orders", str(orders),
+                                      "--series", "s", "--out", str(out),
+                                      "--compose-project", "dev"]) == 0
+    run, = proposal_ai_eval.read_jsonl(out)
+    assert run["runtime_status"] == "error" and run["provider_calls"] == [call]
+    assert run["model"] == (target["model"] if counts_as_failure else None)
+    plan = [{"series": "s", "channel": "api", "cases": [order["id"]], "attempts": 1,
+             "min_usable": 1, **target}]
+    code, result = run_accept(tmp_path, [run], [], capsys, program=plan, orders=[order])
+    assert code == 1
+    assert f"# Suite t: {'FAIL' if counts_as_failure else 'PENDING'}" in result
