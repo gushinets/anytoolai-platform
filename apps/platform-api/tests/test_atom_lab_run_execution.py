@@ -288,6 +288,7 @@ _EN_FOREIGN = "Please confirm the payment before we start the project. Perfecto.
     ("A06", _ES_PAYMENT, "es", "expected_language", False),
     ("A06", _EN_TECH, "en", "expected_language", True),
     ("A06", _EN_FOREIGN, "en", "authored_text", True),
+    ("A06", _ES_PAYMENT, "es", "provider_failure", False),
     ("A04", _ES_PAYMENT, "es", "expected_language", False),
     ("A04", _EN_FOREIGN, "en", "authored_text", False),
 ])
@@ -314,6 +315,9 @@ def test_lab_adjudicates_disputed_output_with_selected_model(
     class AdjudicatingAdapter(_FinalAnswerAdapter):
         async def complete(self, request):
             if request.call_purpose == CONTEXTUAL_REVIEW_PURPOSE:
+                if role == "provider_failure":
+                    self.requests.append(request)
+                    raise TimeoutError("review transport timed out")
                 evidence = json.loads(request.prompt.split("Evidence JSON:\n", 1)[1])
                 self.output = json.dumps({"decisions": [
                     {"id": item["id"], "role": role} for item in evidence["items"]
@@ -340,8 +344,9 @@ def test_lab_adjudicates_disputed_output_with_selected_model(
     assert generated.retry_policy.hard_limits == reviewed.retry_policy.hard_limits
     assert reviewed.retry_policy.transport.max_attempts == 1
     assert detail["diagnostics"]["physical_calls"] == len(adapter.requests)
-    if permitted:
-        assert detail["diagnostics"]["succeeded_first_attempt"]
+    assert detail["diagnostics"]["transport_attempts"] == len(adapter.requests)
+    assert detail["diagnostics"]["validation_attempts"] == 1
+    assert detail["diagnostics"]["succeeded_first_attempt"] is (True if permitted else None)
     assert detail["snapshot"]["provider"]["policy"]["contextual_review_definition_hash"]
 
 
