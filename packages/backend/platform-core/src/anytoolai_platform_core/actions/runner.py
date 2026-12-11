@@ -15,7 +15,10 @@ from anytoolai_platform_core.actions.executor import (
     ActionExecutorRequest,
     ActionExecutorResponse,
 )
-from anytoolai_platform_core.actions.input_validation import ActionInputValidator
+from anytoolai_platform_core.actions.input_validation import (
+    ActionInputValidationError,
+    ActionInputValidator,
+)
 from anytoolai_platform_core.actions.models import ActionResult, ActionRunRecord, ActionRunStatus
 from anytoolai_platform_core.actions.repository import ActionRunRepository
 from anytoolai_platform_core.artifacts.repository import ArtifactRepository
@@ -57,11 +60,6 @@ from anytoolai_platform_core.structured_output.schemas import (
 from anytoolai_platform_core.workflows.models import JobStatus
 
 _OUTPUT_ARTIFACT_ID_UNSET = object()
-
-
-class ActionInputValidationError(PlatformError):
-    def __init__(self, message: str = "Action input validation failed.") -> None:
-        super().__init__("action_input_validation_failed", message)
 
 
 class ActionRunner:

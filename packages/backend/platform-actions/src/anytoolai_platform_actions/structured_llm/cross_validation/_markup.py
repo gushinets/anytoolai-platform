@@ -2,11 +2,22 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from html import unescape
 from html.parser import HTMLParser
 from typing import Any
 
 from anytoolai_platform_core.common.authored_text import has_authored_text
 from markdown_it import MarkdownIt
+from markdown_it.common.utils import unescapeAll
+from markdown_it.token import Token
+
+from ._aria import role_language_text
+from ._css import (
+    collect_css_symbols,
+    style_attribute_language_parts,
+    stylesheet_language_parts,
+)
+from ._shared import _cross_validation_error
 
 # A hand-rolled tag-name allowlist keeps missing real constructs (svg/math, custom
 # elements like <x-card>, comments, doctypes) no matter how many names get added, and a
@@ -293,6 +304,234 @@ def _reader_text(value: str, text_format: Any, *, skip_code: bool = False) -> st
     return value
 
 
+# The format grammar assigns roles to metadata; an attribute value is not
+# exempt merely because it is inside a tag. Unknown and free-text values
+# (including title, alt, aria-label and data attributes) remain authored.
+_MARKUP_IDENTIFIER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]*")
+_IDENTIFIER_LIST_ATTRIBUTES = frozenset({
+    "class", "rel", "headers", "aria-labelledby", "aria-describedby", "aria-controls",
+    "aria-flowto", "aria-owns",
+})
+_IDENTIFIER_ATTRIBUTES = frozenset({
+    "id", "for", "name", "target", "charset", "encoding", "data-testid", "aria-activedescendant",
+    "aria-details", "aria-errormessage",
+})
+_BOOLEAN_STATES = frozenset({"true", "false"})
+_ENUMERATED_ATTRIBUTES = {
+    **dict.fromkeys((
+        "spellcheck", "draggable", "aria-atomic", "aria-busy", "aria-disabled", "aria-modal",
+        "aria-multiline", "aria-multiselectable", "aria-readonly", "aria-required",
+    ), _BOOLEAN_STATES),
+    **dict.fromkeys((
+        "aria-expanded", "aria-grabbed", "aria-hidden", "aria-selected",
+    ), _BOOLEAN_STATES | {"undefined"}),
+    **dict.fromkeys(("aria-checked", "aria-pressed"), _BOOLEAN_STATES | {"mixed", "undefined"}),
+    "aria-autocomplete": {"none", "inline", "list", "both"},
+    "aria-current": _BOOLEAN_STATES | {"page", "step", "location", "date", "time"},
+    "aria-haspopup": _BOOLEAN_STATES | {"menu", "listbox", "tree", "grid", "dialog"},
+    "aria-invalid": _BOOLEAN_STATES | {"grammar", "spelling"},
+    "aria-live": {"off", "polite", "assertive"},
+    "aria-orientation": {"horizontal", "vertical", "undefined"},
+    "aria-sort": {"ascending", "descending", "other", "none"},
+    "align": {"left", "right", "center", "justify", "char", "top", "middle", "bottom"},
+    "contenteditable": _BOOLEAN_STATES | {"plaintext-only"},
+    "dir": {"ltr", "rtl", "auto"},
+    "scope": {"row", "col", "rowgroup", "colgroup"},
+    "translate": {"yes", "no"},
+    "hidden": {"hidden", "until-found"},
+    **{boolean: {boolean} for boolean in (
+        "allowfullscreen", "async", "autofocus", "autoplay", "checked", "controls", "default",
+        "defer", "disabled", "formnovalidate", "inert", "ismap", "itemscope", "loop", "multiple",
+        "muted", "nomodule", "novalidate", "open", "playsinline", "readonly", "required",
+        "reversed", "selected",
+    )},
+}
+_LOCALE_METADATA = re.compile(r"[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*")
+_URL_ATTRIBUTES = frozenset({"href", "src", "action", "cite", "poster"})
+_TYPE_METADATA = re.compile(r"[A-Za-z0-9_.+-]+(?:/[A-Za-z0-9_.+-]+)?")
+_SCALAR_METADATA_PATTERNS = {
+    "lang": _LOCALE_METADATA, "xml:lang": _LOCALE_METADATA, "type": _TYPE_METADATA,
+    "aria-relevant": re.compile(
+        r"(?:additions|removals|text|all)(?:\s+(?:additions|removals|text|all))*", re.ASCII | re.I
+    ),
+}
+
+
+def _is_markup_metadata(name: str, value: str) -> bool:
+    if name in _ENUMERATED_ATTRIBUTES:
+        return value.isascii() and value.lower() in _ENUMERATED_ATTRIBUTES[name]
+    if pattern := _SCALAR_METADATA_PATTERNS.get(name):
+        return pattern.fullmatch(value) is not None
+    if name in _IDENTIFIER_LIST_ATTRIBUTES:
+        return all(_MARKUP_IDENTIFIER.fullmatch(token) for token in value.split())
+    if name in _IDENTIFIER_ATTRIBUTES:
+        return _MARKUP_IDENTIFIER.fullmatch(value) is not None
+    if name in _URL_ATTRIBUTES:
+        return bool(value) and not any(char.isspace() for char in value)
+    return False
+
+
+class _HtmlLanguageExtractor(_HtmlTextExtractor):
+    """Reader text plus every authored channel of the parsed serialization."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.all_parts: list[str] = []
+        self.extra_parts: list[str] = []
+        self._style_chunks: list[str] | None = None
+        self._stylesheets: list[str] = []
+        self._style_attrs: list[str] = []
+
+    def _authored_boundary(self, tag: str) -> None:
+        if tag in _LINE_BREAK_ELEMENTS or tag in _NON_RENDERED_ELEMENTS:
+            self.all_parts.append("\n")
+
+    def _flush_style(self) -> None:
+        if self._style_chunks is None:
+            return
+        self._stylesheets.append("".join(self._style_chunks))
+        self._style_chunks = None
+
+    def handle_starttag(self, tag: str, attrs: Any) -> None:
+        super().handle_starttag(tag, attrs)
+        self._authored_boundary(tag)
+        if (
+            tag == "style"
+            and self._open_non_rendered[-1:] == ["style"]
+            and self._style_chunks is None
+        ):
+            self._style_chunks = []
+        for name, value in attrs:
+            if name == "role" and value:
+                value = role_language_text(value)
+            if not value or _is_markup_metadata(name, value):
+                continue
+            if name == "style":
+                self._style_attrs.append(value)
+            else:
+                self.extra_parts.append(value)
+
+    def handle_endtag(self, tag: str) -> None:
+        super().handle_endtag(tag)
+        if self._style_chunks is not None and "style" not in self._open_non_rendered:
+            self._flush_style()
+        self._authored_boundary(tag)
+
+    def handle_data(self, data: str) -> None:
+        super().handle_data(data)
+        if self._style_chunks is not None and self._open_non_rendered[-1:] == ["style"]:
+            self._style_chunks.append(data)
+            return
+        # HTMLParser leaves character references in script/style data literal.
+        self.all_parts.append(unescape(data) if self.cdata_elem else data)
+
+    def handle_comment(self, data: str) -> None:
+        self.extra_parts.append(unescape(data))
+
+    def handle_decl(self, decl: str) -> None:
+        if decl.lower().split() != ["doctype", "html"]:
+            self.extra_parts.append(unescape(decl))
+
+    def unknown_decl(self, data: str) -> None:
+        self.extra_parts.append(unescape(data))
+
+    def handle_pi(self, data: str) -> None:
+        self.extra_parts.append(unescape(data))
+
+    def close(self) -> None:
+        super().close()
+        # Python <= 3.12.11 HTMLParser.goahead(end=True) does not flush rawdata
+        # while cdata_elem (unclosed <style>/<script>) is active.
+        if self.cdata_elem and self.rawdata:
+            trailing = self.rawdata
+            self.rawdata = ""
+            self.handle_data(trailing)
+        self._flush_style()
+        if not self._stylesheets and not self._style_attrs:
+            return
+        symbols = collect_css_symbols(self._stylesheets, self._style_attrs)
+        for stylesheet in self._stylesheets:
+            for part in stylesheet_language_parts(
+                stylesheet,
+                is_markup_metadata=_is_markup_metadata,
+                declared_symbols=symbols,
+            ):
+                self.extra_parts.append(unescape(part))
+        for attr_value in self._style_attrs:
+            self.extra_parts.extend(
+                style_attribute_language_parts(
+                    attr_value,
+                    is_markup_metadata=_is_markup_metadata,
+                    declared_symbols=symbols,
+                )
+            )
+        self._stylesheets.clear()
+        self._style_attrs.clear()
+
+
+def _parse_language_html(value: str) -> _HtmlLanguageExtractor:
+    extractor = _HtmlLanguageExtractor()
+    extractor.feed(value)
+    extractor.close()
+    return extractor
+
+
+def _markdown_image_parts(tokens: Any, env: dict[str, Any]) -> list[str]:
+    parts: list[str] = []
+    for token in tokens:
+        if token.type == "image" and token.children:
+            # CommonMark's image-alt renderer omits inline code and nested
+            # attributes. Read its parsed inline content before that loss.
+            rendered = _HTML_RENDERER.renderer.renderInline(
+                token.children, _HTML_RENDERER.options, env,
+            )
+            image = _parse_language_html(rendered)
+            content = "".join(image.all_parts)
+            if content and content != _HTML_RENDERER.renderer.renderInlineAsText(
+                token.children, _HTML_RENDERER.options, env,
+            ):
+                parts.append(content)
+            parts.extend(image.extra_parts)
+        if token.children:
+            parts.extend(_markdown_image_parts(token.children, env))
+    return parts
+
+
+def _language_views(value: str, text_format: Any) -> tuple[str, ...]:
+    """Check readable text and all authored content, never raw markup syntax.
+
+    Markdown rendering preserves its rendered body and raw HTML; definitions
+    (including duplicates), fence info and image descendants lost by rendering
+    are source-only content. The artifact itself is never rewritten.
+    """
+    if text_format not in ("html", "markdown"):
+        return (value,)
+    extras: list[str] = []
+    if text_format == "markdown":
+        env: dict[str, Any] = {}
+        tokens = _HTML_RENDERER.parse(value, env)
+        for label, reference in (
+            *env.get("references", {}).items(),
+            *((ref["label"], ref) for ref in env.get("duplicate_refs", [])),
+        ):
+            if not _MARKUP_IDENTIFIER.fullmatch(label):
+                extras.append(unescapeAll(label))
+            if reference["title"]:
+                extras.append(reference["title"])
+        for token in tokens:
+            if token.type == "fence":
+                info = unescapeAll(token.info).strip().split(maxsplit=1)
+                if info and not _MARKUP_IDENTIFIER.fullmatch(info[0]):
+                    extras.append(info[0])
+                extras.extend(info[1:])
+        extras.extend(_markdown_image_parts(tokens, env))
+        value = _HTML_RENDERER.renderer.render(tokens, _HTML_RENDERER.options, env)
+    extractor = _parse_language_html(value)
+    reader = "".join(extractor.parts)
+    authored = "\n".join(("".join(extractor.all_parts), *extractor.extra_parts, *extras))
+    return tuple(dict.fromkeys((reader, authored)))
+
+
 def _has_visible_text(value: str, text_format: Any) -> bool:
     """Whether `value` shows the reader any non-whitespace text *in the format it will be
     rendered as* -- the same string is content in one format and empty in another:
@@ -333,7 +572,10 @@ def _has_disallowed_plain_text_markup(value: str) -> bool:
     # tokenizes it as an ordinary list item (see `_TASK_LIST_CHECKBOX_RE`).
     if _has_html_construct(value):
         return True
-    tokens = _tokenize_markdown(value)
+    return _disallowed_list_tokens(_tokenize_markdown(value))
+
+
+def _disallowed_list_tokens(tokens: list[Any]) -> bool:
     for index, token in enumerate(tokens):
         if token.type not in _PLAIN_TEXT_WITH_LISTS_TOKEN_TYPES:
             return True
@@ -349,6 +591,40 @@ def _has_disallowed_plain_text_markup(value: str) -> bool:
                 if inline_token.type == "inline" and _TASK_LIST_CHECKBOX_RE.match(inline_token.content):
                     return True
     return False
+
+
+def _preserve_ordered_list_numbers(blocks: list[Token]) -> None:
+    # HTML numbers each item from the preceding one unless li[value] overrides it.
+    next_ordinals: list[int] = []
+    for token in blocks:
+        if token.type == "ordered_list_open":
+            next_ordinals.append(int(token.attrs.get("start", 1)))
+        elif token.type == "ordered_list_close":
+            next_ordinals.pop()
+        elif token.type == "list_item_open" and token.info:
+            ordinal = int(token.info)
+            if ordinal != next_ordinals[-1]:
+                token.attrSet("value", ordinal)
+            next_ordinals[-1] = ordinal + 1
+
+
+def prepare_paragraphs_and_lists(output: dict[str, Any], *, text_format: str) -> dict[str, Any]:
+    # The model supplies literal text and CommonMark list markers. Protect literal escapes,
+    # entities and arithmetic before parsing so formatting cannot change payment details.
+    source = output["text"].replace("\\", "\\\\")
+    source = re.sub(r"&(?=(?:#[0-9]+|#[xX][\da-fA-F]+|[A-Za-z][A-Za-z0-9]*);)", "&amp;", source)
+    source = _escape_alnum_flanked_asterisks(source)
+    env: dict[str, Any] = {}
+    blocks = _HTML_RENDERER.parse(source, env)
+    # markdown-it drops the remaining block at its nesting limit.
+    too_deep = any(token.level + 1 >= _HTML_RENDERER.options["maxNesting"] for token in blocks)
+    if too_deep or env.get("references") or _disallowed_list_tokens(list(_flatten_tokens(blocks))):
+        raise _cross_validation_error("return_only_plain_paragraphs_and_numbered_or_bulleted_lists")
+    if text_format == "html":
+        _preserve_ordered_list_numbers(blocks)
+        rendered = _HTML_RENDERER.renderer.render(blocks, _HTML_RENDERER.options, env)
+        source = rendered.removesuffix("\n")
+    return {**output, "text": source}
 
 
 # Plain-text list markers a CommonMark parser does not treat as lists. A bullet character at the

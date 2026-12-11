@@ -29,6 +29,7 @@ import {
   type PlatformApiClient,
   type PreparedScenarioStart,
   type RuntimeQuotaSummary,
+  type ScenarioSession,
 } from "@anytoolai/ce-kit";
 import { ErrorState } from "../../components/ErrorState";
 import { DataProcessingNotice, DATA_NOTICE_ID } from "../../components/DataProcessingNotice";
@@ -267,7 +268,7 @@ type BootState =
  * screen re-renders in the new language when the UI locale changes (`host.errors.<reason>`). */
 type RetryReason = "startFailed" | "paidAccessUnavailable" | "timeout" | "connectionLost" | "tryAgain" | "quotaCapacityReserved" | "storageUnavailable" | "savedOperationPending";
 
-type Phase<R> =
+type Phase<R, K extends PropertyKey> =
   | { kind: "idle" }
   | { kind: "submitting" }
   | { kind: "running"; scenarioSessionId: string }
@@ -282,7 +283,7 @@ type Phase<R> =
    * same artifact, it never starts a new scenario run (see `fetchResult`/`handleRetryResult`).
    */
   | { kind: "result-fetch-error"; scenarioSessionId: string; resultArtifactId: string; checkpointId: string | null }
-  | { kind: "unknown-error" };
+  | { kind: "unknown-error"; inputError?: ScenarioSession["inputError"]; correctionField?: K };
 
 /**
  * The shared, product-neutral web product runtime: guest identity + runtime config + advisory
@@ -301,7 +302,7 @@ export function ProductRunPage<V extends Record<string, unknown>, R>(props: Prod
   return <ResolvedProductRunPage {...props} selection={selection.state.selection} />;
 }
 
-type RejectedInput<V> = { input: V; errors: Partial<Record<keyof V, FieldError>> };
+type RejectedInput<V> = Partial<Record<keyof V, { input: Partial<V>; error: FieldError }>>;
 
 type VisitRunRecovery =
   | { kind: "unselected"; retiredIds: readonly string[] }
@@ -424,18 +425,18 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   const valuesRef = useLatest(values);
   const initialRejection = selection.kind === "form" ? initialVisitForm?.rejectedInput ?? null : null;
   const rejectedInputRef = useRef(initialRejection);
-  const liveValidationFieldsRef = useRef(new Set<keyof V>(Object.keys(initialRejection?.errors ?? {})));
+  const liveValidationFieldsRef = useRef(new Set<keyof V>(Object.keys(initialRejection ?? {})));
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<keyof V, FieldError>>>(() => {
     const errors: Partial<Record<keyof V, FieldError>> = {};
     if (initialRejection !== null) {
       const validated = validateFields(values);
-      for (const field in initialRejection.errors) {
+      for (const field in initialRejection) {
         if (validated[field]) errors[field] = validated[field];
       }
     }
     return errors;
   });
-  const [phase, setPhase] = useState<Phase<R>>({ kind: "idle" });
+  const [phase, setPhase] = useState<Phase<R, keyof V>>({ kind: "idle" });
   const quotaExhausted = quotaSnapshot.status === "exhausted" || (quotaAdmission === null && phase.kind === "quota-exhausted");
   // Ambiguous/accepted retries retain timing; a definite rejection lets the next start reset it.
   const [runStartedAtMs, setRunStartedAtMs] = useState<number | null>(null);
@@ -501,6 +502,9 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // Declared before `busy` below, which reads it.
   const [pendingStart, setPendingStart] = useState<{ prepared: PreparedScenarioStart; input: V } | null>(null);
   const reusesStart = pendingStart !== null && shallowEqualValues(pendingStart.input, values);
+  const unchangedLanguageInput = Object.values(validateFields(values)).some(error => error?.code === "language_source_unresolved") ||
+    (phase.kind === "unknown-error" && phase.inputError === "language_source_unresolved" &&
+    activeInputRef.current !== null && shallowEqualValues(normalizeValues(activeInputRef.current), normalizeValues(values)));
   const activePreparedRef = useRef<PreparedScenarioStart | null>(null);
   // A later rejection settles only that attempt. Earlier unresolved sends of the same key may
   // still accept, so keep their lock and recovery handle across automatic and manual retries.
@@ -980,7 +984,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       // post-completion activation" shape (see `ProductDefinition`'s docstring) -- a mid-flow
       // checkpoint needing a product-chosen next action isn't handled yet, deliberately, until a
       // real product needs it.
-      enterUnknownError(scenarioSessionId);
+      enterUnknownError(scenarioSessionId, session.inputError, session.inputErrorStepId);
       return;
     }
     if (!session.resultArtifactId) {
@@ -999,7 +1003,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // form-showing phases below (its retry isn't the only path back to the submit button), so
   // invalidating the stale start only inside one specific "Try again" handler previously left the
   // ordinary form Submit button able to silently replay it too.
-  function enterUnknownError(scenarioSessionId: string) {
+  function enterUnknownError(scenarioSessionId: string, inputError?: ScenarioSession["inputError"], stepId?: string) {
     retireDraftRun(scenarioSessionId);
     resumedRunRef.current = null;
     setPendingStart(null);
@@ -1010,7 +1014,28 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       attachActiveRef.current = false;
       callSafely(onAttachEndRef.current);
     }
-    setPhase({ kind: "unknown-error" });
+    const correction = inputError === "language_source_unresolved" && stepId &&
+      Object.hasOwn(definition.languageCorrection ?? {}, stepId) ? definition.languageCorrection?.[stepId] : undefined;
+    if (correction && activeInputRef.current !== null) {
+      const submitted = normalizeValues(activeInputRef.current);
+      const input: Partial<V> = {};
+      for (const key of correction.dependsOn) input[key] = submitted[key];
+      const rejected: RejectedInput<V> = Object.assign({}, rejectedInputRef.current);
+      rejected[correction.field] = { input, error: { code: "language_source_unresolved" } };
+      rejectedInputRef.current = rejected;
+      onVisitFormChange?.({ rejectedInput: rejectedInputRef.current });
+      liveValidationFieldsRef.current.add(correction.field);
+      const errors = liveFieldErrors(valuesRef.current);
+      setFieldErrors(errors);
+      if (errors[correction.field]?.code === "language_source_unresolved") {
+        pendingErrorFocusRef.current = () => activeScenarioSessionIdRef.current === scenarioSessionId;
+        setPhase({ kind: "idle" });
+      } else {
+        setPhase({ kind: "unknown-error", inputError, correctionField: correction.field });
+      }
+      return;
+    }
+    setPhase({ kind: "unknown-error", inputError });
   }
 
   // Shared by runPoll and handleRetryResult: the session already completed server-side (we have
@@ -1105,8 +1130,23 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
         : null;
       const submittedInput = recoveredInput ?? activeInputRef.current;
       const submittedValues = normalizeValues(submittedInput ?? definition.emptyValues);
-      rejectedInputRef.current = submittedInput === null ? null : { input: submittedValues, errors: inputErrors };
-      if (submittedInput !== null) onVisitFormChange?.({ rejectedInput: rejectedInputRef.current });
+      if (submittedInput !== null) {
+        const rejected: RejectedInput<V> = {};
+        for (const field in rejectedInputRef.current) {
+          const prior = rejectedInputRef.current[field];
+          if (prior?.error.code === "language_source_unresolved") rejected[field] = prior;
+        }
+        for (const field in inputErrors) {
+          const error = inputErrors[field];
+          if (error) {
+            const input: Partial<V> = {};
+            input[field] = submittedValues[field];
+            rejected[field] = { input, error };
+          }
+        }
+        rejectedInputRef.current = rejected;
+        onVisitFormChange?.({ rejectedInput: rejected });
+      }
 
       const draft = valuesRef.current;
       // The original state object identifies an untouched form. Edits, including clearing
@@ -1114,7 +1154,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       const restoredInput = draft === definition.emptyValues ? recoveredInput : null;
       if (restoredInput !== null) setValues(restoredInput);
       const currentValues = normalizeValues(restoredInput ?? draft);
-      const currentErrors: Partial<Record<keyof V, FieldError>> = {};
+      const currentErrors = liveFieldErrors(restoredInput ?? draft);
       for (const field in inputErrors) {
         liveValidationFieldsRef.current.add(field);
         if (currentValues[field] === submittedValues[field]) {
@@ -1184,11 +1224,24 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     if (rejected !== null) {
       const normalized = normalizeValues(next);
       // Editing another field or submitting again cannot invalidate this field's server verdict.
-      for (const field in rejected.errors) {
-        if (!errors[field] && normalized[field] === rejected.input[field]) {
-          errors[field] = rejected.errors[field];
+      for (const field in rejected) {
+        const verdict = rejected[field];
+        if (!verdict || errors[field]) continue;
+        const canonical = (value: unknown) =>
+          verdict.error.code === "language_source_unresolved" && typeof value === "string" ? value.normalize("NFC") : value;
+        if (Object.keys(verdict.input).every(key => canonical(normalized[key]) === canonical(verdict.input[key]))) {
+          errors[field] = verdict.error;
         }
       }
+    }
+    return errors;
+  }
+
+  function liveFieldErrors(next: V): Partial<Record<keyof V, FieldError>> {
+    const validated = validateFields(next);
+    const errors: Partial<Record<keyof V, FieldError>> = {};
+    for (const field of liveValidationFieldsRef.current) {
+      if (validated[field]) errors[field] = validated[field];
     }
     return errors;
   }
@@ -1214,7 +1267,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       phase.kind === "running" ||
       (!paid && guestId === undefined) ||
       isHandoffLocked() ||
-      attachBooting
+      attachBooting || unchangedLanguageInput
     ) {
       return;
     }
@@ -1477,15 +1530,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       saveProductDraftScenario(productId, scenarioId, draftOwner);
     }
     // Previously invalid fields stay live after correction, until New task resets the form.
-    if (liveValidationFieldsRef.current.has(field)) {
-      const error = validateFields(next)[field];
-      setFieldErrors((previous) => {
-        const errors = { ...previous };
-        if (error) errors[field] = error;
-        else delete errors[field];
-        return errors;
-      });
-    }
+    setFieldErrors(liveFieldErrors(next));
   }
 
   if (boot.kind === "loading") {
@@ -1526,7 +1571,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
             if (client.portalIdentity && !client.portalIdentity.isCurrent()) return;
             setValues(manualDraft);
             onVisitFormChange?.({ values: manualDraft });
-            setFieldErrors({});
+            setFieldErrors(liveFieldErrors(manualDraft));
             setManualDraft(null);
             if (draftKey !== null) saveProductDraftScenario(productId, scenarioId, draftOwner);
           }}>{th("workspace.restoreDraft")}</Button>
@@ -1538,7 +1583,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
             type="submit"
             aria-describedby={DATA_NOTICE_ID}
             loading={phase.kind === "submitting" || phase.kind === "running"}
-            disabled={identityUnavailable || locked || recoveryOnly || quotaBlocksSubmit()}
+            disabled={identityUnavailable || locked || recoveryOnly || unchangedLanguageInput || quotaBlocksSubmit()}
           >
             {phase.kind === "submitting"
               ? th("starting")
@@ -1611,7 +1656,11 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       error = <ErrorState message={th(`errors.${phase.reason}`, { product: title })} onRetry={identityUnavailable && !attachActiveRef.current ? undefined : handleRetry} embedded />;
       break;
     case "unknown-error":
-      error = <ErrorState message={tp(`${definition.messageScope}.runFailed`)} onRetry={() => setPhase({ kind: "idle" })} embedded />;
+      // Restoring the rejected values makes the same guidance visible on its field again.
+      if (phase.correctionField !== undefined && fieldErrors[phase.correctionField]?.code === "language_source_unresolved") break;
+      error = phase.inputError === "language_source_unresolved"
+        ? <ErrorState message={th("errors.languageSourceUnresolved")} embedded />
+        : <ErrorState message={tp(`${definition.messageScope}.runFailed`)} onRetry={() => setPhase({ kind: "idle" })} embedded />;
       break;
     default:
       return assertNever(phase);

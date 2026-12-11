@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
 import pytest
 import yaml
+from anytoolai_platform_actions.structured_llm.cross_validation._language import (
+    _SUPPORTED_LANGUAGE_CODES,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 PRODUCTS = (
@@ -53,3 +57,27 @@ def test_renderer_output_contract_matches_backend(product: str, web_path: str) -
         for scenario, schema, version in OUTPUT_CONTRACT.findall((WEB / web_path).read_text())
     }
     assert actual == expected
+
+
+def test_explicit_output_languages_match_backend_contract() -> None:
+    ts_source = (WEB / "shared/outputLanguages.ts").read_text(encoding="utf-8")
+    frontend_codes = set(re.findall(r'^\s+([a-z]{2}):\s*"[^"]+",$', ts_source, flags=re.MULTILINE))
+    assert frontend_codes == set(_SUPPORTED_LANGUAGE_CODES)
+
+    proposal_schema = json.loads(
+        (PRODUCTS / "proposal_ai/schemas/generate_input.schema.json").read_text(encoding="utf-8")
+    )
+    prepaid_schema = json.loads(
+        (
+            PRODUCTS / "client_update_writer/schemas/prepaid_request_input.schema.json"
+        ).read_text(encoding="utf-8")
+    )
+    schema_patterns = [
+        proposal_schema["properties"]["language"]["pattern"],
+        proposal_schema["properties"]["profile_language"]["pattern"],
+        prepaid_schema["properties"]["constraints"]["properties"]["language"]["pattern"],
+    ]
+    for pattern in schema_patterns:
+        match = re.match(r"^\^\(\?:([a-z|]+)\)\(-", pattern)
+        assert match is not None, pattern
+        assert set(match.group(1).split("|")) == set(_SUPPORTED_LANGUAGE_CODES)

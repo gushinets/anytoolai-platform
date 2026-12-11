@@ -32,6 +32,7 @@ import { simulateBrowserTranslation } from "@anytoolai/shared-ui/test/support/si
 import type { ProductRunEvent } from "../src/products/runtime/productDefinition";
 import { LOCALES } from "../src/i18n";
 import { LOCALE_STORAGE_KEY } from "../src/i18n/localeStorage";
+import { OUTPUT_LANGUAGES } from "../src/products/shared/outputLanguages";
 
 const render = makeRender(PROPOSAL_AI_MESSAGES);
 
@@ -73,7 +74,7 @@ function renderReady() {
 describe("ProposalAI product definition", () => {
   it.each(LOCALES)("example inputs pass the product validator in %s", (locale) => {
     const inputs = PROPOSAL_AI_MESSAGES[locale].generate.example.inputs;
-    expect(proposalAiDefinition.validate({ ...inputs, tone: "warm", language: "auto" })).toEqual({});
+    expect(proposalAiDefinition.validate({ ...inputs, tone: "warm", language: "auto", profileLanguage: "auto" })).toEqual({});
   });
 
   it("opening an example preserves typed input, draft and events, and never submits sample text", async () => {
@@ -147,7 +148,7 @@ describe("ProposalAI product definition", () => {
       if (locale === "ru") {
         expect(screen.getByRole("heading", { name: "Ваши данные" })).toBeTruthy();
         expect(screen.getByRole("option", { name: "Как в задаче" })).toBeTruthy();
-        expect(screen.getByText("Не язык интерфейса. По умолчанию предложение пишется на языке задачи.")).toBeTruthy();
+        expect(screen.getByText(PROPOSAL_AI_MESSAGES.ru.fields.languageHelp)).toBeTruthy();
       }
 
       for (const [index, label, result] of [
@@ -495,14 +496,18 @@ describe("ProposalAI product definition", () => {
     expect(result?.gaps).toEqual([]);
   });
 
-  it("sends the proposal language only when one is chosen, and trims pasted outer whitespace", async () => {
+  it("sends independent proposal and experience-gap languages, and trims pasted outer whitespace", async () => {
     const { calls } = renderReady();
     fireEvent.change(await screen.findByLabelText(/^Describe the task/), { target: { value: "Build a landing page.\n" } });
     fireEvent.change(screen.getByLabelText(/^Your experience and strengths/), { target: { value: "  Frontend freelancer.\n\n" } });
     const language = screen.getByLabelText("Proposal language") as HTMLSelectElement;
     expect(language.value).toBe("auto");
-    expect(within(language).getAllByRole("option")).toHaveLength(8);
-    fireEvent.change(language, { target: { value: "de" } });
+    expect(within(language).getAllByRole("option")).toHaveLength(OUTPUT_LANGUAGES.length + 1);
+    fireEvent.change(language, { target: { value: "nl" } });
+    const profileLanguage = screen.getByLabelText("Language of experience gaps") as HTMLSelectElement;
+    expect(profileLanguage.value).toBe("auto");
+    expect(within(profileLanguage).getAllByRole("option")).toHaveLength(OUTPUT_LANGUAGES.length + 1);
+    fireEvent.change(profileLanguage, { target: { value: "sv" } });
     fireEvent.click(screen.getByRole("button", { name: "Generate proposal" }));
 
     await waitFor(() => expect(calls.some((call) => call.key === ROUTES.START)).toBe(true));
@@ -512,7 +517,8 @@ describe("ProposalAI product definition", () => {
         task_text: "Build a landing page.",
         freelancer_positioning: "Frontend freelancer.",
         tone: "warm",
-        language: "de",
+        language: "nl",
+        profile_language: "sv",
       },
     });
   });
@@ -949,7 +955,7 @@ describe("ProposalAI missing source information (ANY-843)", () => {
       category, description: "Internal model explanation.", severity: "high",
     })),
   };
-  const input = { taskText: "№№№", freelancerPositioning: "hello", tone: "firm", language: "es" };
+  const input = { taskText: "№№№", freelancerPositioning: "hello", tone: "firm", language: "es", profileLanguage: "auto" };
   function responses(outputs = [rejectedOutput]) {
     return {
       [ROUTES.RUNTIME_CONFIG]: [runtimeConfigResponse(IDS)],
@@ -1317,3 +1323,204 @@ describe("ProposalAI missing source information (ANY-843)", () => {
     expect(onAttachEnd).not.toHaveBeenCalled();
   });
 });
+
+it("keeps independent source verdicts, including normalized reversion and direct form submit", async () => {
+  const { client, calls } = makeClient({
+    [ROUTES.RUNTIME_CONFIG]: [runtimeConfigResponse(IDS)],
+    [ROUTES.GUEST_IDENTITY]: [guestIdentityResponse()],
+    [ROUTES.QUOTA]: Array.from({ length: 8 }, () => quotaResponse(IDS, { limit_count: 10, remaining_count: 9 })),
+    [ROUTES.START]: [startResponse(), startResponse(), startResponse()],
+    [ROUTES.SESSION]: [
+      sessionResponse({ status: "failed", result_artifact_id: null, input_error: "language_source_unresolved", input_error_step_id: "detect_gaps" }),
+      sessionResponse({ status: "failed", result_artifact_id: null, input_error: "language_source_unresolved", input_error_step_id: "compose_persuasive_text" }),
+      sessionResponse(),
+    ],
+    [ROUTES.RESULT]: [resultResponse(IDS, { output: { text: PROPOSAL_TEXT } })],
+  });
+  render(<ProposalAIProduct client={client} />);
+  const profile = await screen.findByLabelText(/^Your experience and strengths/);
+  const task = screen.getByLabelText(/^Describe the task/);
+  const profileLanguage = screen.getByLabelText("Language of experience gaps");
+  const language = screen.getByLabelText("Proposal language");
+  const form = screen.getByRole("form", { name: "ProposalAI form" });
+  const submit = screen.getByRole("button", { name: "Generate proposal" }) as HTMLButtonElement;
+  const starts = () => calls.filter(call => call.key === ROUTES.START).length;
+  fireEvent.change(profile, { target: { value: "Diseñé catálogos" } });
+  fireEvent.change(task, { target: { value: "Need website" } });
+  fireEvent.click(submit);
+  await waitFor(() => expect(profileLanguage.getAttribute("aria-invalid")).toBe("true"));
+  expect(language.getAttribute("aria-invalid")).toBe("false");
+  fireEvent.change(language, { target: { value: "en" } });
+  fireEvent.change(profile, { target: { value: "  Disen\u0303e\u0301 cata\u0301logos\n" } });
+  fireEvent.click(screen.getByRole("radio", { name: "Confident & direct" }));
+  expect(submit.disabled).toBe(true);
+  fireEvent.submit(form);
+  expect(starts()).toBe(1);
+  fireEvent.change(language, { target: { value: "auto" } });
+  fireEvent.change(profileLanguage, { target: { value: "es" } });
+  fireEvent.click(submit);
+  await waitFor(() => expect(language.getAttribute("aria-invalid")).toBe("true"));
+  expect(profileLanguage.getAttribute("aria-invalid")).toBe("false");
+  fireEvent.change(profileLanguage, { target: { value: "auto" } });
+  expect(profileLanguage.getAttribute("aria-invalid")).toBe("true");
+  fireEvent.change(language, { target: { value: "en" } });
+  expect(submit.disabled).toBe(true);
+  fireEvent.submit(form);
+  expect(starts()).toBe(2);
+  fireEvent.change(profileLanguage, { target: { value: "es" } });
+  fireEvent.click(submit);
+  await screen.findByText(PROPOSAL_TEXT);
+  expect(starts()).toBe(3);
+});
+
+it.each([undefined, "unknown_step"])("keeps generic guidance for an old or unknown failure step (%s)", async (stepId) => {
+  const { client } = makeClient({
+    [ROUTES.RUNTIME_CONFIG]: [runtimeConfigResponse(IDS)],
+    [ROUTES.GUEST_IDENTITY]: [guestIdentityResponse()],
+    [ROUTES.QUOTA]: [quotaResponse(IDS), quotaResponse(IDS)],
+    [ROUTES.START]: [startResponse()],
+    [ROUTES.SESSION]: [sessionResponse({
+      status: "failed", result_artifact_id: null,
+      input_error: "language_source_unresolved", input_error_step_id: stepId,
+    })],
+  });
+  render(<ProposalAIProduct client={client} />);
+  fireEvent.change(await screen.findByLabelText(/^Describe the task/), { target: { value: "Need website" } });
+  fireEvent.change(screen.getByLabelText(/^Your experience and strengths/), { target: { value: "Freelancer" } });
+  fireEvent.click(screen.getByRole("button", { name: "Generate proposal" }));
+  await screen.findByText(/Could not determine the language/);
+  expect(screen.getByLabelText("Proposal language").getAttribute("aria-invalid")).toBe("false");
+  expect(screen.getByLabelText("Language of experience gaps").getAttribute("aria-invalid")).toBe("false");
+  expect((screen.getByRole("button", { name: "Generate proposal" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("does not invent a submitted baseline for a failed unowned attachment", async () => {
+  const { client, calls } = makeClient({
+    [ROUTES.RUNTIME_CONFIG]: [runtimeConfigResponse(IDS)],
+    [ROUTES.GUEST_IDENTITY]: [guestIdentityResponse()],
+    [ROUTES.QUOTA]: [quotaResponse(IDS), quotaResponse(IDS), quotaResponse(IDS)],
+    [ROUTES.SESSION]: Array.from({ length: 2 }, () => sessionResponse({
+      scenario_id: IDS.scenarioId, status: "failed", result_artifact_id: null,
+      input_error: "language_source_unresolved", input_error_step_id: "detect_gaps",
+    })),
+  });
+  render(<AttachedProposalAIProduct client={client} sessionId="session_1" />);
+  await screen.findByText(/Could not determine the language/);
+  expect(screen.getByLabelText("Language of experience gaps").getAttribute("aria-invalid")).toBe("false");
+  expect(calls.some(call => call.key === ROUTES.START)).toBe(false);
+  expect((screen.getByRole("button", { name: "Generate proposal" }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+it("invalidates a detect_gaps language verdict when taskText changes to a recovery input and restores on revert", async () => {
+  const { client, calls } = makeClient({
+    [ROUTES.RUNTIME_CONFIG]: [runtimeConfigResponse(IDS)],
+    [ROUTES.GUEST_IDENTITY]: [guestIdentityResponse()],
+    [ROUTES.QUOTA]: Array.from({ length: 6 }, () => quotaResponse(IDS, { limit_count: 10, remaining_count: 9 })),
+    [ROUTES.START]: [startResponse(), startResponse()],
+    [ROUTES.SESSION]: [
+      sessionResponse({ status: "failed", result_artifact_id: null, input_error: "language_source_unresolved", input_error_step_id: "detect_gaps" }),
+      sessionResponse(),
+    ],
+    [ROUTES.RESULT]: [resultResponse(IDS, {
+      output: {
+        text: "Please describe the task.",
+        gaps: [{ category: "missing_task_description", description: "Task description is missing.", severity: "high" }],
+      },
+    })],
+  });
+  render(<ProposalAIProduct client={client} />);
+  const task = await screen.findByLabelText(/^Describe the task/);
+  const profile = screen.getByLabelText(/^Your experience and strengths/);
+  const profileLanguage = screen.getByLabelText("Language of experience gaps");
+  const language = screen.getByLabelText("Proposal language");
+  const submit = screen.getByRole("button", { name: "Generate proposal" }) as HTMLButtonElement;
+  const starts = () => calls.filter(call => call.key === ROUTES.START).length;
+
+  fireEvent.change(task, { target: { value: "Please build a website for our local business." } });
+  fireEvent.change(profile, { target: { value: "website" } });
+  fireEvent.click(submit);
+  await waitFor(() => expect(profileLanguage.getAttribute("aria-invalid")).toBe("true"));
+  expect(submit.disabled).toBe(true);
+
+  // Unrelated fields (proposal language, tone) do not invalidate detect_gaps verdict.
+  fireEvent.change(language, { target: { value: "en" } });
+  fireEvent.click(screen.getByRole("radio", { name: "Confident & direct" }));
+  expect(profileLanguage.getAttribute("aria-invalid")).toBe("true");
+  expect(submit.disabled).toBe(true);
+
+  // Editing taskText to a missing-task recovery case clears the stale detect_gaps verdict.
+  fireEvent.change(task, { target: { value: "asdf ;;;; 12345 !!!" } });
+  expect(profileLanguage.getAttribute("aria-invalid")).toBe("false");
+  expect(submit.disabled).toBe(false);
+
+  // Reverting taskText (even with surrounding whitespace) restores the verdict.
+  fireEvent.change(task, { target: { value: "  Please build a website for our local business.\n" } });
+  expect(profileLanguage.getAttribute("aria-invalid")).toBe("true");
+  expect(submit.disabled).toBe(true);
+
+  // Submitting the missing-task recovery input now reaches the backend.
+  fireEvent.change(task, { target: { value: "asdf ;;;; 12345 !!!" } });
+  fireEvent.click(submit);
+  await screen.findByText(PROPOSAL_AI_MESSAGES.en.validation.missing_task_description);
+  expect(starts()).toBe(2);
+});
+
+it("invalidates a compose_persuasive_text verdict when freelancerPositioning or profileLanguage changes and restores on revert", async () => {
+  const { client, calls } = makeClient({
+    [ROUTES.RUNTIME_CONFIG]: [runtimeConfigResponse(IDS)],
+    [ROUTES.GUEST_IDENTITY]: [guestIdentityResponse()],
+    [ROUTES.QUOTA]: Array.from({ length: 6 }, () => quotaResponse(IDS, { limit_count: 10, remaining_count: 9 })),
+    [ROUTES.START]: [startResponse(), startResponse()],
+    [ROUTES.SESSION]: [
+      sessionResponse({ status: "failed", result_artifact_id: null, input_error: "language_source_unresolved", input_error_step_id: "compose_persuasive_text" }),
+      sessionResponse(),
+    ],
+    [ROUTES.RESULT]: [resultResponse(IDS, {
+      output: {
+        text: "Please describe your experience.",
+        gaps: [{ category: "missing_profile_information", description: "Profile information is missing.", severity: "high" }],
+      },
+    })],
+  });
+  render(<ProposalAIProduct client={client} />);
+  const task = await screen.findByLabelText(/^Describe the task/);
+  const profile = screen.getByLabelText(/^Your experience and strengths/);
+  const profileLanguage = screen.getByLabelText("Language of experience gaps");
+  const language = screen.getByLabelText("Proposal language");
+  const submit = screen.getByRole("button", { name: "Generate proposal" }) as HTMLButtonElement;
+  const starts = () => calls.filter(call => call.key === ROUTES.START).length;
+
+  fireEvent.change(task, { target: { value: "website" } });
+  fireEvent.change(profile, { target: { value: "I have extensive experience developing websites for local businesses." } });
+  fireEvent.click(submit);
+  await waitFor(() => expect(language.getAttribute("aria-invalid")).toBe("true"));
+  expect(submit.disabled).toBe(true);
+
+  // Tone is not a language dependency and keeps the verdict active.
+  fireEvent.click(screen.getByRole("radio", { name: "Confident & direct" }));
+  expect(language.getAttribute("aria-invalid")).toBe("true");
+  expect(submit.disabled).toBe(true);
+
+  // Changing profileLanguage invalidates compose_persuasive_text's verdict (recovery dependency); reverting restores it.
+  fireEvent.change(profileLanguage, { target: { value: "en" } });
+  expect(language.getAttribute("aria-invalid")).toBe("false");
+  expect(submit.disabled).toBe(false);
+  fireEvent.change(profileLanguage, { target: { value: "auto" } });
+  expect(language.getAttribute("aria-invalid")).toBe("true");
+  expect(submit.disabled).toBe(true);
+
+  // Editing freelancerPositioning to a missing-profile recovery case clears the stale verdict; reverting restores it.
+  fireEvent.change(profile, { target: { value: "asdf ;;;; 12345 !!!" } });
+  expect(language.getAttribute("aria-invalid")).toBe("false");
+  expect(submit.disabled).toBe(false);
+  fireEvent.change(profile, { target: { value: "  I have extensive experience developing websites for local businesses.  " } });
+  expect(language.getAttribute("aria-invalid")).toBe("true");
+  expect(submit.disabled).toBe(true);
+
+  // Submitting the missing-profile recovery input now reaches the backend.
+  fireEvent.change(profile, { target: { value: "asdf ;;;; 12345 !!!" } });
+  fireEvent.click(submit);
+  await screen.findByText(PROPOSAL_AI_MESSAGES.en.validation.missing_profile_information);
+  expect(starts()).toBe(2);
+});
+

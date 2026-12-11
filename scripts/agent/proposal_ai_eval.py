@@ -75,6 +75,7 @@ from pathlib import Path
 import re2
 
 from anytoolai_platform_actions.structured_llm.cross_validation.persuasive_text import numbers_absent_from_context
+from anytoolai_platform_core.providers.models import CONTEXTUAL_REVIEW_PURPOSE
 
 ORDERS_PATH = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "proposal_ai_eval" / "orders.json"
 # RE2, like the A06 validator that runs the same placeholder patterns (`\pL` is any letter there).
@@ -124,14 +125,14 @@ _FUNCTION_WORDS = {
 OTHER_CYRILLIC = re.compile(r"[іїєґўјљњћђџѓќѕ]|ъ(?![еёюя])|\bще\b")
 
 
-def detect_language(text: str, min_words: int = 20) -> str | None:
-    """`ru` for a mainly Cyrillic text, otherwise the language whose function words lead clearly;
-    None when no language leads clearly (the caller reports it as unverified, never as correct)."""
+def detect_language(text: str, min_words: int = 20, *, expected: str | None = None) -> str | None:
+    """Return a language guess, or None when the expected language needs human confirmation."""
+    if expected is not None and expected != "ru" and expected not in _FUNCTION_WORDS:
+        return None
     if _cyrillic_share(text) > 0.5:
-        # Russian unless a mark of another Cyrillic language shows: Ukrainian/Belarusian і ї є ґ ў, Serbian
-        # and Macedonian ј љ њ ћ ђ џ ѓ ќ ѕ, Bulgarian ъ before a consonant ("във", "бъдат") or "ще".
-        # ponytail: letter marks only; a Bulgarian passage without ъ or "ще" still reads as Russian.
-        return None if OTHER_CYRILLIC.search(text.lower()) else "ru"
+        if OTHER_CYRILLIC.search(text.lower()):
+            return None
+        return "ru"
     words = re.findall(r"[^\W\d_]+", text.lower())
     if len(words) < min_words:
         return None
@@ -149,27 +150,30 @@ def _is_heading_like(line: str) -> bool:
 
 
 def check_proposal(
-    text: str, gaps: list, order: dict, profile: str, *, expect_language: str | None = None
+    text: str, gaps: list, order: dict, profile: str, *, expect_language: str | None = None,
+    profile_language: str | None = None,
 ) -> dict[str, bool | int]:
     """Formal checks (True means violated) plus the word count. `expect_language` overrides the
     order's own (an explicit `language`). A language the detector cannot tell apart is reported as
     `language_unverified`, never as correct."""
     lines = [line for line in text.splitlines() if line.strip()]
-    language = detect_language(text)
     expected = (expect_language or order["expect_language"]).split("-")[0]
+    language = detect_language(text, expected=expected)
     # every passage, not only the whole: a Russian body with an English paragraph is not Russian
     # a long passage the detector cannot tell (a Bulgarian paragraph in a Russian text) goes to the human
     passages = [
-        detect_language(passage, PASSAGE_MIN_WORDS)
+        detect_language(passage, PASSAGE_MIN_WORDS, expected=expected)
         for passage in re.split(r"\n\s*\n", text)
         if len(re.findall(r"[^\W\d_]+", passage)) >= PASSAGE_MIN_WORDS
     ]
-    gap_expected = order.get("expect_gaps_language")
-    gap_languages = [detect_language(gap["description"], GAP_MIN_WORDS) for gap in gaps] if gap_expected else []
+    gap_expected = _expected_gaps_language(order, profile_language)
+    gap_languages = [
+        detect_language(gap["description"], GAP_MIN_WORDS, expected=gap_expected) for gap in gaps
+    ] if gap_expected else []
     return {
         "wrong_language": any(found not in (None, expected) for found in [language, *passages]),
         "wrong_gaps_language": any(found not in (None, gap_expected) for found in gap_languages),
-        "language_unverified": None in [language, *passages, *gap_languages],
+        "language_unverified": None in [language, *passages, *gap_languages] or (bool(gaps) and not gap_expected),
         "placeholder": bool(PLACEHOLDER.search(text)),
         "meta_phrase": bool(META.search(text)),
         "invented_number": _has_invented_number(text, order["task_text"], profile),
@@ -217,16 +221,22 @@ def criteria_for(order: dict, run: dict | None = None) -> list[dict]:
     gets a question for the reviewer."""
     criteria = [NO_CRITICAL_ERROR, *order.get("criteria", [])]
     if run and run.get("output") and formal_checks(run, order)["language_unverified"]:
+        gaps_language = _expected_gaps_language(order, run["input"].get("profile_language"))
         criteria.append({
             "id": LANGUAGE_CONFIRMED, "kind": "requirement", "critical": False,
             "question": f"Is the proposal text in {_expected_language(run, order)} and is every gap description in "
-            f"{order.get('expect_gaps_language', 'the freelancer positioning language')}?",
+            f"{gaps_language or 'the freelancer positioning language'}?",
         })
     return criteria
 
 
 def _expected_language(run: dict, order: dict) -> str:
     return (run["input"].get("language") or order["expect_language"]).split("-")[0]
+
+
+def _expected_gaps_language(order: dict, explicit: str | None) -> str | None:
+    locale = explicit or order.get("profile_language") or order.get("expect_gaps_language")
+    return locale.split("-")[0] if locale else None
 
 
 def _digest(value: object) -> str:
@@ -271,7 +281,9 @@ def normalized_orders(fixture: dict, *, result_contract: str | None = None) -> l
 
 def case_input(order: dict) -> dict:
     """The whole input a run of this case must carry: no key more, no key less."""
-    return {key: order[key] for key in ("task_text", "freelancer_positioning", "tone", "language", "result_contract") if key in order}
+    fields = ("task_text", "freelancer_positioning", "tone", "language", "profile_language",
+              "result_contract")
+    return {key: order[key] for key in fields if key in order}
 
 
 def case_hash(order: dict) -> str:
@@ -311,6 +323,7 @@ def formal_checks(run: dict, order: dict) -> dict[str, bool | int]:
     return check_proposal(
         output["text"], output.get("gaps", []), order, run["input"]["freelancer_positioning"],
         expect_language=run["input"].get("language"),
+        profile_language=run["input"].get("profile_language"),
     )
 
 
@@ -327,11 +340,18 @@ def delivery_latency(run: dict) -> float | None:
 
 def config_mismatches(run: dict, group: dict) -> list[str]:
     """A run made with another channel, model, reasoning or prompt is not an observation of this group."""
-    return [
+    fields = ["channel", "model", "reasoning_effort", "prompt_sha256"]
+    problems = [
         f"{field} is {run.get(field)!r}, the program requires {group[field]!r}"
-        for field in ("channel", "model", "reasoning_effort", "prompt_sha256")
+        for field in fields
         if run.get(field) != group[field]
     ]
+    declared = group.get("reviewer_configuration")
+    if declared is not None and reviewed_run(run) and not reviewer_matches_plan(
+        run.get("reviewer_configuration"), declared
+    ):
+        problems.append("reviewer_configuration differs from the evaluation plan")
+    return problems
 
 
 def evidence_problems(run: dict, group: dict, base: Path | None = None) -> list[str]:
@@ -403,7 +423,16 @@ def judge_run(
     if origin.get("ui_outcome") not in (None, "result"):
         fails.append(f"web form showed {origin['ui_outcome']} after {origin.get('ui_latency_ms')} ms")
     evidence = [f"evidence: {problem}" for problem in evidence_problems(run, group, base)] if group else []
+    undelivered = not run.get("output") and (
+        run["runtime_status"] != "ok" or origin.get("ui_outcome") == "error"
+    )
+    frozen = run.get("reviewer_configuration") or (group or {}).get("reviewer_configuration")
+    review_issues = run_reviewer_problems(run, frozen, require_success=not undelivered)
     foreign = [f"not this configuration: {problem}" for problem in config_mismatches(run, group)] if group else []
+    if undelivered:
+        foreign.extend(review_issues)
+    else:
+        evidence.extend(review_issues)
     critical_open, answers, reopen = False, {}, []
     if run.get("output"):
         checks = formal_checks(run, order)
@@ -462,6 +491,7 @@ def program_groups(suite: dict, orders: dict[str, dict]) -> dict[tuple[str, str]
     """One group per series and case; a block of the program shares everything but the case."""
     groups: dict[tuple[str, str], dict] = {}
     configurations: dict[str, tuple] = {}
+    reviewers: dict[str, dict] = {}
     if not suite.get("program"):
         raise SuiteError("program: nothing is planned")
     for block in suite["program"]:
@@ -479,6 +509,12 @@ def program_groups(suite: dict, orders: dict[str, dict]) -> dict[tuple[str, str]
         configuration = tuple(json.dumps(group[key], sort_keys=True) for key in ("channel", "model", "reasoning_effort", "prompt_sha256"))
         if configurations.setdefault(group["series"], configuration) != configuration:
             raise SuiteError(f"program: series {group['series']} is planned with two configurations")
+        reviewer = group.get("reviewer_configuration")
+        if reviewer is not None:
+            if not valid_reviewer_configuration(reviewer):
+                raise SuiteError(f"program: invalid reviewer_configuration for {group['series']}")
+            if reviewers.setdefault(group["series"], reviewer) != reviewer:
+                raise SuiteError(f"series {group['series']} declares two reviewer configurations")
         if not group["cases"]:
             raise SuiteError(f"program block {group['series']}: no cases")
         for case_id in group["cases"]:
@@ -487,6 +523,9 @@ def program_groups(suite: dict, orders: dict[str, dict]) -> dict[tuple[str, str]
             if (group["series"], case_id) in groups:
                 raise SuiteError(f"program: {group['series']} {case_id} planned twice")
             groups[(group["series"], case_id)] = group
+    for (series, _), group in groups.items():
+        if series in reviewers:
+            group["reviewer_configuration"] = reviewers[series]
     for case_id in {key[1] for key in groups}:
         if suite.get("cases", {}).get(case_id) != case_hash(orders[case_id]):
             raise SuiteError(f"case {case_id} is not the one that was approved (its input, checks or questions changed)")
@@ -497,6 +536,7 @@ def check_runs(runs: list[dict], groups: dict[tuple[str, str], dict], orders: di
     """Raise SuiteError for runs the program does not allow: repeated, unplanned, outside its attempts or
     sent with another input than their case."""
     seen_ids, seen, sessions = set(), set(), set()
+    observed_reviewers: dict[str, dict] = {}
     for run in runs:
         key = (run["series"], run["case_id"], run["attempt"])
         group = groups.get(key[:2])
@@ -504,6 +544,12 @@ def check_runs(runs: list[dict], groups: dict[tuple[str, str], dict], orders: di
             raise SuiteError(f"duplicate run {run['run_id']} ({key})")
         if group is None or not 1 <= run["attempt"] <= group["attempts"]:
             raise SuiteError(f"run {run['run_id']} is not in the program ({key})")
+        if "definition_sha256" not in (group.get("reviewer_configuration") or {}) and reviewed_run(run):
+            reviewer = run.get("reviewer_configuration")
+            if valid_reviewer_configuration(reviewer) and (
+                observed_reviewers.setdefault(run["series"], reviewer) != reviewer
+            ):
+                raise SuiteError(f"series {run['series']} has conflicting reviewer configurations")
         if run["input"] != case_input(orders[run["case_id"]]):
             raise SuiteError(f"run {run['run_id']}: input is not the input of case {run['case_id']}")
         if run["runtime_status"] == "ok" and not run.get("session_id"):
@@ -597,6 +643,30 @@ def _docker(project: str, service: str, *command: str) -> str:
     ).stdout
 
 
+# Resolve the same definitions and canonical digest used by the worker's Atom Lab snapshots.
+# Run inside the selected container so a checkout or another worker cannot supply the evidence.
+_REVIEW_REVISION_PROBE = """
+import sys
+from pathlib import Path
+from anytoolai_platform_core.atom_lab.snapshots import _review_definition_hash
+from anytoolai_platform_core.bootstrap.registry import build_config_registry
+from anytoolai_platform_core.config.contextual_review import contextual_review_definitions
+registry = build_config_registry(Path(sys.argv[1]))
+print(_review_definition_hash(*contextual_review_definitions(registry.prompts, registry.schemas)))
+"""
+
+
+def worker_reviewer_revision(project: str) -> str | None:
+    try:
+        revision = _docker(project, "platform-worker", "uv", "run", "--project",
+                           "apps/platform-worker", "--no-sync", "python", "-c",
+                           _REVIEW_REVISION_PROBE, "/app/configs/kernel").strip()
+    except subprocess.CalledProcessError:
+        # Older workers can still supply generation-only evidence.
+        return None
+    return revision if re.fullmatch(r"[a-f0-9]{64}", revision) else None
+
+
 def read_stack(project: str) -> dict:
     """The prompt hashes and the model entries as the running worker has them."""
     hashes = {}
@@ -606,14 +676,187 @@ def read_stack(project: str) -> dict:
     import yaml  # noqa: PLC0415 - only `run --compose-project` needs it
 
     router = yaml.safe_load(_docker(project, "platform-worker", "cat", "/app/configs/kernel/litellm_router.yaml"))
-    models = {entry["model_name"]: entry["litellm_params"] for entry in router["model_list"]}
-    return {"prompt_sha256": hashes, "models": models}
+    models = {}
+    for group in {entry["model_name"] for entry in router["model_list"]}:
+        deployment = router_deployment(router, group)
+        if deployment is not None:
+            models[group] = {"model": deployment[0], "reasoning_effort": deployment[1]}
+    generation_policy = {}
+    try:
+        policies = yaml.safe_load(_docker(project, "platform-worker", "cat",
+                                          "/app/configs/kernel/provider_policies.yaml"))
+        profile = json.loads(_docker(project, "platform-worker", "cat",
+                                     "/app/live-profile-manifest.json"))
+        generation_ref = profile["enabled_products"]["proposal_ai"]["provider_policy_ref"]
+        policy = next((p for p in policies["provider_policies"]
+                       if p.get("provider_policy_ref") == generation_ref), {})
+        reviewer = reviewer_configuration(policies, policy, router)
+        if reviewer is not None:
+            reviewer["definition_sha256"] = worker_reviewer_revision(project)
+        if isinstance(policy.get("model"), str):
+            generation_policy = {
+                "provider_policy_ref": generation_ref, "gateway_model": policy["model"],
+            }
+    except (KeyError, ValueError, TypeError, yaml.YAMLError, subprocess.CalledProcessError):
+        # Unreviewed runs on older stacks only require the generation router.
+        reviewer = None
+    return {"prompt_sha256": hashes, "models": models, "reviewer_configuration": reviewer,
+            **({"generation_policy": generation_policy} if generation_policy else {})}
+
+
+def ledger_purpose(call: dict) -> str | None:
+    metadata = call.get("metadata", {})
+    if not isinstance(metadata, dict):
+        return None
+    nested = metadata.get("call_purpose")
+    projected = call.get("call_purpose")
+    if nested is not None and projected is not None and nested != projected:
+        return None
+    purpose = nested if nested is not None else projected
+    if purpose is None:
+        return "generation"  # Older ledger rows only recorded non-generation purposes.
+    return purpose if purpose in ("generation", CONTEXTUAL_REVIEW_PURPOSE) else None
+
+
+def observed_efforts(call: dict) -> tuple:
+    """Keep both observations when a projected ledger includes the original metadata."""
+    metadata = call.get("metadata", {})
+    if not isinstance(metadata, dict):
+        return ()
+    recorded = metadata.get("reasoning_effort")
+    deployment = metadata.get("litellm")
+    if recorded is None and isinstance(deployment, dict):
+        recorded = deployment.get("deployment_reasoning_effort")
+    projected = call.get("observed_reasoning_effort")
+    return tuple(value for value in (recorded, projected) if value is not None)
+
+
+def matches_model(actual: object, expected: object) -> bool:
+    if not isinstance(actual, str) or not isinstance(expected, str) or not expected:
+        return False
+    actual = actual.removeprefix("openai/")
+    expected = expected.removeprefix("openai/")
+    return actual == expected or bool(
+        re.fullmatch(re.escape(expected) + r"-\d{4}-\d{2}-\d{2}", actual)
+    )
+
+
+def ledger_model_matches(call: dict, alias: str, model: str | None) -> bool:
+    if not model:
+        return False
+    if call.get("status") == "succeeded":
+        return matches_model(call.get("model"), model)
+    return call.get("status") in ("failed", "timed_out") and (
+        call.get("model") == alias or matches_model(call.get("model"), model)
+    )
+
+
+def reviewer_configuration(policies: dict, policy: dict, router: dict) -> dict | None:
+    policies_by_ref = {p["provider_policy_ref"]: p for p in policies["provider_policies"]}
+    review_ref = policy.get("metadata", {}).get("contextual_review_policy_ref")
+    group = policies_by_ref.get(review_ref, {}).get("model")
+    if not group or not isinstance(review_ref, str):
+        return None
+    deployment = router_deployment(router, group)
+    if deployment is None:
+        return None
+    model, effort = deployment
+    return {"provider_policy_ref": review_ref, "gateway_model": group,
+            "model": model, "reasoning_effort": effort}
+
+
+def router_deployment(router: dict, group: str) -> tuple[str, str | None] | None:
+    deployments = []
+    for entry in router["model_list"]:
+        if entry.get("model_name") == group:
+            params = entry["litellm_params"]
+            deployments.append((params.get("model"), params.get("reasoning_effort")))
+    if not deployments or any(value != deployments[0] for value in deployments):
+        return None
+    model, effort = deployments[0]
+    if isinstance(model, str) and (effort is None or isinstance(effort, str)):
+        return model, effort
+    return None
+
+
+def reviewed_run(run: dict) -> bool:
+    return any(ledger_purpose(call) == CONTEXTUAL_REVIEW_PURPOSE
+               for call in run.get("provider_calls") or [])
+
+
+def valid_reviewer_configuration(configuration: object) -> bool:
+    fields = ("provider_policy_ref", "gateway_model", "model", "reasoning_effort")
+    return isinstance(configuration, dict) and all(
+        isinstance(configuration.get(key), str) and configuration[key].strip() for key in fields
+    )
+
+
+def reviewer_matches_plan(observed: dict | None, declared: dict) -> bool:
+    """Older suites pin routing only. The collected evidence must still pin the definitions."""
+    return valid_reviewer_configuration(declared) and isinstance(observed, dict) and all(
+        observed.get(key) == value for key, value in declared.items()
+    )
+
+
+def run_reviewer_problems(
+    run: dict, frozen: dict | None, *, require_success: bool,
+) -> list[str]:
+    calls = run.get("provider_calls") or []
+    observed = run.get("reviewer_configuration")
+    if observed is not None and not reviewed_run(run):
+        return ["run declares a reviewer but its ledger contains no contextual review"]
+    if reviewed_run(run) and observed != frozen:
+        return ["run does not confirm the frozen reviewer configuration"]
+    policy = frozen.get("provider_policy_ref") if isinstance(frozen, dict) else None
+    if policy and any(
+        ledger_purpose(call) == "generation" and call.get("provider_policy_ref") == policy for call in calls
+    ):
+        return ["generation call conflicts with the configured contextual reviewer policy"]
+    return reviewer_problems(calls, frozen, require_success=require_success)
+
+
+def reviewer_problems(
+    calls: list[dict], configuration: dict | None, *, require_success: bool = True,
+) -> list[str]:
+    if any(ledger_purpose(call) is None for call in calls):
+        return ["unrecognized or conflicting provider call purpose"]
+    reviews = [call for call in calls if ledger_purpose(call) == CONTEXTUAL_REVIEW_PURPOSE]
+    if not reviews:
+        return []
+    if not any(ledger_purpose(call) == "generation" and call.get("status") == "succeeded"
+               for call in calls):
+        return ["successful generation provider call missing"]
+    if not valid_reviewer_configuration(configuration):
+        return ["frozen contextual reviewer configuration missing"]
+    revision = configuration.get("definition_sha256")
+    if not isinstance(revision, str) or not re.fullmatch(r"[a-f0-9]{64}", revision):
+        return ["contextual reviewer definition revision missing or malformed"]
+    for call in reviews:
+        efforts = observed_efforts(call)
+        # No response exists for a transport failure. The worker ledger records the requested alias.
+        failed_request = call.get("status") in ("failed", "timed_out") and (
+            call.get("model") == configuration["gateway_model"]
+        )
+        if (
+            (require_success and call.get("status") != "succeeded")
+            or call.get("provider_policy_ref") != configuration["provider_policy_ref"]
+            or call.get("gateway_model") != configuration["gateway_model"]
+            or not ledger_model_matches(call, configuration["gateway_model"], configuration["model"])
+            or (not efforts and not failed_request)
+            or any(effort != configuration["reasoning_effort"] for effort in efforts)
+        ):
+            return ["contextual reviewer ledger does not confirm the frozen configuration"]
+    return []
 
 
 def read_provider_calls(project: str, session_id: str) -> list[dict]:
     # ponytail: dev-live database credentials; another stack needs its own.
     sql = (
-        "select coalesce(json_agg(row_to_json(c) order by c.created_at), '[]') from (select step_id, model, gateway_model,"
+        "select coalesce(json_agg(row_to_json(c) order by c.created_at), '[]') from"
+        " (select step_id, model, gateway_model, provider_policy_ref,"
+        " metadata ->> 'call_purpose' AS call_purpose,"
+        " coalesce(metadata ->> 'reasoning_effort', metadata -> 'litellm' ->>"
+        " 'deployment_reasoning_effort') AS observed_reasoning_effort,"
         " semantic_attempt_index, status, latency_ms, estimated_cost, created_at from platform.provider_calls"
         f" where scenario_session_id = '{session_id}') c"
     )
@@ -672,10 +915,33 @@ def run_once(args: argparse.Namespace, order: dict, attempt: int, stack: dict | 
         record["provider_calls"] = calls
         costs = [call["estimated_cost"] for call in calls]
         record["estimated_cost"] = sum(costs) if costs and None not in costs else None
-        aliases = {call["gateway_model"] for call in calls}
-        if len(aliases) == 1:
-            params = stack["models"].get(aliases.pop(), {})
-            record["model"], record["reasoning_effort"] = params.get("model"), params.get("reasoning_effort")
+        generation = [call for call in calls if ledger_purpose(call) == "generation"]
+        if reviewed_run(record):
+            reviewer = stack.get("reviewer_configuration")
+            if reviewer is not None:
+                record["reviewer_configuration"] = dict(reviewer)
+                if worker_reviewer_revision(args.compose_project) != reviewer.get("definition_sha256"):
+                    record["reviewer_configuration"]["definition_sha256"] = None
+        recognized = all(ledger_purpose(call) is not None for call in calls)
+        aliases = {call.get("gateway_model") for call in generation}
+        if recognized and len(aliases) == 1:
+            alias = aliases.pop()
+            params = stack["models"].get(alias, {})
+            model, effort = params.get("model"), params.get("reasoning_effort")
+            selected = stack.get("generation_policy", {})
+            responded = any(call.get("status") == "succeeded" for call in generation)
+            if not responded and (record["runtime_status"] != "error" or (
+                not selected and list(stack["models"].values()).count(params) != 1
+            )):
+                return record
+            # A failed transport records its requested alias rather than a response model.
+            if all(
+                all(call.get(key) == value for key, value in selected.items())
+                and ledger_model_matches(call, alias, model)
+                and all(value == effort for value in observed_efforts(call))
+                for call in generation
+            ):
+                record["model"], record["reasoning_effort"] = model, effort
     return record
 
 

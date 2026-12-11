@@ -2860,8 +2860,9 @@ def test_workflow_runner_normal_success_commit_backfills_missing_provider_events
     ]
 
 
+@pytest.mark.parametrize("reviewed", [False, True])
 def test_mark_failed_after_hard_crash_post_provider_finish_marks_step_failed_without_artifact(
-    session_factory: sa.orm.sessionmaker[sa.orm.Session],
+    session_factory: sa.orm.sessionmaker[sa.orm.Session], reviewed: bool,
 ) -> None:
     """If SIGKILL happens after durable provider finish(succeeded) on the sole step,
     the provider call stays succeeded while reconstructed action/step rows fail cleanly
@@ -2900,6 +2901,13 @@ def test_mark_failed_after_hard_crash_post_provider_finish_marks_step_failed_wit
                 completed_at=utc_now(),
             )
         )
+        if reviewed:
+            ProviderCallRepository(session).create(replace(
+                call, id="provider_call_contextual_review", physical_call_index=2,
+                provider_policy_ref="language_literal_review_fake_v1", model="fake-review",
+                gateway_model="fake-review", metadata={"call_purpose": "contextual_language_review"},
+                started_at=utc_now(), completed_at=utc_now(),
+            ))
 
     with transaction_boundary(session_factory) as session:
         stored_job = JobRepository(session).get(job.id)
@@ -2924,6 +2932,8 @@ def test_mark_failed_after_hard_crash_post_provider_finish_marks_step_failed_wit
     assert action_run.status is ActionRunStatus.failed
     assert action_run.error_code == "worker_lease_lost"
     assert action_run.output_artifact_id is None
+    assert action_run.metadata["provider_policy_ref"] == "default_fake_provider_v1"
+    assert action_run.metadata["model"] == "fake-extract"
     step_state = final_job.metadata["workflow_state"]["steps"]["extract"]
     assert step_state["status"] == ActionRunStatus.failed.value
     assert step_state["last_action_run_id"] == call.action_run_id
@@ -2935,6 +2945,7 @@ def test_mark_failed_after_hard_crash_post_provider_finish_marks_step_failed_wit
         "action.started",
         "provider.request_started",
         "provider.request_succeeded",
+        *(["provider.request_started", "provider.request_succeeded"] if reviewed else []),
         "action.failed",
         "workflow.step_failed",
         "workflow.failed",

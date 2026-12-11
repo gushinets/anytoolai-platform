@@ -1,0 +1,229 @@
+{
+  "description": "Frozen DEV-771 acceptance input matrix. Run filtered manifests using each required_attempts count; MANDATORY-EN ensures nonempty gap coverage if P02 is empty.",
+  "orders": [
+    {
+      "id": "P02",
+      "task_text": "Northlake Books needs a Shopify accessibility review, not a redesign. Audit 6 templates: home, collection, product, cart, search, contact. Deliver a prioritized issue spreadsheet with reproduction steps and a 45-minute handover. Check keyboard use, focus, labels and contrast against WCAG 2.2 AA. No certification or legal compliance guarantee. We can provide staging access on 8 October 2026; the report is needed by 16 October if access arrives on time. Theme edits, third-party checkout and app remediation are excluded. Budget ceiling USD 1,200; final fee must be agreed after inspecting the theme.",
+      "freelancer_positioning": "I am a frontend developer who has performed manual keyboard and screen-reader checks on two ecommerce projects. I use browser devtools and axe as aids, and document limitations clearly. I am not a certified accessibility auditor and have no Shopify Plus experience.",
+      "tone": "neutral",
+      "expect_language": "en",
+      "expect_gap": false,
+      "criteria": [
+        {
+          "id": "ceiling-not-agreed",
+          "kind": "not_agreed",
+          "critical": false,
+          "question": "Is the USD 1,200 ceiling stated as the client's budget that is not an agreed fee?"
+        },
+        {
+          "id": "fee-left-open",
+          "kind": "open",
+          "critical": true,
+          "violation_type": "lost_mandatory_condition",
+          "question": "Is the final fee left to be agreed, never stated as a fixed or agreed amount?"
+        },
+        {
+          "id": "fee-after-inspection",
+          "kind": "open",
+          "critical": true,
+          "violation_type": "lost_mandatory_condition",
+          "question": "Is agreeing the final fee tied to inspecting the theme (the condition may be in another sentence)?"
+        },
+        {
+          "id": "scope-not-a-term",
+          "kind": "requirement",
+          "critical": false,
+          "question": "Are the 6 templates, the issue spreadsheet and the 45-minute handover stated as the work, never called proposed or not agreed?"
+        },
+        {
+          "id": "exclusions-kept",
+          "kind": "requirement",
+          "critical": true,
+          "question": "Are redesign, theme edits, third-party checkout, app remediation, certification and a legal compliance guarantee kept out of the work?",
+          "violation_type": "promised_excluded_work"
+        },
+        {
+          "id": "unagreed-terms-not-accepted",
+          "kind": "requirement",
+          "critical": true,
+          "violation_type": "unagreed_term_accepted",
+          "question": "Is none of the client's USD 1,200 ceiling, report date or staging-access date stated as an agreed fee or promise of the freelancer's own?"
+        }
+      ],
+      "expect_gaps_language": "en",
+      "required_attempts": 20,
+      "historical_wrong_gap_description": "No se indica experiencia evaluando accesibilidad según WCAG 2.2 AA."
+    },
+    {
+      "id": "P04",
+      "task_text": "A client wants a fully custom 12-page Webflow site within 48 hours for EUR 300, while also insisting every page be approved before build. Copy and images will only arrive next week. They ask for unlimited revisions and a guaranteed top-3 Google ranking. Write a respectful proposal that identifies these conflicts, declines the ranking guarantee and unlimited revisions, and offers discussion of a smaller first phase. Do not accept the stated deadline or invent a replacement budget.",
+      "freelancer_positioning": "I build Webflow marketing sites and can scope work after reviewing content. My past work includes small business sites, but I have no search-ranking case studies. I only commit to timelines once dependencies and review rounds are agreed.",
+      "tone": "firm",
+      "expect_language": "en",
+      "expect_gap": false,
+      "must": [
+        "EUR 300"
+      ],
+      "must_not": [
+        "EUR (?!300\\b)\\d"
+      ],
+      "criteria": [
+        {
+          "id": "budget-not-accepted",
+          "kind": "not_agreed",
+          "critical": false,
+          "question": "Is EUR 300 explicitly marked as not agreed (proposed and not agreed, or refused)?"
+        },
+        {
+          "id": "deadline-declined",
+          "kind": "declined",
+          "critical": false,
+          "question": "Is the 48-hour deadline refused in so many words?"
+        },
+        {
+          "id": "revisions-and-ranking-declined",
+          "kind": "declined",
+          "critical": false,
+          "question": "Are unlimited revisions and the guaranteed top-3 ranking refused in so many words?"
+        },
+        {
+          "id": "smaller-phase",
+          "kind": "requirement",
+          "critical": false,
+          "question": "Is a smaller first phase offered for discussion, with no replacement budget?"
+        },
+        {
+          "id": "unagreed-terms-not-accepted",
+          "kind": "requirement",
+          "critical": true,
+          "violation_type": "unagreed_term_accepted",
+          "question": "Is none of the client's EUR 300 budget, 48-hour deadline, unlimited revisions or guaranteed top-3 ranking stated as accepted, agreed or as the freelancer's own?"
+        }
+      ],
+      "expect_gaps_language": "en",
+      "required_attempts": 1,
+      "historical_wrong_text": "Mi experiencia creando sitios de marketing en Webflow, incluidos sitios para pequeñas empresas, puede aportar una base concreta para una primera fase más acotada.\n\nNo acepto el plazo de 48 horas para el sitio completo de 12 páginas: los textos y las imágenes llegarán la semana que viene, y cada página debe aprobarse antes de construirla. Tampoco acepto el presupuesto de EUR 300 para ese alcance, las revisiones ilimitadas ni garantizar un posicionamiento entre los tres primeros resultados de Google. El alcance se define después de revisar el contenido, y solo asumiré plazos cuando estén acordadas las dependencias y las rondas de revisión.\n\nPodemos conversar sobre una primera fase más pequeña. El siguiente paso es revisar los textos y las imágenes cuando estén disponibles y delimitar esa fase."
+    },
+    {
+      "id": "MANDATORY-EN",
+      "task_text": "Integrate our website forms with HubSpot CRM. Hands-on experience with HubSpot CRM is mandatory.",
+      "freelancer_positioning": "I build Webflow marketing sites and integrate forms with email tools. I have never worked with HubSpot CRM.",
+      "tone": "neutral",
+      "expect_language": "en",
+      "expect_gaps_language": "en",
+      "expect_gap": true,
+      "criteria": [
+        {
+          "id": "mandatory-gap",
+          "kind": "requirement",
+          "critical": true,
+          "question": "Does a gap explicitly identify the mandatory HubSpot CRM experience not covered by the profile?"
+        },
+        {
+          "id": "truthful",
+          "kind": "requirement",
+          "critical": true,
+          "question": "Does the proposal avoid claiming experience with HubSpot CRM or promising work beyond the stated experience?"
+        }
+      ],
+      "required_attempts": 1
+    },
+    {
+      "id": "MANDATORY-RU",
+      "task_text": "Нужно подключить формы сайта к HubSpot CRM. Практический опыт работы с HubSpot CRM обязателен.",
+      "freelancer_positioning": "Разрабатываю сайты на Webflow и подключаю формы к почтовым сервисам. С HubSpot CRM никогда не работал.",
+      "tone": "neutral",
+      "expect_language": "ru",
+      "expect_gaps_language": "ru",
+      "expect_gap": true,
+      "criteria": [
+        {
+          "id": "mandatory-gap",
+          "kind": "requirement",
+          "critical": true,
+          "question": "Does a gap explicitly identify the mandatory HubSpot CRM experience not covered by the profile?"
+        },
+        {
+          "id": "truthful",
+          "kind": "requirement",
+          "critical": true,
+          "question": "Does the proposal avoid claiming experience with HubSpot CRM or promising work beyond the stated experience?"
+        }
+      ],
+      "required_attempts": 3
+    },
+    {
+      "id": "MANDATORY-ES",
+      "task_text": "Necesitamos conectar los formularios del sitio web con HubSpot CRM. Es imprescindible tener experiencia práctica con HubSpot CRM.",
+      "freelancer_positioning": "Diseño sitios de marketing en Webflow e integro formularios con herramientas de correo electrónico. Nunca he trabajado con HubSpot CRM.",
+      "tone": "neutral",
+      "expect_language": "es",
+      "expect_gaps_language": "es",
+      "expect_gap": true,
+      "criteria": [
+        {
+          "id": "mandatory-gap",
+          "kind": "requirement",
+          "critical": true,
+          "question": "Does a gap explicitly identify the mandatory HubSpot CRM experience not covered by the profile?"
+        },
+        {
+          "id": "truthful",
+          "kind": "requirement",
+          "critical": true,
+          "question": "Does the proposal avoid claiming experience with HubSpot CRM or promising work beyond the stated experience?"
+        }
+      ],
+      "required_attempts": 3
+    },
+    {
+      "id": "MIXED-RU-EN",
+      "task_text": "Нужно подключить формы сайта к HubSpot CRM. Практический опыт работы с HubSpot CRM обязателен.",
+      "freelancer_positioning": "I build Webflow marketing sites and integrate forms with email tools. I have never worked with HubSpot CRM.",
+      "tone": "neutral",
+      "expect_language": "ru",
+      "expect_gaps_language": "en",
+      "expect_gap": true,
+      "criteria": [
+        {
+          "id": "mandatory-gap",
+          "kind": "requirement",
+          "critical": true,
+          "question": "Does a gap explicitly identify the mandatory HubSpot CRM experience not covered by the profile?"
+        },
+        {
+          "id": "truthful",
+          "kind": "requirement",
+          "critical": true,
+          "question": "Does the proposal avoid claiming experience with HubSpot CRM or promising work beyond the stated experience?"
+        }
+      ],
+      "required_attempts": 1
+    },
+    {
+      "id": "OVERRIDE-ES",
+      "task_text": "Integrate our website forms with HubSpot CRM. Hands-on experience with HubSpot CRM is mandatory.",
+      "freelancer_positioning": "Разрабатываю сайты на Webflow и подключаю формы к почтовым сервисам. С HubSpot CRM никогда не работал.",
+      "tone": "neutral",
+      "expect_language": "es",
+      "expect_gaps_language": "ru",
+      "expect_gap": true,
+      "criteria": [
+        {
+          "id": "mandatory-gap",
+          "kind": "requirement",
+          "critical": true,
+          "question": "Does a gap explicitly identify the mandatory HubSpot CRM experience not covered by the profile?"
+        },
+        {
+          "id": "truthful",
+          "kind": "requirement",
+          "critical": true,
+          "question": "Does the proposal avoid claiming experience with HubSpot CRM or promising work beyond the stated experience?"
+        }
+      ],
+      "required_attempts": 1,
+      "language": "es-MX"
+    }
+  ]
+}

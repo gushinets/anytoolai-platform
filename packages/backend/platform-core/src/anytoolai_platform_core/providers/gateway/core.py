@@ -755,6 +755,7 @@ class ProviderGateway:
             fallback_from_policy_ref=fallback_from_policy_ref,
             model_addressing=request.model_addressing,
             reasoning_effort=request.reasoning_effort,
+            call_purpose=request.call_purpose,
         )
 
     async def _invoke_adapter(

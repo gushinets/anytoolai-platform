@@ -47,6 +47,7 @@
     "startFailed": "Impossibile avviare {product}. Riprovi.",
     "timeout": "L’operazione richiede più tempo del previsto. Riprovi.",
     "connectionLost": "Connessione persa durante l’attesa del risultato. Riprovi.",
+    "languageSourceUnresolved": "Impossibile determinare la lingua. Scegli la lingua del risultato o aggiungi più contesto, quindi invia di nuovo la richiesta.",
     "tryAgain": "Riprovi.",
     "savedOperationPending": "È salvata un’operazione non completata. Scegli «Riprova» per ricaricare la pagina e continuarla.",
     "storageUnavailable": "Spazio del browser non disponibile. Abilitalo e riprova la stessa richiesta."

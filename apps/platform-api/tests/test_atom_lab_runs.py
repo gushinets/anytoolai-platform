@@ -1393,3 +1393,34 @@ def test_real_postgresql_text_driver_rejects_nul_that_sqlite_accepts():
     # Actual psycopg text adaptation; a server is not needed for this binding failure.
     with pytest.raises(psycopg.DataError, match="cannot contain NUL"):
         StrDumper(str).dump("text\x00value")
+
+
+@pytest.mark.parametrize("context,extra", [
+    ({"notes": "Hi"}, {}),
+    ({}, {}),
+    ({"notes": 5}, {}),
+    ({"notes": "asdf", "profile": 7}, {
+        "language_recovery": {
+            "source_field": "profile", "claim_category": "missing_task_description",
+        },
+        "claims_to_avoid": [
+            {"category": "missing_task_description", "description": "missing task"},
+        ],
+    }),
+])
+def test_a06_language_input_rejection_is_safe_before_admission(app, context, extra):
+    payload = _payload("A06", input={
+        "context": context, "objective": "Request payment",
+        "constraints": {"language_source_field": "notes", **extra},
+    })
+    before = _counts(app)
+    _error(_post(app, payload), 422, "input_invalid")
+    assert _counts(app) == before
+
+
+def test_a06_explicit_language_allows_short_input(app):
+    response = _post(app, _payload("A06", input={
+        "context": {"notes": "Hi"}, "objective": "Request payment",
+        "constraints": {"language_source_field": "notes", "language": "en"},
+    }))
+    assert response.status_code == HTTPStatus.ACCEPTED, response.text

@@ -12,6 +12,7 @@
  */
 export type FieldError =
   | { code: "required" }
+  | { code: "language_source_unresolved" }
   | { code: "max_length"; maxLength: number }
   | { code: "product"; key: string };
 

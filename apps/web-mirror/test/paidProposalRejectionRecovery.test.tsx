@@ -14,7 +14,7 @@ const render = makeRender(PROPOSAL_AI_MESSAGES);
 const owner = { tenantId: "anytoolai", region: "ru", userId: "11111111-1111-1111-1111-111111111111" };
 const ids = { productId: "proposal_ai", scenarioId: "proposal_ai.generate_v1" };
 const draftKey = productDraftKey(ids.productId, proposalAiDefinition.messageScope, owner);
-const original: ProposalAIValues = { taskText: "hello", freelancerPositioning: "hello", tone: "firm", language: "auto" };
+const original: ProposalAIValues = { taskText: "hello", freelancerPositioning: "hello", tone: "firm", language: "auto", profileLanguage: "auto" };
 const corrected: ProposalAIValues = { ...original, taskText: "Write a bakery landing page.", freelancerPositioning: "I write landing pages." };
 const fetcher = vi.fn<typeof fetch>();
 const starts: RequestInit[] = [];
@@ -123,6 +123,34 @@ it.each(cases)("replays frozen input and binds only unchanged fields: $name", as
   expect(starts).toHaveLength(2);
   expect(new Headers(starts[1].headers).get("Idempotency-Key")).not.toBe("original_key");
   expect(requestBody(1)).toMatchObject({ input: proposalAiDefinition.toInput({ ...draft, ...corrected, tone: draft.tone, language: draft.language }) });
+});
+
+it.each([
+  { name: "missing", draft: null, inline: false },
+  { name: "edited", draft: corrected, inline: false },
+  { name: "matching", draft: original, inline: true },
+])("shows the recovered language rejection with a $name draft", async ({ draft, inline }) => {
+  const { client, persistence } = setup(draft);
+  const route = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation(async (url, init) => requestPath(url).startsWith("/v1/scenario-sessions/")
+    ? sessionResponse({ scenario_id: ids.scenarioId, status: "failed", result_artifact_id: null,
+      input_error: "language_source_unresolved", input_error_step_id: "detect_gaps" })
+    : route(url, init));
+  render(<ProposalAIProduct client={client} />);
+  await settled(persistence);
+  expect(screen.getByText(/Could not determine the language/)).toBeTruthy();
+  expect(screen.getByLabelText("Language of experience gaps").getAttribute("aria-invalid")).toBe(String(inline));
+  expect((screen.getByLabelText(/^Your experience and strengths/) as HTMLTextAreaElement).value)
+    .toBe(draft?.freelancerPositioning ?? "");
+  expect((screen.getByRole("button", { name: "Generate proposal" }) as HTMLButtonElement).disabled).toBe(inline);
+  if (!inline) {
+    fireEvent.change(screen.getByLabelText(/^Describe the task/), { target: { value: original.taskText } });
+    fireEvent.change(screen.getByLabelText(/^Your experience and strengths/), { target: { value: original.freelancerPositioning } });
+    expect(screen.getByLabelText("Language of experience gaps").getAttribute("aria-invalid")).toBe("true");
+    expect(screen.getAllByText(/Could not determine the language/)).toHaveLength(1);
+    fireEvent.submit(screen.getByRole("form"));
+  }
+  expect(starts).toHaveLength(1);
 });
 
 it.each(["taskText", "freelancerPositioning"] as const)("remembers the frozen rejected %s after editing back", async (field) => {

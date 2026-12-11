@@ -34,7 +34,7 @@ from client_update_writer_eval import (
     validate_source_revisions,
     validate_suite,
 )
-from proposal_ai_eval import delivery_latency, read_jsonl
+from proposal_ai_eval import delivery_latency, ledger_purpose, read_jsonl
 
 
 def human_status(run: dict, verdict: dict | None) -> tuple[EvaluationStatus, bool]:
@@ -159,6 +159,9 @@ def measured_metrics(
         if (value := delivery_latency(run)) is not None
     ]
     calls = [call for run in runs + diagnostics for call in run["provider_calls"]]
+    purposes = [
+        [ledger_purpose(call) for call in run["provider_calls"]] for run in runs + diagnostics
+    ]
     costs = [
         call["estimated_cost"]
         for call in calls
@@ -174,8 +177,9 @@ def measured_metrics(
         "p90_ui_ms": sorted(times)[math.ceil(len(times) * 0.9) - 1] if times else None,
         "measured_ui_attempts": len(times),
         "provider_calls": len(calls),
-        "provider_retries": sum(
-            max(len(run["provider_calls"]) - 1, 0) for run in runs + diagnostics
+        "provider_retries": (
+            sum(max(roles.count("generation") - 1, 0) for roles in purposes)
+            if all(None not in roles for roles in purposes) else None
         ),
         "input_tokens": sum(call["input_tokens"] for call in calls),
         "output_tokens": sum(call["output_tokens"] for call in calls),
@@ -222,7 +226,11 @@ def summarize(directory: Path) -> dict:
             run["id"]: issues for run in runs if (issues := revision_problems(manifest, run))
         }
         configuration_issues = configuration_problems(manifest)
-        assessments = {run["id"]: evidence_status(run, series_directory) for run in runs}
+        assessments = {
+            run["id"]: evidence_status(run, series_directory,
+                                       reviewer=manifest.get("reviewer_configuration"))
+            for run in runs
+        }
         groups = {}
         for case in manifest["suite"]["cases"]:
             group = [run for run in runs if run["case"] == case["id"]]

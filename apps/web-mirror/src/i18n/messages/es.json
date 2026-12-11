@@ -47,6 +47,7 @@
     "startFailed": "No se pudo iniciar {product}. Inténtelo de nuevo.",
     "timeout": "Esto está tardando más de lo esperado. Inténtelo de nuevo.",
     "connectionLost": "Se perdió la conexión mientras esperaba su resultado. Inténtelo de nuevo.",
+    "languageSourceUnresolved": "No se pudo determinar el idioma. Elige el idioma del resultado o añade más contexto y vuelve a enviar la solicitud.",
     "tryAgain": "Inténtelo de nuevo.",
     "savedOperationPending": "Hay una operación pendiente guardada. Pulsa «Intentar de nuevo» para recargar la página y continuarla.",
     "storageUnavailable": "Almacenamiento del navegador no disponible. Actívalo y reintenta la misma solicitud."

@@ -47,6 +47,7 @@
     "startFailed": "Impossible de démarrer {product}. Veuillez réessayer.",
     "timeout": "Cela prend plus de temps que prévu. Veuillez réessayer.",
     "connectionLost": "Connexion perdue pendant l’attente de votre résultat. Veuillez réessayer.",
+    "languageSourceUnresolved": "Impossible de déterminer la langue. Choisissez la langue du résultat ou ajoutez du contexte, puis renvoyez la demande.",
     "tryAgain": "Veuillez réessayer.",
     "savedOperationPending": "Une opération inachevée est enregistrée. Choisissez «Réessayer» pour recharger la page et la poursuivre.",
     "storageUnavailable": "Stockage du navigateur indisponible. Activez-le et réessayez la même demande."

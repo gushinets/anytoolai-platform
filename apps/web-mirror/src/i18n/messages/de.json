@@ -47,6 +47,7 @@
     "startFailed": "{product} konnte nicht gestartet werden. Bitte versuchen Sie es erneut.",
     "timeout": "Das dauert länger als erwartet. Bitte versuchen Sie es erneut.",
     "connectionLost": "Die Verbindung ging beim Warten auf Ihr Ergebnis verloren. Bitte versuchen Sie es erneut.",
+    "languageSourceUnresolved": "Die Sprache konnte nicht ermittelt werden. Wähle die Ausgabesprache oder füge mehr Kontext hinzu und sende die Anfrage erneut.",
     "tryAgain": "Bitte versuchen Sie es erneut.",
     "savedOperationPending": "Ein nicht abgeschlossener Vorgang ist gespeichert. Wähle „Erneut versuchen“, um die Seite neu zu laden und ihn fortzusetzen.",
     "storageUnavailable": "Browserspeicher nicht verfügbar. Aktivieren Sie ihn und wiederholen Sie dieselbe Anfrage."

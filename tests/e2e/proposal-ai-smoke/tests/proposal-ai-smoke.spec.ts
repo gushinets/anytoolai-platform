@@ -52,7 +52,7 @@ const WEAK_INPUT_FIXTURE_PATH = join(
 
 async function fillValidForm(page: Page): Promise<void> {
   await page.locator("#proposal-ai-task-text").fill("Write a landing page hero section for a bakery.");
-  await page.locator("#proposal-ai-positioning").fill("Experienced copywriter for small businesses.");
+  await page.locator("#proposal-ai-positioning").fill("Experienced copywriter for small businesses and local shops.");
 }
 
 async function submitAndWaitForResult(page: Page): Promise<void> {
@@ -91,7 +91,7 @@ test.describe("ProposalAI web product", () => {
     await example.locator("summary").click();
     await expect(example.getByText("What you get")).toBeVisible();
     await expect(page.locator("#proposal-ai-task-text")).toHaveValue("Write a landing page hero section for a bakery.");
-    await expect(page.locator("#proposal-ai-positioning")).toHaveValue("Experienced copywriter for small businesses.");
+    await expect(page.locator("#proposal-ai-positioning")).toHaveValue("Experienced copywriter for small businesses and local shops.");
     await page.getByRole("button", { name: "Generate proposal" }).click();
     await expect(page.getByRole("status")).toHaveText(/Generating your proposal/);
     const copyButton = page.getByRole("button", { name: "Copy" });
@@ -141,8 +141,42 @@ test.describe("ProposalAI web product", () => {
     // backend/worker -- only the final canonical-result fetch is substituted below with the real
     // documented weak-input fixture content (see WEAK_INPUT_FIXTURE_PATH's own comment for why the
     // real fake provider can't be made to select it by content alone).
-    await page.locator("#proposal-ai-task-text").fill("website");
-    await page.locator("#proposal-ai-positioning").fill("freelancer");
+    // Preserve the exact short inputs from the prior failure. Auto must not
+    // choose a guessed language, but explicitly selecting both targets must work.
+    const starts = trackScenarioStarts(page, START_ROUTE_PATTERN);
+    await page.locator("#proposal-ai-task-text").fill("I need a website.");
+    await page.locator("#proposal-ai-positioning").fill("I am a freelancer.");
+    await page.getByRole("button", { name: "Generate proposal" }).click();
+    await expect(page.getByText("Could not determine the language. Choose the output language or add more context, then submit again.")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Generate proposal" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Copy" })).toHaveCount(0);
+    await expect(page.locator("#proposal-ai-task-text")).toHaveValue("I need a website.");
+    await expect(page.locator("#proposal-ai-positioning")).toHaveValue("I am a freelancer.");
+    const proposalLanguage = page.getByLabel("Proposal language");
+    const profileLanguage = page.getByLabel("Language of experience gaps");
+    const submit = page.getByRole("button", { name: "Generate proposal" });
+    await expect(profileLanguage).toHaveAttribute("aria-invalid", "true");
+    await expect(proposalLanguage).toHaveAttribute("aria-invalid", "false");
+    await proposalLanguage.selectOption("en");
+    await expect(submit).toBeDisabled();
+    await page.locator('label[for="proposal-ai-tone-firm"]').click();
+    await expect(submit).toBeDisabled();
+    await proposalLanguage.selectOption("auto");
+    await expect(submit).toBeDisabled();
+    expect(starts).toHaveLength(1);
+
+    await profileLanguage.selectOption("en");
+    await submit.click();
+    await expect(proposalLanguage).toHaveAttribute("aria-invalid", "true", { timeout: 30_000 });
+    await expect(submit).toBeDisabled();
+    await expect(profileLanguage).toHaveAttribute("aria-invalid", "false");
+    await profileLanguage.selectOption("auto");
+    await expect(profileLanguage).toHaveAttribute("aria-invalid", "true");
+    await proposalLanguage.selectOption("en");
+    await expect(submit).toBeDisabled();
+    expect(starts).toHaveLength(2);
+    await profileLanguage.selectOption("en");
 
     await page.route("**/v1/results/**", async (route) => {
       const response = await route.fetch();
@@ -151,9 +185,26 @@ test.describe("ProposalAI web product", () => {
       await route.fulfill({ response, json: body });
     });
 
+    const post = page.waitForRequest(request => request.method() === "POST" && START_ROUTE_PATTERN.test(request.url()));
     await page.getByRole("button", { name: "Generate proposal" }).click();
+    expect(((await post).postDataJSON() as { input: unknown }).input).toMatchObject({
+      task_text: "I need a website.", freelancer_positioning: "I am a freelancer.",
+      language: "en", profile_language: "en",
+    });
     await expect(page.getByRole("button", { name: "Copy" })).toBeVisible({ timeout: 30_000 });
     await expect(page.getByText(weakInputText)).toBeVisible();
+  });
+
+  test("ambiguous single-word task fails safely without a copyable result", async ({ page }) => {
+    await page.goto(PRODUCT_URL);
+    await page.locator("#proposal-ai-task-text").fill("website");
+    await page.locator("#proposal-ai-positioning").fill("freelancer");
+    await page.getByRole("button", { name: "Generate proposal" }).click();
+    await expect(page.getByText("Could not determine the language. Choose the output language or add more context, then submit again.")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Generate proposal" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Copy" })).toHaveCount(0);
+    await expect(page.locator("#proposal-ai-task-text")).toHaveValue("website");
   });
 
   /** Lets `failedAttempts` start requests reach the real backend -- each really starts the scenario
@@ -244,7 +295,7 @@ test.describe("ProposalAI web product", () => {
 
     // Entered values are preserved -- the form re-renders underneath the error, unchanged.
     await expect(page.locator("#proposal-ai-task-text")).toHaveValue("Write a landing page hero section for a bakery.");
-    await expect(page.locator("#proposal-ai-positioning")).toHaveValue("Experienced copywriter for small businesses.");
+    await expect(page.locator("#proposal-ai-positioning")).toHaveValue("Experienced copywriter for small businesses and local shops.");
     // No fake progress or result for the failed attempt.
     await expect(page.getByRole("status")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Copy" })).toHaveCount(0);

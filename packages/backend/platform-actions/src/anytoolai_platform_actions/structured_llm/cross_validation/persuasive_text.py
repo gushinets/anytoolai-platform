@@ -7,12 +7,15 @@ from typing import Any, Iterator, Mapping
 import re2
 from anytoolai_platform_core.actions.runner import ActionInputValidationError
 
+from ..contextual_review import ContextualReviewRequired
+from ._language import persuasive_language, require_language
 from ._markup import (
     _find_unfilled_placeholder,
     _has_disallowed_plain_text_markup,
     _has_html_tag,
     _has_list,
     _has_visible_text,
+    _language_views,
 )
 from ._shared import (
     _coerce_integer_valued,
@@ -158,14 +161,34 @@ def _compile_forbidden_pattern(pattern: str) -> re2._Regexp:
     return re2.compile(pattern, options)
 
 
+def _require_result_language(text: str, text_format: Any, context: Any, expected: str) -> None:
+    # Copy also delivers source-only authored content, not just the reader view.
+    sources = tuple(_context_strings(context))
+    reviews: list[ContextualReviewRequired] = []
+    for view in _language_views(text, text_format):
+        try:
+            require_language(view, expected, field="text", sources=sources)
+        except ContextualReviewRequired as exc:
+            reviews.append(exc)
+    if reviews:
+        # Like A04, adjudicate all pending views once, only after every hard check.
+        raise ContextualReviewRequired(
+            reviews[0].reason,
+            tuple(literal for review in reviews for literal in review.literals),
+        )
+
+
 class PersuasiveTextInputValidator:
-    """Rejects an A06 input.constraints.forbidden_patterns entry that is not a valid regular
-    expression before any provider call is made (a bad pattern is a caller bug the model cannot
-    fix by retrying)."""
+    """Reject caller errors in opted-in language constraints and forbidden patterns before calls."""
 
     def validate(self, *, input_payload: Mapping[str, Any]) -> None:
         constraints = input_payload.get("constraints")
-        patterns = constraints.get("forbidden_patterns") if isinstance(constraints, Mapping) else None
+        if not isinstance(constraints, Mapping):
+            return
+        if "language_source_field" in constraints:
+            # Target resolution depends only on mapped input, not model output.
+            persuasive_language(input_payload.get("context"), constraints)
+        patterns = constraints.get("forbidden_patterns")
         if not isinstance(patterns, list):
             return
         if len(patterns) > _FORBIDDEN_PATTERNS_MAX_ITEMS:
@@ -251,3 +274,7 @@ class PersuasiveTextCrossValidator:
                 raise _cross_validation_error(
                     f"text_has_numbers_absent_from_context:{_truncated_repr(','.join(invented))}"
                 )
+        if "language_source_field" in constraints:
+            context = input_payload.get("context")
+            expected = persuasive_language(context, constraints)
+            _require_result_language(text, text_format, context, expected)
