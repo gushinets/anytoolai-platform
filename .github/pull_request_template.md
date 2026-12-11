@@ -30,7 +30,16 @@ Out of scope:
 ## Peer impact
 
 <!-- For integration changes, record the peer SHA inspected, affected contract/map,
-and linked peer issue/PR. Otherwise write None with a reason. -->
+and linked peer issue/PR. For an internal change, write None and explain why
+the peer is unaffected.
+
+For a joint run, record both tested SHAs, the scenario or command, the result,
+and the evidence link. Mark a pair awaiting verification as Pending and list
+its intended SHAs and scenario. -->
+
+Run joint verification when the change affects behavior the peer relies on.
+Use the [joint runtime verification guide](https://github.com/gushinets/anytoolai-platform/blob/main/docs/integrations/payment-portal.md#joint-runtime-verification)
+to choose the pair and scenario.
 
 ## Architecture boundaries
 
