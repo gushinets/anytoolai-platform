@@ -2933,8 +2933,6 @@ def test_separated_foreign_clause_never_becomes_copyable(separator: str, tail: s
 @pytest.mark.parametrize(
     ("text", "language", "sources"),
     [
-        ("Здравствуйте! Уточните, пожалуйста, в какой валюте указана сумма 10. Буду ждать вашего подтверждения в ответе.", "ru", ()),
-        ("I will review keyboard use, focus, labels and contrast against WCAG 2.2 AA; the report will include reproduction steps.", "en", ()),
         ("Please pay the deposit; I'll send payment details in a separate invoice.", "en", ()),
         ("Veuillez confirmer la devise du paiement ; les coordonnées de paiement figureront sur une facture séparée.", "fr", ()),
         ("Bitte bestätigen Sie die Währung der Zahlung; die Zahlungsdaten stehen auf einer separaten Rechnung.", "de", ()),

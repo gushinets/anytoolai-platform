@@ -36,6 +36,13 @@ def resolve_contextual_review(
             f"{reviewer.provider_policy_ref}: insufficient contextual review call budget"
         )
 
+    return reviewer, *contextual_review_definitions(prompts, schemas)
+
+
+def contextual_review_definitions(
+    prompts: Mapping[str, PromptDefinition],
+    schemas: Mapping[str, SchemaDefinition],
+) -> tuple[PromptDefinition, SchemaDefinition]:
     prompt = prompts.get(REVIEW_PROMPT_REF)
     schema = schemas.get(REVIEW_SCHEMA_REF)
     if (
@@ -43,7 +50,7 @@ def resolve_contextual_review(
         or not prompt.content.strip()
         or prompt.output_schema_ref != REVIEW_SCHEMA_REF
     ):
-        raise ValueError(f"{generation.provider_policy_ref}: missing or incompatible review prompt")
+        raise ValueError("missing or incompatible review prompt")
     if schema is None:
-        raise ValueError(f"{generation.provider_policy_ref}: missing contextual review schema")
-    return reviewer, prompt, schema
+        raise ValueError("missing contextual review schema")
+    return prompt, schema

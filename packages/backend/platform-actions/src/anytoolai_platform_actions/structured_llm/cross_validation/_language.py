@@ -358,8 +358,39 @@ def _substantive_source_shape(evidence: str) -> bool:
     )
 
 
+def _conflicting_source_passage(passage: str, language: str) -> bool:
+    scores = _detector().compute_language_confidence_values(passage)
+    detected = _decisive_primary(scores, short_passage=not _substantive_source_shape(passage))
+    if detected is None or _matches_language(detected, language):
+        return False
+    secondary = next(iter(_secondary_scores(passage.lower())), None)
+    return (
+        secondary is not None and secondary.prob >= _SECONDARY_MIN_CONFIDENCE
+        and _matches_language(detected, _primary(secondary.lang))
+    )
+
+
 def _source_spans_support(evidence: str, language: str, prose: list[str], *, strong: bool) -> bool:
     spans = _detector().detect_multiple_languages_of(evidence)
+    # Preserve independently confirmed language switches, even when the whole
+    # paragraph or both halves favour the majority language. A multilingual
+    # segmenter can also merge the embedded clause into a neighbouring span.
+    for span in spans:
+        if (
+            span.word_count >= _MIN_PASSAGE_WORDS
+            and not _matches_language(span.language.iso_code_639_1.name.lower(), language)
+            and _conflicting_source_passage(evidence[span.start_index:span.end_index], language)
+        ):
+            return False
+    width = _SUBSTANTIVE_PASSAGE_WORDS
+    words = _words(evidence)
+    if len(words) > width:
+        windows = dict.fromkeys(
+            " ".join(words[start:start + width]) for start in range(len(words) - width + 1)
+        )
+        for passage in windows:
+            if _conflicting_source_passage(passage, language):
+                return False
     support = sum(
         span.word_count for span in spans if span.language.iso_code_639_1.name.lower() == language
     )
@@ -984,7 +1015,7 @@ def _known_greeting_conflicts(span: str, expected: str) -> bool:
     return allowed is not None and not any(_matches_language(code, expected) for code in allowed)
 
 
-def _unconfirmed_short_fragment(span: str, expected: str) -> bool:
+def _unconfirmed_short_fragment(span: str, expected: str, *, anchor: str = "") -> bool:
     """Check local target support for a separated, non-substantive fragment."""
     words = _words(span)
     if not words or len(words) >= _SUBSTANTIVE_PASSAGE_WORDS or _substantive_unsegmented(span):
@@ -998,12 +1029,14 @@ def _unconfirmed_short_fragment(span: str, expected: str) -> bool:
     scores = _detector().compute_language_confidence_values(phrase)
     if not scores:
         return True
-    if len(words) == 1:
-        return not any(
-            _matches_language(score.language.iso_code_639_1.name.lower(), expected)
-            and (index == 0 or score.value >= _MIN_CONFIDENCE)
-            for index, score in enumerate(scores)
-        )
+    # An inline word can corroborate adjacent target-language clauses.
+    # A close vote or an isolated sentence still needs review.
+    if (
+        len(words) == 1 and anchor
+        and _matches_language(_decisive_primary(scores, short_passage=False), expected)
+        and _matches_language(_identify(anchor), expected)
+    ):
+        return False
     return not _confirmed_phrase(phrase, expected, scores)
 
 
@@ -1025,6 +1058,8 @@ def _confirmed_phrase(phrase: str, expected: str, scores: list[ConfidenceValue])
     # Require both to favour the target, with a decisive margin on at least one.
     words = phrase.split()
     middle = len(words) // 2
+    if not middle:
+        return False
     decisive_part = False
     for part in (words[:middle], words[middle:]):
         part_scores = _detector().compute_language_confidence_values(" ".join(part))
@@ -1309,12 +1344,13 @@ def require_language(
         *,
         fragment: bool = False,
         independent: bool = True,
+        anchor: str = "",
     ) -> None:
         span = "".join(projected[start:end])
         if _low_information(span):
             return
         if not _span_conflicts(span, expected, fragment=fragment):
-            if not independent or not _unconfirmed_short_fragment(span, expected):
+            if not independent or not _unconfirmed_short_fragment(span, expected, anchor=anchor):
                 return
             pending.append(
                 _build_short_fragment_literal(
@@ -1369,8 +1405,13 @@ def require_language(
             if not _low_information(passage[left:right])
         ]
         if len(clauses) > 1:
-            for left, right in clauses:
-                check_span(left, right, fragment=True)
+            for index, (left, right) in enumerate(clauses):
+                previous = clauses[max(0, index - 1)][0]
+                following = clauses[min(index + 1, len(clauses) - 1)][1]
+                check_span(
+                    left, right, fragment=True,
+                    anchor=authored[previous:left] + " " + authored[right:following],
+                )
         check_span(start, end, independent=len(clauses) <= 1)
     remaining = "".join(projected)
     if _low_information(remaining) or not _matches_language(_identify(remaining), expected):

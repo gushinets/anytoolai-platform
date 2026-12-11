@@ -265,7 +265,7 @@ def test_mapped_proposal_and_gap_allow_weak_same_language_fragments() -> None:
             validator.validate(input_payload=payload, output=output)
         items = exc.value.literals
         assert [item.fragment for item in items] == [
-            "I will document limitations", "and exclusions",
+            "I will document limitations", "risks", "and exclusions",
         ]
         decisions = [{"id": index, "role": "expected_language"} for index in range(len(items))]
         require_affirmative_review(json.dumps({"decisions": decisions}), items)

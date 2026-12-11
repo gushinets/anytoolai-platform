@@ -630,6 +630,9 @@ def test_deployed_a06_rejects_standalone_foreign_greetings(live_registry, path):
         ("No experience", "es", FOREIGN_REQUEST, "authored_text", False),
         ("no experience", "es", FOREIGN_REQUEST, "authored_text", False),
         ("No experience", "en", PAYMENT, "expected_language", True),
+        ("Perfecto", "en", PAYMENT, "authored_text", False),
+        ("perfecto", "en", PAYMENT, "authored_text", False),
+        ("Confirmed", "en", PAYMENT, "expected_language", True),
     ],
 )
 def test_deployed_short_fragment_greeting_review_gate(
@@ -723,6 +726,8 @@ def test_deployed_short_fragment_greeting_review_gate(
     ("text", "expected_fragment"),
     [
         ("Please confirm the payment currency; merci.", "merci"),
+        ("Please confirm the payment currency. Perfecto.", "Perfecto"),
+        ("Please confirm the payment currency, perfecto, before we issue the invoice.", "perfecto"),
         ("Please confirm the payment currency, Danke, before Friday.", "Danke"),
         ("Bom dia,\n\nPlease confirm the agreed deposit before work starts.", "Bom dia"),
         ("Experience with Shopify stores is not mentioned; Bom dia.", "Bom dia"),

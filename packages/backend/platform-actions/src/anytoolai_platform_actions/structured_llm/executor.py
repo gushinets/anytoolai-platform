@@ -30,7 +30,11 @@ from anytoolai_platform_core.actions.output_validation import ActionOutputCrossV
 from anytoolai_platform_core.artifacts.service import ArtifactService
 from anytoolai_platform_core.common.metadata import metadata_str
 from anytoolai_platform_core.config.contextual_review import resolve_contextual_review
-from anytoolai_platform_core.config.registry import ConfigRegistry
+from anytoolai_platform_core.config.registry import (
+    ConfigRegistry,
+    PromptDefinition,
+    SchemaDefinition,
+)
 from anytoolai_platform_core.providers.gateway import ProviderGateway
 from anytoolai_platform_core.providers.models import (
     CONTEXTUAL_REVIEW_PURPOSE,
@@ -161,6 +165,7 @@ class StructuredLlmActionExecutor:
             else run_local_settings.provider_policy
         )
         cross_validator = self._output_cross_validators.get(action_config.action_type)
+        local_review = run_local_settings.contextual_review if run_local_settings else None
         try:
             result = await self._structured_runner.run(
                 provider_request,
@@ -173,7 +178,8 @@ class StructuredLlmActionExecutor:
                 cross_validator=cross_validator,
                 prepare_output=prepare_output,
                 allow_contextual_review=(
-                    action_config.metadata.get("contextual_language_review") is True
+                    local_review is not None if run_local_settings
+                    else action_config.metadata.get("contextual_language_review") is True
                 ),
             )
         except PydanticAIValidationExhaustedError as exc:
@@ -195,6 +201,7 @@ class StructuredLlmActionExecutor:
                     provider_request, provider_policy, result.pending_review,
                     semantic_attempt_index=result.semantic_attempt_index,
                     pydantic_run_id=result.pydantic_run_id, session=session,
+                    local_review=local_review,
                 )
                 approval = (result.structured_output, result.pending_review)
             except StructuredOutputValidationError as exc:
@@ -221,20 +228,30 @@ class StructuredLlmActionExecutor:
         semantic_attempt_index: int,
         pydantic_run_id: str,
         session: Session,
+        local_review: tuple[PromptDefinition, SchemaDefinition] | None,
     ) -> None:
-        try:
-            policy, prompt, schema = resolve_contextual_review(
-                generation_policy, self._config_registry.provider_policies,
-                self._config_registry.prompts, self._config_registry.schemas,
-            )
-        except ValueError as exc:
-            raise review_rejected() from exc
-        cap = generation_policy.retry_policy.hard_limits.max_physical_provider_calls_per_action + 1
-        policy = replace(policy, retry_policy=replace(
-            policy.retry_policy, hard_limits=replace(
-                policy.retry_policy.hard_limits, max_physical_provider_calls_per_action=cap,
-            ),
-        ))
+        if local_review is not None:
+            prompt, schema = local_review
+            retries = generation_policy.retry_policy
+            policy = replace(generation_policy, retry_policy=replace(
+                retries, transport=replace(retries.transport, max_attempts=1),
+                validation=replace(retries.validation, max_attempts=1),
+            ))
+        else:
+            try:
+                policy, prompt, schema = resolve_contextual_review(
+                    generation_policy, self._config_registry.provider_policies,
+                    self._config_registry.prompts, self._config_registry.schemas,
+                )
+            except ValueError as exc:
+                raise review_rejected() from exc
+            limits = generation_policy.retry_policy.hard_limits
+            cap = limits.max_physical_provider_calls_per_action + 1
+            policy = replace(policy, retry_policy=replace(
+                policy.retry_policy, hard_limits=replace(
+                    policy.retry_policy.hard_limits, max_physical_provider_calls_per_action=cap,
+                ),
+            ))
         payload = review_input(literals)
         response = await self._provider_gateway.request(
             replace(
@@ -245,8 +262,11 @@ class StructuredLlmActionExecutor:
                 prompt_ref=prompt.prompt_ref,
                 response_schema=schema.schema,
                 messages=(),
-                model_addressing=ProviderModelAddressing.policy_alias,
-                reasoning_effort=None,
+                model_addressing=(
+                    request.model_addressing if local_review
+                    else ProviderModelAddressing.policy_alias
+                ),
+                reasoning_effort=request.reasoning_effort if local_review else None,
                 fixture_key=REVIEW_FIXTURE_KEY,
                 semantic_attempt_index=semantic_attempt_index,
                 pydantic_run_id=pydantic_run_id,

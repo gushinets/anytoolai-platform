@@ -344,6 +344,8 @@ def test_identifiers_do_not_pad_short_authored_language(source):
     ("en", "Write a landing page hero section for a bakery."),
     ("ru", "Прошу подтвердить согласованные условия оплаты до начала работы над проектом."),
     ("es", "Necesito un anticipo para empezar el proyecto de diseño."),
+    ("es", "Me dedico al diseño gráfico desde hace varios años y he realizado "
+           "presentaciones para empresas internacionales."),
     ("fr", "Nous avons besoin de confirmer votre devis avant de lancer le projet."),
     ("pt", "A proposta descreve o pagamento inicial antes da entrega do projeto."),
     ("de", "Der Kunde benötigt Unterstützung beim Erstellen der neuen Webseite."),
@@ -365,3 +367,17 @@ def test_typographic_case_preserves_identifiable_source_prose(language, source):
 def test_technical_names_cannot_outvote_the_authored_source(language, source):
     for text in (source, source.lower()):
         assert _identified(text) in (None, language)
+
+
+@pytest.mark.parametrize("source", [
+    "We need a new website for our company la web debe ser fácil de usar "
+    "and ready for launch this month",
+    "Necesito que revises todas las páginas de nuestra nueva web Please include an "
+    "accessibility report antes de que termine el proyecto",
+    "I develop websites for small businesses trabajo con tiendas virtuales y sistemas de pago "
+    "and have experience creating landing pages",
+])
+def test_unpunctuated_bilingual_source_requires_explicit_target(source):
+    with pytest.raises(LanguageSourceUnresolvedError):
+        source_language(source, field="notes")
+    assert source_language(source, field="notes", explicit="en") == "en"

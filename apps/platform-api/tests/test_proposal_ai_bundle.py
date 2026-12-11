@@ -641,7 +641,7 @@ def test_wrong_language_is_retried_before_result_publication(
     "short", "mixed", "noise_padded", "labelled_mixed", "two_labelled_mixed", "header_padded",
     "named_colon_mixed", "nested_label_mixed", "generic_name",
     "upper_mixed", "decomposed_short", "abbreviation_padding", "iso_padding", "identifier_padding",
-    "technology_names",
+    "technology_names", "embedded_clause",
 ])
 def test_unresolved_auto_inputs_fail_without_generation_retry(
     app: Any, request_platform_api, session_factory: SessionFactory, kind: str, source_case: str,
@@ -667,6 +667,10 @@ def test_unresolved_auto_inputs_fail_without_generation_retry(
         "iso_padding": "Diseña catálogo rápido ALL TRY RUB",
         "identifier_padding": "Crea un sitio web ID1 ID2 ID3",
         "technology_names": "React Django TypeScript Laravel Rails PostgreSQL",
+        "embedded_clause": (
+            "Necesito un anticipo para empezar el diseño Payment details will be provided "
+            "in a separate invoice y el saldo será después de la entrega"
+        ),
         "labelled_mixed": f"Client: {english} Notes: {spanish}",
         "two_labelled_mixed": f"Client name: Elena. Notes: {english} Message: {spanish}",
     }
@@ -818,9 +822,16 @@ def test_proposal_missing_task_recovery_keeps_categories_and_profile_language(
 
     class MissingTaskAdapter(FakeProviderAdapter):
         async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:
-            output = {"issues": [gap]} if request.action_type == "text.detect_issues_by_taxonomy" else {
-                "text": request_text,
-            }
+            if request.call_purpose == CONTEXTUAL_REVIEW_PURPOSE:
+                (item,) = json.loads(request.prompt.split("Evidence JSON:\n", 1)[1])["items"]
+                assert (item["expected"], item["fragment"], item["text"]) == (
+                    "ru", "Опишите", description,
+                )
+                output = {"decisions": [{"id": item["id"], "role": "expected_language"}]}
+            elif request.action_type == "text.detect_issues_by_taxonomy":
+                output = {"issues": [gap]}
+            else:
+                output = {"text": request_text}
             return ProviderResponse(
                 provider_policy_ref=request.provider_policy_ref,
                 provider=request.provider, model=request.model, output_text=json.dumps(output),
@@ -838,7 +849,8 @@ def test_proposal_missing_task_recovery_keeps_categories_and_profile_language(
     ))
     assert response.status_code == HTTPStatus.OK
     assert response.json()["output"] == {"gaps": [gap], "text": request_text}
-    assert _provider_call_count(session_factory, job_id=started["job_id"]) == 2
+    expected_calls = 3 if description.startswith("Опишите,") else 2
+    assert _provider_call_count(session_factory, job_id=started["job_id"]) == expected_calls
 
 
 

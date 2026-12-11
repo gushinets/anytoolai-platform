@@ -32,7 +32,10 @@ import jsonschema
 import pytest
 import sqlalchemy as sa
 from anytoolai_platform_api.bootstrap import build_runtime
-from anytoolai_platform_actions.structured_llm.contextual_review import ContextualReviewRequired
+from anytoolai_platform_actions.structured_llm.contextual_review import (
+    ContextualReviewRequired,
+    require_affirmative_review,
+)
 from anytoolai_platform_actions.structured_llm.cross_validation import PersuasiveTextCrossValidator
 from anytoolai_platform_core.actions.input_validation import LanguageSourceUnresolvedError
 from anytoolai_platform_core.providers.adapters.fake import FakeProviderAdapter
@@ -1043,7 +1046,14 @@ def test_prepaid_uncertain_short_source_never_publishes_wrong_language(
             validator.validate(input_payload=payload, output={"text": text})
         assert "language_source_unresolved:notes" in exc.value.reason
     payload["constraints"]["language"] = language
-    validator.validate(input_payload=payload, output={"text": correct})
+    if correct.startswith("Елена,"):
+        with pytest.raises(ContextualReviewRequired) as exc:
+            validator.validate(input_payload=payload, output={"text": correct})
+        (name,) = exc.value.literals
+        assert name.fragment == "Елена" and name.source_spans
+        require_affirmative_review('{"decisions":[{"id":0,"role":"neutral_data"}]}', [name])
+    else:
+        validator.validate(input_payload=payload, output={"text": correct})
     with pytest.raises(StructuredOutputValidationError):
         validator.validate(input_payload=payload, output={"text": wrong})
 

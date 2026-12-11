@@ -222,8 +222,12 @@ def test_a_lone_foreign_phrase_needs_positive_whole_field_evidence(text, expecte
     ("Hola, Elena: Por favor, abona el anticipo de 15 000 RUB; "
      "los datos de pago estarán en una factura aparte.",
      "es", ("Client name: Elena.",), ["abona el anticipo de 15 000 RUB"]),
+    ("Здравствуйте! Уточните, пожалуйста, в какой валюте указана сумма 10. "
+     "Буду ждать вашего подтверждения в ответе.", "ru", (), ["Уточните"]),
+    ("I will review keyboard use, focus, labels and contrast against WCAG 2.2 AA; "
+     "the report will include reproduction steps.", "en", (), ["focus"]),
     ("I will document limitations, risks, and exclusions.",
-     "en", (), ["I will document limitations", "and exclusions"]),
+     "en", (), ["I will document limitations", "risks", "and exclusions"]),
 ])
 def test_ambiguous_native_clauses_preserve_terms_and_accept_affirmative_review(
     text, language, sources, fragments,
