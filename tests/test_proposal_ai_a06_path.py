@@ -11,6 +11,10 @@ from pathlib import Path
 
 import pytest
 import yaml
+from anytoolai_platform_actions.structured_llm.contextual_review import (
+    ContextualReviewRequired,
+    require_affirmative_review,
+)
 from anytoolai_platform_actions.structured_llm.cross_validation import (
     DetectIssuesByTaxonomyCrossValidator,
     PersuasiveTextCrossValidator,
@@ -132,7 +136,6 @@ def test_a_space_grouped_fee_may_be_restated() -> None:
         ("My fixed fee is CHF 1'500.50.", "My fixed fee is CHF 1500.50.", "My fixed fee is CHF 500.50."),
         ("I delivered +20% revenue growth.", "I delivered 20% revenue growth.", "I delivered -20% revenue growth."),
         ("My fixed fee is +200 EUR.", "My fixed fee is 200 EUR.", "My fixed fee is -200 EUR."),
-        ("My rate is $1.234k.", "My rate is $1,234.", "My rate is $1,234,000."),
         ("I processed .5M rows.", "I processed 500,000 rows.", "I processed 5,000,000 rows."),
     ],
 )
@@ -140,6 +143,17 @@ def test_a_number_is_read_by_its_shape(profile: str, faithful: str, invented: st
     _validate_fee(profile, faithful)
     with pytest.raises(StructuredOutputValidationError):
         _validate_fee(profile, invented)
+
+
+def test_short_fee_statement_preserves_its_amount_through_language_review() -> None:
+    with pytest.raises(ContextualReviewRequired) as review:
+        _validate_fee("My rate is $1.234k.", "My rate is $1,234.")
+    assert [item.fragment for item in review.value.literals] == ["My rate is $1,234"]
+    require_affirmative_review('{"decisions":[{"id":0,"role":"expected_language"}]}',
+                               review.value.literals)
+    with pytest.raises(StructuredOutputValidationError) as invalid:
+        _validate_fee("My rate is $1.234k.", "My rate is $1,234,000.")
+    assert invalid.value.reason.startswith("text_has_numbers_absent_from_context:")
 
 
 def test_a_scaled_fee_keeps_its_exact_fraction() -> None:
@@ -239,16 +253,22 @@ def test_mapped_proposal_and_gap_allow_weak_same_language_fragments() -> None:
         step_outputs={}, context={},
     )
     gap = {"category": "experience_gap", "severity": "high", "description": text}
-    DetectIssuesByTaxonomyCrossValidator().validate(
-        input_payload=gap_input, output={"issues": [gap]},
-    )
     proposal_input = resolve_step_input(
         input_mapping=steps[1]["input_mapping"], scenario_input=inputs,
         step_outputs={"detect_gaps": {"issues": [gap]}}, context={},
     )
-    PersuasiveTextCrossValidator().validate(
-        input_payload=proposal_input, output={"text": text},
-    )
+    for validator, payload, output in (
+        (DetectIssuesByTaxonomyCrossValidator(), gap_input, {"issues": [gap]}),
+        (PersuasiveTextCrossValidator(), proposal_input, {"text": text}),
+    ):
+        with pytest.raises(ContextualReviewRequired) as exc:
+            validator.validate(input_payload=payload, output=output)
+        items = exc.value.literals
+        assert [item.fragment for item in items] == [
+            "I will document limitations", "and exclusions",
+        ]
+        decisions = [{"id": index, "role": "expected_language"} for index in range(len(items))]
+        require_affirmative_review(json.dumps({"decisions": decisions}), items)
 
 
 

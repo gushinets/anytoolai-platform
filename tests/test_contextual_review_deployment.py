@@ -625,6 +625,11 @@ def test_deployed_a06_rejects_standalone_foreign_greetings(live_registry, path):
             "authored_text",
             False,
         ),
+        ("Bon courage", "en", PAYMENT, "authored_text", False),
+        ("bon courage", "en", PAYMENT, "authored_text", False),
+        ("No experience", "es", FOREIGN_REQUEST, "authored_text", False),
+        ("no experience", "es", FOREIGN_REQUEST, "authored_text", False),
+        ("No experience", "en", PAYMENT, "expected_language", True),
     ],
 )
 def test_deployed_short_fragment_greeting_review_gate(
@@ -830,6 +835,25 @@ def test_generic_a06_uncertain_phrase_requires_an_explicit_language_contract():
     with pytest.raises(ContextualReviewRequired) as error:
         validator.validate(input_payload=payload, output=output)
     assert [item.fragment for item in error.value.literals] == ["Bom dia"]
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize(("language", "body", "fragment", "native"), [
+    ("en", PAYMENT, "Bon courage", False), ("en", PAYMENT, "bon courage", False),
+    ("es", FOREIGN_REQUEST, "No experience", False),
+    ("es", FOREIGN_REQUEST, "no experience", False),
+    ("es", FOREIGN_REQUEST, "No hay experiencia", True),
+    ("fr", "Veuillez confirmer la devise du paiement avant de commencer le projet.",
+     "Bon courage", True),
+])
+def test_standalone_phrase_after_a_newline(live_registry, path, language, body, fragment, native):
+    text = f"{body}\n{fragment}."
+    if native:
+        _validate_mapped_language(live_registry, path, body, text, explicit=language)
+    else:
+        with pytest.raises(ContextualReviewRequired) as error:
+            _validate_mapped_language(live_registry, path, body, text, explicit=language)
+        assert fragment in [item.fragment for item in error.value.literals]
 
 
 @pytest.mark.parametrize("source", ["Bom", "Bom dia"])

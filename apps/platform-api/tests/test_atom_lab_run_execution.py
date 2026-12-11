@@ -249,6 +249,8 @@ def test_generic_a06_keeps_model_authored_html(app, use_product_prompt):
     output = {"text": (
         '<p aria-live="polite" aria-hidden="false" spellcheck="false" align="center" '
         'style="color: red; grid-template-areas: \'header header\' \'aside main\'; '
+        'grid-template: \'header header\' auto \'aside main\' 1fr / auto 1fr; '
+        'grid-template-columns: [main-start] 1fr [main-end]; grid-column: main-start / main-end; '
         'font-feature-settings: \'liga\' 1;">'
         'Пожалуйста, подтвердите согласованные условия оплаты перед началом проекта.</p>'
     )}

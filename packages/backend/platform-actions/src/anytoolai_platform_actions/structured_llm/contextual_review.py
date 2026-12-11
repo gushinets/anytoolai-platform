@@ -33,6 +33,7 @@ class DisputedLiteral:
     raw_span_end: int
     source_spans: tuple[LiteralSourceSpan, ...]
     review_kind: ReviewKind = "grounded_literal"
+    requires_authored_evidence: bool = False
 
 
 class ContextualReviewRequired(StructuredOutputValidationError):
@@ -102,6 +103,12 @@ def require_affirmative_review(raw: str, expected: int | Sequence[DisputedLitera
     if not isinstance(decisions, list) or len(decisions) != count:
         raise review_rejected()
     ids = set()
+    # Some fields have no independently confirmed authored text outside the
+    # disputed fragments. At least one fragment in each must prove its language.
+    missing_authored = set() if isinstance(expected, int) else {
+        (item.field, item.text, item.expected)
+        for item in expected if item.requires_authored_evidence
+    }
     for decision in decisions:
         if (
             not isinstance(decision, dict)
@@ -114,5 +121,8 @@ def require_affirmative_review(raw: str, expected: int | Sequence[DisputedLitera
         ):
             raise review_rejected()
         ids.add(decision["id"])
-    if ids != set(range(count)):
+        if not isinstance(expected, int) and decision["role"] == "expected_language":
+            item = expected[decision["id"]]
+            missing_authored.discard((item.field, item.text, item.expected))
+    if ids != set(range(count)) or missing_authored:
         raise review_rejected()

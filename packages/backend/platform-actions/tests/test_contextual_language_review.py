@@ -186,6 +186,57 @@ def test_pending_review_identifies_each_occurrence_and_requires_other_authored_t
     assert not isinstance(exc.value, ContextualReviewRequired)
 
 
+def test_a_whole_field_cannot_borrow_authored_confirmation_from_another_field():
+    text = "Add a task description."
+    items = []
+    for field in ("issues[0].description", "issues[1].description"):
+        with pytest.raises(ContextualReviewRequired) as exc:
+            require_language(text, "en", field=field, sources=(text,))
+        (literal,) = exc.value.literals
+        assert literal.fragment == text.rstrip(".")
+        assert literal.requires_authored_evidence
+        assert literal.source_spans
+        items.append(literal)
+
+    decisions = [{"id": index, "role": "expected_language"} for index in range(2)]
+    require_affirmative_review(json.dumps({"decisions": decisions}), items)
+    decisions[1]["role"] = "neutral_data"
+    with pytest.raises(StructuredOutputValidationError):
+        require_affirmative_review(json.dumps({"decisions": decisions}), items)
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("Bom dia.", "en"), ("No experience.", "es"), ("Bon courage.", "en"),
+])
+def test_a_lone_foreign_phrase_needs_positive_whole_field_evidence(text, expected):
+    with pytest.raises(StructuredOutputValidationError) as error:
+        require_language(text, expected, field="text", sources=(text,))
+    assert type(error.value) is StructuredOutputValidationError
+
+
+@pytest.mark.parametrize(("text", "language", "sources", "fragments"), [
+    ("I can develop the integration with Node.js and HubSpot CRM, then deliver PDF/PPTX files.",
+     "en", (), ["then deliver PDF/PPTX files"]),
+    ("Payment is 1,500.50 EUR (50% of the agreed total); the balance is due after delivery.",
+     "en", (), ["Payment is 1,500.50 EUR"]),
+    ("Hola, Elena: Por favor, abona el anticipo de 15 000 RUB; "
+     "los datos de pago estarán en una factura aparte.",
+     "es", ("Client name: Elena.",), ["abona el anticipo de 15 000 RUB"]),
+    ("I will document limitations, risks, and exclusions.",
+     "en", (), ["I will document limitations", "and exclusions"]),
+])
+def test_ambiguous_native_clauses_preserve_terms_and_accept_affirmative_review(
+    text, language, sources, fragments,
+):
+    with pytest.raises(ContextualReviewRequired) as exc:
+        require_language(text, language, field="text", sources=sources)
+    items = exc.value.literals
+    assert [item.fragment for item in items] == fragments
+    assert all(item.review_kind == "short_fragment" for item in items)
+    decisions = [{"id": index, "role": "expected_language"} for index in range(len(items))]
+    require_affirmative_review(json.dumps({"decisions": decisions}), items)
+
+
 @pytest.mark.parametrize("source_form", ["NFC", "NFD"])
 @pytest.mark.parametrize("evidence_form", ["NFC", "NFD"])
 def test_a04_excerpt_accepts_raw_substrings_and_canonical_human_equivalence(

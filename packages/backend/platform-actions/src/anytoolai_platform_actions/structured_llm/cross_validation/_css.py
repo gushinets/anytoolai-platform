@@ -398,6 +398,13 @@ _LANGUAGE_SYSTEM_TAG = re.compile(r"[ -~]{1,4}")
 _NONNEGATIVE_INT = re.compile(r"\+?[0-9]+|-0+")
 _GRID_CELL = re.compile(r"[a-zA-Z0-9_\-\x80-\U0010ffff]+|\.+|[^ \t\n]")
 _GRID_RESERVED = _CSS_WIDE_KEYWORDS | {"default", "auto", "span"}
+_GRID_TEMPLATES = frozenset({
+    "grid", "grid-template", "grid-template-columns", "grid-template-rows",
+})
+_GRID_LINE_COUNTS = {
+    "grid-row-start": 1, "grid-row-end": 1, "grid-column-start": 1, "grid-column-end": 1,
+    "grid-row": 2, "grid-column": 2, "grid-area": 4,
+}
 
 _MetadataCheck = Callable[[str, str], bool]
 
@@ -1074,11 +1081,14 @@ def _is_structural_var_function(
         return False
     if len(groups) == 1:
         return True
-    fallback = _trim_ws([item for group in groups[1:] for item in group])
+    fallback_groups = groups[1:]
+    fallback = _trim_ws([item for group in fallback_groups for item in group])
     if not fallback:
         return False
     if primitive_only:
         return _is_primitive_value_nodes(fallback)
+    if prop in _GRID_LINE_COUNTS:
+        return len(fallback_groups) == 1 and _is_grid_line(fallback, prop=prop, symbols=symbols)
     return _is_structural_value_nodes(fallback, prop=prop, symbols=symbols)
 
 
@@ -1142,7 +1152,7 @@ def _is_structural_value_node(
         return _is_structural_token(node, prop=prop, symbols=symbols)
     if isinstance(node, _CssBlock):
         return (
-            node.open_char == "[" and prop in ("grid-template-columns", "grid-template-rows")
+            node.open_char == "[" and prop in _GRID_TEMPLATES
             and all(
                 _is_token(item, "ws") or (
                     isinstance(item, _CssToken) and item.kind == "ident"
@@ -1405,6 +1415,43 @@ def _is_declared_numeric_counter(node: _CssNode, symbols: _CssDeclaredSymbols) -
     )
 
 
+def _is_grid_line(nodes: Sequence[_CssNode], *, prop: str, symbols: _CssDeclaredSymbols) -> bool:
+    items = [item for item in nodes if not _is_token(item, "ws")]
+    if _is_single_keyword(items, frozenset({"auto"})):
+        return True
+    if any(isinstance(item, _CssFunction) for item in items) and _is_structural_value_nodes(
+        items, prop=prop, symbols=symbols,
+    ):
+        return True
+    # CSS Grid accepts one custom line name and/or a nonzero index, in either
+    # order. An explicit span only accepts a positive index.
+    keywords = [item.value.lower() for item in items if _is_token(item, "ident")]
+    indices = [item.value for item in items if _is_token(item, "number")]
+    names = [key for key in keywords if key != "span"]
+    return (
+        len(keywords) + len(indices) == len(items)
+        and bool(names or indices) and len(names) <= 1 and len(indices) <= 1
+        and keywords.count("span") <= 1 and not _GRID_RESERVED.intersection(names)
+        and all(re.fullmatch(r"[+-]?0*[1-9][0-9]*", value) for value in indices)
+        and not ("span" in keywords and any(value.startswith("-") for value in indices))
+    )
+
+
+def _is_grid_shorthand(prop: str, nodes: Sequence[_CssNode], symbols: _CssDeclaredSymbols) -> bool:
+    rows, *columns = _split_top_level(nodes, "/")
+    if len(columns) > 1 or any(
+        not _is_structural_value_nodes(column, prop=prop, symbols=symbols) for column in columns
+    ):
+        return False
+    area_rows = [node for node in rows if _is_token(node, "string")]
+    if area_rows and not _is_grid_template(area_rows, symbols.grid_placements):
+        return False
+    return bool(_trim_ws(rows)) and all(
+        _is_token(node, "string") or _is_structural_value_node(node, prop=prop, symbols=symbols)
+        for node in rows
+    )
+
+
 def _is_structural_regular_property(
     prop: str, cleaned: Sequence[_CssNode], *, symbols: _CssDeclaredSymbols
 ) -> bool:
@@ -1420,10 +1467,13 @@ def _is_structural_regular_property(
         return _is_structural_counter_declaration(prop, cleaned, symbols=symbols)
     if prop == "grid-template-areas":
         return _is_grid_template(cleaned, symbols.grid_placements)
-    if prop == "grid-area":
-        return _is_single_keyword(cleaned, _CSS_WIDE_KEYWORDS | {"auto"}) or (
-            len(cleaned) == 1 and isinstance(cleaned[0], _CssToken)
-            and cleaned[0].kind == "ident" and cleaned[0].value in symbols.grid_placements
+    if prop in {"grid", "grid-template"}:
+        return _is_grid_shorthand(prop, cleaned, symbols)
+    if prop in _GRID_LINE_COUNTS:
+        lines = _split_top_level(cleaned, "/")
+        return _is_single_keyword(cleaned, _CSS_WIDE_KEYWORDS) or (
+            len(lines) <= _GRID_LINE_COUNTS[prop]
+            and all(_is_grid_line(line, prop=prop, symbols=symbols) for line in lines)
         )
     return (
         prop == "content"

@@ -21,7 +21,11 @@ import httpx
 import pytest
 import sqlalchemy as sa
 from anytoolai_platform_core.providers.adapters.fake import FakeProviderAdapter
-from anytoolai_platform_core.providers.models import ProviderResponse, ResolvedProviderRequest
+from anytoolai_platform_core.providers.models import (
+    CONTEXTUAL_REVIEW_PURPOSE,
+    ProviderResponse,
+    ResolvedProviderRequest,
+)
 from anytoolai_platform_core.storage.db import (
     execution_reservations_table,
     guest_quota_usage_table,
@@ -382,8 +386,7 @@ def test_proposal_ai_returns_detected_experience_gaps_next_to_the_text(
     session_factory: SessionFactory,
     gaps_fixture_key: str,
 ) -> None:
-    """The gaps step output reaches the final artifact (`gaps`) and the proposal step still
-    produces `text`: two provider calls, one per step."""
+    """Both step outputs reach the final artifact after any required language review."""
     expected_gaps = json.loads(
         (FIXTURE_ROOT / f"{gaps_fixture_key}.json").read_text(encoding="utf-8")
     )["response_json"]["issues"]
@@ -395,15 +398,29 @@ def test_proposal_ai_returns_detected_experience_gaps_next_to_the_text(
         input_payload={
             "task_text": source_text,
             "freelancer_positioning": "Make.com and n8n automations, Telegram bots.",
+            "profile_language": "en",
         },
         request_id="req_start_gaps",
     )
+
+    class GapFixtureAdapter(_FixedFixtureProviderAdapter):
+        async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:
+            if request.call_purpose != CONTEXTUAL_REVIEW_PURPOSE:
+                return await super().complete(request)
+            item, = json.loads(request.prompt.split("Evidence JSON:\n", 1)[1])["items"]
+            assert item["expected"] == "en" and item["fragment"] == "Add a task description"
+            return ProviderResponse(
+                provider_policy_ref=request.provider_policy_ref, provider=request.provider,
+                model=request.model, output_text=json.dumps({
+                    "decisions": [{"id": item["id"], "role": "expected_language"}],
+                }),
+            )
 
     worker = _build_worker(
         app,
         session_factory,
         provider_adapters={
-            "fake": _FixedFixtureProviderAdapter(
+            "fake": GapFixtureAdapter(
                 FIXTURE_ROOT,
                 fixture_key=gaps_fixture_key,
                 action_config_id="proposal_ai.detect_experience_gaps_v1",
@@ -415,7 +432,8 @@ def test_proposal_ai_returns_detected_experience_gaps_next_to_the_text(
 
     assert processed is not None
     assert processed.status is JobStatus.succeeded
-    assert _provider_call_count(session_factory, job_id=started["job_id"]) == 2
+    expected_calls = 3 if gaps_fixture_key.endswith(".missing_input") else 2
+    assert _provider_call_count(session_factory, job_id=started["job_id"]) == expected_calls
     result_response = asyncio.run(
         request_platform_api(
             app,
@@ -1047,7 +1065,6 @@ def test_local_identity_provenance_across_language_workflows(
 def test_contextual_language_review_is_a_metered_publication_gate(
     app, request_platform_api, session_factory, kind, review_role,
 ):
-    from anytoolai_platform_core.providers.models import CONTEXTUAL_REVIEW_PURPOSE
     from anytoolai_platform_core.storage.db import artifacts_table
 
     p02 = next(

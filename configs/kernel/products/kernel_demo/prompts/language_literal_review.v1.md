@@ -36,5 +36,7 @@ Return exactly one decision for every item ID based on its `review_kind`:
   `Hej`, `Merhaba`, `Hola`, `Danke`, `Merci`, or `Bom dia` when `expected` is `en`) and
   `uncertain` whenever ambiguous.
 
+The `requires_authored_evidence` flag records a field-level requirement. Evaluate
+each fragment on its merits even if all the fragments are neutral or uncertain.
 Never approve simply because the surrounding text is in the expected language.
 Return only the structured decision object.

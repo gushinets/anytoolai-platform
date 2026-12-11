@@ -340,6 +340,8 @@ def test_identifiers_do_not_pad_short_authored_language(source):
 
 @pytest.mark.parametrize(("language", "source"), [
     ("en", "Please send the signed agreement before we start the project."),
+    ("en", "I design and implement websites for small businesses."),
+    ("en", "Write a landing page hero section for a bakery."),
     ("ru", "Прошу подтвердить согласованные условия оплаты до начала работы над проектом."),
     ("es", "Necesito un anticipo para empezar el proyecto de diseño."),
     ("fr", "Nous avons besoin de confirmer votre devis avant de lancer le projet."),

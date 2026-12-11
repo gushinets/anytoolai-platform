@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from enum import Enum, auto
 from functools import lru_cache
 from typing import Any
@@ -64,7 +65,7 @@ _NEUTRAL_ABBREVIATIONS = frozenset(
     "GIF WebP AWS".upper().split()
 )
 _ABBREVIATION_TOKEN = re.compile(
-    r"(?<![\w/])[A-Za-z][A-Za-z0-9]*(?:/[A-Za-z][A-Za-z0-9]*)*(?![\w/])"
+    r"(?<!\w\.)(?<![\w/])[A-Za-z][A-Za-z0-9]*(?:/[A-Za-z][A-Za-z0-9]*)*(?![\w/]|\.\w)"
 )
 _FILE_SUFFIXES = (
     "pdf|ppt|pptx|doc|docx|xls|xlsx|csv|json|xml|yaml|yml|html|css|"
@@ -357,6 +358,39 @@ def _substantive_source_shape(evidence: str) -> bool:
     )
 
 
+def _source_spans_support(evidence: str, language: str, prose: list[str], *, strong: bool) -> bool:
+    spans = _detector().detect_multiple_languages_of(evidence)
+    support = sum(
+        span.word_count for span in spans if span.language.iso_code_639_1.name.lower() == language
+    )
+    total = sum(span.word_count for span in spans)
+    if 2 * support > total:
+        return True
+    if not any(
+        score.prob >= _SECONDARY_MIN_CONFIDENCE
+        and _matches_language(language, _primary(score.lang))
+        for score in _secondary_scores(evidence.lower())
+    ):
+        return False
+    if strong and support and 2 * support == total:
+        return True
+    # The multilingual segmenter can label an entire monolingual sentence
+    # incorrectly. Require agreement on disjoint authored text as corroboration.
+    middle = len(prose) // 2
+    if middle < _MIN_PASSAGE_WORDS:
+        return False
+    for words in (prose[:middle], prose[middle:]):
+        part = " ".join(words)
+        scores = _secondary_scores(part.lower())
+        if (
+            _identify(part) != language
+            or not scores
+            or not _matches_language(language, _primary(scores[0].lang))
+        ):
+            return False
+    return True
+
+
 def _identify_segmented_source(evidence: str) -> str | None:
     words = _words(evidence)
     if evidence.isupper() or all(word.istitle() for word in words):
@@ -379,11 +413,7 @@ def _identify_segmented_source(evidence: str) -> str | None:
     ):
         return None
 
-    spans = _detector().detect_multiple_languages_of(evidence)
-    support = sum(
-        span.word_count for span in spans if span.language.iso_code_639_1.name.lower() == language
-    )
-    if 2 * support <= sum(span.word_count for span in spans):
+    if not _source_spans_support(evidence, language, prose, strong=strong is not None):
         return None
     # A long cluster of names can outvote the prose at either end. Respect
     # natural boundaries, e.g. a leading address has its own language role.
@@ -964,52 +994,48 @@ def _unconfirmed_short_fragment(span: str, expected: str) -> bool:
     for expression, languages in _COURTESY_LANGUAGES:
         if expression.fullmatch(span):
             return expected not in languages
-    phrase = " ".join(words).lower() if len(words) > 1 else span
+    phrase = " ".join(words) if len(words) > 1 else span
     scores = _detector().compute_language_confidence_values(phrase)
     if not scores:
         return True
-    target = max(
-        (score.value for score in scores
-         if _matches_language(score.language.iso_code_639_1.name.lower(), expected)),
-        default=0.0,
-    )
     if len(words) == 1:
-        return target < _MIN_CONFIDENCE and not _matches_language(
-            scores[0].language.iso_code_639_1.name.lower(), expected
+        return not any(
+            _matches_language(score.language.iso_code_639_1.name.lower(), expected)
+            and (index == 0 or score.value >= _MIN_CONFIDENCE)
+            for index, score in enumerate(scores)
         )
-    return not _confirmed_phrase(phrase, expected, scores, target)
+    return not _confirmed_phrase(phrase, expected, scores)
 
 
-def _confirmed_phrase(
-    phrase: str, expected: str, scores: list[ConfidenceValue], target: float,
-) -> bool:
+def _confirmed_phrase(phrase: str, expected: str, scores: list[ConfidenceValue]) -> bool:
     if _matches_language(_decisive_primary(scores, short_passage=True), expected):
-        return True
-    # Weak phrase evidence needs independent corroboration. The secondary
-    # detector represents Norwegian with its macrolanguage code.
-    secondary_target = "no" if expected in ("nb", "nn") else expected
-    secondary = sum(
-        score.prob for score in _secondary_scores(phrase)
-        if _primary(score.lang) == secondary_target
-    )
-    if secondary and target >= _MIN_CONFIDENCE:
-        return True
-    if target >= _SECONDARY_MIN_LINGUA_SCORE and secondary >= _SECONDARY_MIN_CONFIDENCE:
         return True
     if not _matches_language(_decisive_primary(scores, short_passage=False), expected):
         return False
-    # Check that support survives on both sides of the phrase instead of being
-    # carried by a single term. "I can document limitations" scores French on
-    # its last two words, while "confirma la moneda del pago" stays Spanish.
+    # A weaker primary decision needs independent confirmation. A runner-up,
+    # or a vote for the target tied with another language, cannot confirm it.
+    secondary_target = "no" if expected in ("nb", "nn") else expected
+    secondary = next(iter(_secondary_scores(phrase)), None)
+    if (
+        secondary is not None and _primary(secondary.lang) == secondary_target
+        and secondary.prob - (1 - secondary.prob) >= _MIN_MARGIN
+    ):
+        return True
+    # A phrase may also retain its full-text decision on two disjoint parts.
+    # Require both to favour the target, with a decisive margin on at least one.
     words = phrase.split()
     middle = len(words) // 2
+    decisive_part = False
     for part in (words[:middle], words[middle:]):
         part_scores = _detector().compute_language_confidence_values(" ".join(part))
         if not part_scores or part_scores[0].value < _MIN_CONFIDENCE or not _matches_language(
             part_scores[0].language.iso_code_639_1.name.lower(), expected
         ):
             return False
-    return True
+        decisive_part |= _matches_language(
+            _decisive_primary(part_scores, short_passage=False), expected
+        )
+    return decisive_part
 
 
 def _secondary_fragment_conflicts(span: str, expected: str) -> bool:
@@ -1271,6 +1297,7 @@ def require_language(
     )
     pending: list[DisputedLiteral] = []
     projected = list(authored)
+    language_evidence = list(authored)
     output_opaque = tuple(opaque_spans(text))
     ungrounded_opaque = tuple(
         item for item in output_opaque if raw_evidence[item[0]:item[1]].strip()
@@ -1318,6 +1345,7 @@ def require_language(
                 reason=reason,
             )
         )
+        language_evidence[start:end] = " " * (end - start)
         projected[start:end] = " " * (end - start)
 
     # A quote with no proven embedded role is its own authored evidence.
@@ -1346,6 +1374,13 @@ def require_language(
         check_span(start, end, independent=len(clauses) <= 1)
     remaining = "".join(projected)
     if _low_information(remaining) or not _matches_language(_identify(remaining), expected):
-        raise _cross_validation_error(reason)
+        # Grounded literals can only be neutral. Short phrases can be authored
+        # evidence if both the whole-field detector and the reviewer affirm it.
+        provisional = "".join(language_evidence)
+        if not pending or _low_information(provisional) or not _matches_language(
+            _identify(provisional), expected
+        ):
+            raise _cross_validation_error(reason)
+        pending = [replace(item, requires_authored_evidence=True) for item in pending]
     if pending:
         raise ContextualReviewRequired(reason, tuple(pending))

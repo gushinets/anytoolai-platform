@@ -32,10 +32,15 @@ import jsonschema
 import pytest
 import sqlalchemy as sa
 from anytoolai_platform_api.bootstrap import build_runtime
+from anytoolai_platform_actions.structured_llm.contextual_review import ContextualReviewRequired
 from anytoolai_platform_actions.structured_llm.cross_validation import PersuasiveTextCrossValidator
 from anytoolai_platform_core.actions.input_validation import LanguageSourceUnresolvedError
 from anytoolai_platform_core.providers.adapters.fake import FakeProviderAdapter
-from anytoolai_platform_core.providers.models import ProviderResponse, ResolvedProviderRequest
+from anytoolai_platform_core.providers.models import (
+    CONTEXTUAL_REVIEW_PURPOSE,
+    ProviderResponse,
+    ResolvedProviderRequest,
+)
 from anytoolai_platform_core.scenarios.checkpoints import RESULT_READY_CHECKPOINT_ID
 from anytoolai_platform_core.storage.db import (
     event_log_table,
@@ -921,7 +926,13 @@ def test_prepaid_mapped_metadata_source_and_override(notes, locale, override, ex
     payload = resolve_step_input(input_mapping=workflow.steps[0].input_mapping,
                                  scenario_input=inputs, step_outputs={}, context={})
     validator = PersuasiveTextCrossValidator()
-    validator.validate(input_payload=payload, output={"text": expected})
+    if expected == "Por favor, abona el anticipo de 100 EUR.":
+        with pytest.raises(ContextualReviewRequired) as pending:
+            validator.validate(input_payload=payload, output={"text": expected})
+        item, = pending.value.literals
+        assert (item.expected, item.fragment) == ("es", "abona el anticipo de 100 EUR")
+    else:
+        validator.validate(input_payload=payload, output={"text": expected})
     with pytest.raises(StructuredOutputValidationError):
         validator.validate(input_payload=payload, output={"text": wrong})
 
@@ -1095,6 +1106,8 @@ def test_prepaid_metadata_mapping_preserves_canonical_duplicate_and_raw_context(
          "Please confirm the payment terms.\n\n- Deposit of 100 EUR\n- Balance due Friday",
          "<p>Please confirm the payment terms.</p>\n<ul>\n<li>Deposit of 100 EUR</li>\n"
          "<li>Balance due Friday</li>\n</ul>"),
+        ("es", "plain_text", "Por favor, abona el anticipo de 100 EUR.",
+         "Por favor, abona el anticipo de 100 EUR."),
         ("es", "html", "Please confirm the agreed deposit before starting the project.", None),
         ("en", "html", "<p>Please confirm the payment currency.</p>", None),
         (
@@ -1488,14 +1501,25 @@ def _assert_prepaid_workflow_delivery(
         "response_json": {"text": text}, "input_tokens": 20, "output_tokens": 20,
         "latency_ms": 1, "estimated_cost": 0,
     }, ensure_ascii=False), encoding="utf-8")
-    review_fixture = tmp_path / "language_literal_review.uncertain.json"
-    review_fixture.write_text(json.dumps({
-        "response_json": {"decisions": [{"id": 0, "role": "uncertain"}]},
-        "input_tokens": 10, "output_tokens": 10, "latency_ms": 1, "estimated_cost": 0,
-    }, ensure_ascii=False), encoding="utf-8")
+    class DeliveryAdapter(FakeProviderAdapter):
+        async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:
+            if request.call_purpose != CONTEXTUAL_REVIEW_PURPOSE:
+                return await super().complete(request)
+            items = json.loads(request.prompt.split("Evidence JSON:\n", 1)[1])["items"]
+            confirmed = {("en", "Deposit of 100 EUR"), ("es", "abona el anticipo de 100 EUR")}
+            decisions = [
+                {"id": item["id"], "role": "expected_language"
+                 if (item["expected"], item["fragment"]) in confirmed else "uncertain"}
+                for item in items
+            ]
+            return ProviderResponse(
+                provider_policy_ref=request.provider_policy_ref, provider=request.provider,
+                model=request.model, output_text=json.dumps({"decisions": decisions}),
+            )
+
     worker = build_worker(
         session_factory=session_factory, config_registry=app.state.runtime.config_registry,
-        provider_adapters={"fake": FakeProviderAdapter(tmp_path)},
+        provider_adapters={"fake": DeliveryAdapter(tmp_path)},
     )
     try:
         processed = asyncio.run(worker.process_next_job())

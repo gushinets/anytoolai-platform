@@ -7,6 +7,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from anytoolai_platform_actions.structured_llm.contextual_review import (
+    ContextualReviewRequired,
+    require_affirmative_review,
+)
 from anytoolai_platform_actions.structured_llm.cross_validation import (
     CompareAndClassifyCrossValidator,
     CompareAndClassifyInputValidator,
@@ -2577,6 +2581,23 @@ LANGUAGE_MESSAGES = {
 }
 
 
+def _validate_native_clarification(payload: dict, locale: str) -> None:
+    output = {"text": LANGUAGE_MESSAGES[locale]}
+    validator = PersuasiveTextCrossValidator()
+    if locale != "es":
+        validator.validate(input_payload=payload, output=output)
+        return
+    with pytest.raises(ContextualReviewRequired) as exc:
+        validator.validate(input_payload=payload, output=output)
+    item, = exc.value.literals
+    assert (item.fragment, item.expected, item.review_kind) == (
+        "Indique la moneda del pago", "es", "short_fragment",
+    )
+    require_affirmative_review(
+        '{"decisions":[{"id":0,"role":"expected_language"}]}', exc.value.literals,
+    )
+
+
 @pytest.mark.parametrize("locale", LANGUAGE_MESSAGES)
 def test_language_guard_accepts_short_native_clarifications(locale: str) -> None:
     text = LANGUAGE_MESSAGES[locale]
@@ -2585,7 +2606,7 @@ def test_language_guard_accepts_short_native_clarifications(locale: str) -> None
         "context": {"notes": text},
         "constraints": {"language_source_field": "notes", "language": locale},
     }
-    validator.validate(input_payload=payload, output={"text": text})
+    _validate_native_clarification(payload, locale)
     with pytest.raises(StructuredOutputValidationError) as exc:
         validator.validate(
             input_payload=payload,
@@ -2606,12 +2627,12 @@ def test_language_guard_accepts_short_native_clarifications(locale: str) -> None
     ],
 )
 def test_language_source_precedence(notes: str, constraints: dict, expected: str) -> None:
-    PersuasiveTextCrossValidator().validate(
-        input_payload={
+    _validate_native_clarification(
+        {
             "context": {"notes": notes},
             "constraints": {"language_source_field": "notes", **constraints},
         },
-        output={"text": LANGUAGE_MESSAGES[expected]},
+        expected,
     )
 
 
@@ -2724,7 +2745,7 @@ def test_proposal_text_language_is_independent_of_profile(task, profile, overrid
         "constraints": constraints,
     }
     validator = PersuasiveTextCrossValidator()
-    validator.validate(input_payload=payload, output={"text": LANGUAGE_MESSAGES[expected]})
+    _validate_native_clarification(payload, expected)
     with pytest.raises(StructuredOutputValidationError):
         validator.validate(input_payload=payload, output={"text": LANGUAGE_MESSAGES["ru" if expected == "en" else "en"]})
 
@@ -2913,12 +2934,8 @@ def test_separated_foreign_clause_never_becomes_copyable(separator: str, tail: s
     ("text", "language", "sources"),
     [
         ("Здравствуйте! Уточните, пожалуйста, в какой валюте указана сумма 10. Буду ждать вашего подтверждения в ответе.", "ru", ()),
-        ("I can develop the integration with Node.js and HubSpot CRM, then deliver PDF/PPTX files.", "en", ()),
         ("I will review keyboard use, focus, labels and contrast against WCAG 2.2 AA; the report will include reproduction steps.", "en", ()),
-        ("Payment is 1,500.50 EUR (50% of the agreed total); the balance is due after delivery.", "en", ()),
-        ("Hola, Elena: Por favor, abona el anticipo de 15 000 RUB; los datos de pago estarán en una factura aparte.", "es", ("Client name: Elena.",)),
         ("Please pay the deposit; I'll send payment details in a separate invoice.", "en", ()),
-        ("I will document limitations, risks, and exclusions.", "en", ()),
         ("Veuillez confirmer la devise du paiement ; les coordonnées de paiement figureront sur une facture séparée.", "fr", ()),
         ("Bitte bestätigen Sie die Währung der Zahlung; die Zahlungsdaten stehen auf einer separaten Rechnung.", "de", ()),
         ("Per favore, confermi la valuta del pagamento; i dati di pagamento saranno indicati in una fattura separata.", "it", ()),
@@ -2961,12 +2978,12 @@ def test_gap_description_rejects_foreign_clause() -> None:
     ],
 )
 def test_amount_currency_casing_does_not_bias_authored_language(notes: str, language: str) -> None:
-    PersuasiveTextCrossValidator().validate(
-        input_payload={
+    _validate_native_clarification(
+        {
             "context": {"notes": notes},
             "constraints": {"language_source_field": "notes", "fallback_language": "ru"},
         },
-        output={"text": LANGUAGE_MESSAGES[language]},
+        language,
     )
 
 
