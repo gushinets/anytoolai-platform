@@ -385,6 +385,38 @@ their current plan gates.
 Read [ANY-727](https://linear.app/paveldik/issue/ANY-727) and companion
 [ANY-728](https://linear.app/paveldik/issue/ANY-728) for this map's delivery work.
 
+### Joint runtime verification
+
+Run the [Portal-owned joint harness](https://github.com/gushinets/payments-portal/blob/main/tools/joint_paid_runtime/README.md)
+when a change affects behavior the peer relies on. This includes delegated
+login, product and metric contracts, paid access and invalidation, metering,
+replay, and usage delivery or display. For an internal change, explain in
+**Peer impact** why the peer is unaffected.
+
+- **Source pair.** For two linked PRs, use their current head SHAs. For a
+  one-sided PR, use its head SHA and the pinned SHA of the peer's target
+  branch. If the intended pairing uses another agreed peer version, record
+  its SHA and explain the choice. Run from clean checkouts.
+- **When to rerun.** Repeat after a commit or rebase changes the tested
+  contract, behavior on the tested path, or test conditions. Mark the new
+  pair `Pending` with both intended SHAs and the scenario until it has a
+  result. For documentation-only or other changes that leave the scenario
+  unaffected, keep the original tested SHAs on the evidence and briefly
+  explain why it still applies.
+- **Scenario.** Cover login, confirmed paid access, successful Kernel
+  execution, and expected usage in Portal. Also verify the expected outcome
+  at the changed boundary. For example, revoking paid access denies a new
+  start while replay of an accepted request preserves the original result
+  without a second debit. Use HTTP for server-side changes, including the
+  cabinet API for usage. Use `--browser` for cross-app browser changes such
+  as PKCE launch, recovery, or cabinet rendering. Add a relevant existing HTTP
+  case if the browser scenario cannot cover a changed server-side outcome.
+- **Evidence.** In **Peer impact**, record both tested SHAs from
+  `sources.json`, the scenario or command, the outcome, and a link to
+  shareable evidence that names the test substitutes used for external
+  services. Keep raw logs and fixture credentials in the private run
+  directory. Both linked PRs can use the same evidence.
+
 
 ## ANY-766 Step 6 runtime checkpoint — 2026-11-10
 
