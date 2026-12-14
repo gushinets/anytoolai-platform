@@ -257,8 +257,8 @@ function shallowEqualValues(a: Record<string, unknown>, b: unknown): boolean {
 
 type BootState =
   | { kind: "loading" }
-  | { kind: "boot-error" }
-  | { kind: "recovery"; outputSchemaRef: string; outputSchemaVersion: number }
+  | { kind: "boot-error"; retryable: boolean }
+  | { kind: "recovery"; outputSchemaRef: string; outputSchemaVersion: number; configRetry?: "available" | "loading" }
   | {
     kind: "ready";
     scenarioId: string;
@@ -718,7 +718,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // See `ProductRunPageProps.visitId`'s own docstring: falls back to `productId` alone (the old
   // behavior) when no route wrapper supplies a per-visit id.
   const eventScopeKey = visitId ?? productId;
-  useEffect(() => {
+  const loadRuntime = useCallback(() => {
     // Snapshotted once per effect invocation (including StrictMode's replay), not re-read from
     // controllerRef inside the .then() continuations below: by the time those run, the ref could
     // already point at a newer controller from a later invocation, which would wrongly report
@@ -727,8 +727,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     // Deduped via the shared (client, eventScopeKey) cache above, not a per-instance ref --
     // guards both React StrictMode's dev-only double-invoke of effects (mount -> cleanup ->
     // remount) and a Client Update Writer-style mode-switch remount from double-counting this
-    // top-of-funnel event. Declared inside this effect (its only caller) rather than at component
-    // scope so it doesn't need its own identity in the dependency array below.
+    // top-of-funnel event. Retrying configuration belongs to the same visit.
     function emitProductViewed(resolvedGuestId: string | undefined) {
       if (hasEventFired(client, eventScopeKey, "product_viewed")) {
         return;
@@ -736,12 +735,13 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       markEventFired(client, eventScopeKey, "product_viewed");
       emitEvent(onEventRef.current, { type: "product_viewed", guestId: resolvedGuestId });
     }
-    function unavailableBoot() {
+    function unavailableBoot(retryable = false) {
       // Current admission metadata cannot revoke an existing paid operation. The bundled
       // renderer pins its own compatible output; this state never enables a fresh start.
       setBoot(paid && (recovery || attachSessionId)
-        ? { kind: "recovery", outputSchemaRef: recoverySchemaRef, outputSchemaVersion: recoverySchemaVersion }
-        : { kind: "boot-error" });
+        ? { kind: "recovery", outputSchemaRef: recoverySchemaRef, outputSchemaVersion: recoverySchemaVersion,
+          configRetry: retryable ? "available" : undefined }
+        : { kind: "boot-error", retryable });
     }
     Promise.all([getCachedRuntimeConfig(client, productId), paid ? Promise.resolve(null) : client.createGuestIdentity({ storage: guestStorage })]).then(
       ([runtimeResult, guestResult]) => {
@@ -753,7 +753,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
         emitProductViewed(resolvedGuestId);
         if (!runtimeResult.ok || runtimeResult.value.productId !== productId) {
           if (paid || runtimeResult.ok) onAvailableScenarios?.([]);
-          unavailableBoot();
+          unavailableBoot(paid && !runtimeResult.ok && isAmbiguousFailure(runtimeResult.error));
           return;
         }
         // Resolved by id, not position: runtime config's `scenarios` array isn't guaranteed to be
@@ -790,12 +790,24 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       () => {
         if (!controller?.signal.aborted && (!client.portalIdentity || client.portalIdentity.isCurrent())) {
           if (paid) onAvailableScenarios?.([]);
-          unavailableBoot();
+          unavailableBoot(paid);
           emitProductViewed(undefined);
         }
       },
     );
-  }, [client, guestStorage, productId, scenarioId, eventScopeKey, quotaStore, onEventRef, paid, recovery, attachSessionId, recoverySchemaRef, recoverySchemaVersion, draftKey, parseStoredValues, onAvailableScenarios]);
+  }, [client, guestStorage, productId, scenarioId, eventScopeKey, quotaStore, onEventRef, paid, recovery, attachSessionId, recoverySchemaRef, recoverySchemaVersion, onAvailableScenarios]);
+  useEffect(loadRuntime, [loadRuntime]);
+
+  function retryConfig() {
+    if (!client.portalIdentity?.isCurrent()) return;
+    // Keep recovery mounted. Retrying selection would re-read the session or replay a saved start.
+    if (boot.kind === "recovery" && boot.configRetry === "available") {
+      setBoot({ ...boot, configRetry: "loading" });
+    } else if (boot.kind === "boot-error" && boot.retryable) {
+      setBoot({ kind: "loading" });
+    } else return;
+    loadRuntime();
+  }
 
   useEffect(() => {
     if (!paidPersistence || recovery?.kind !== "pending" || (boot.kind !== "ready" && boot.kind !== "recovery") || restoredStartRef.current || attachSessionId) return;
@@ -1617,7 +1629,8 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       <Root className={inProductShell ? undefined : "page-container"}>
         <div className={styles.content}>
           {inProductShell ? null : <div className={styles.utilityRow}><LanguageSwitcher /></div>}
-          <ErrorState message={th("unavailable", { product: title })} />
+          <ErrorState message={th(boot.retryable ? "configUnavailable" : "unavailable", { product: title })}
+            onRetry={boot.retryable ? retryConfig : undefined} />
         </div>
       </Root>
     );
@@ -1665,7 +1678,12 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
           <div className={styles.statusRegion}>
             {identityUnavailable ? <p role="alert">{th("identityUnavailable")}</p> : null}
             {!busy && quotaSnapshot.status === "checking" ? <p role="status">{th("quotaChecking")}</p> : null}
-            {recoveryOnly ? <p role="status">{th("unavailable", { product: title })}</p> : null}
+            {recoveryOnly ? <>
+              <p role="status">{th(boot.configRetry === "loading" ? "loading" : boot.configRetry ? "configUnavailable" : "unavailable", { product: title })}</p>
+              {boot.configRetry ? <Button variant="secondary" loading={boot.configRetry === "loading"} onClick={retryConfig}>
+                {th("retryConfig")}
+              </Button> : null}
+            </> : null}
           </div>
         </div>
       </form>

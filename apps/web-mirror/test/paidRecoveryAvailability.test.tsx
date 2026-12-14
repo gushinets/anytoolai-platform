@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { persistPaidStartRecovery, readPaidStartRecovery } from "@anytoolai/ce-kit";
 import { createPlatformApiClient } from "../src/lib/apiClient";
@@ -111,7 +111,30 @@ it("keeps an unavailable product closed without an existing operation", async ()
   render(<ProductRunPage client={createPlatformApiClient()} definition={testProductDefinition} />);
   await screen.findByText("Test Product is unavailable right now. Please reload the page.");
   expect(screen.queryByLabelText("Text")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it.each(["pending", "accepted"] as const)("retries only configuration after recovering a saved %s run", async (kind) => {
+  let attempts = 0;
+  const { client, persistence } = setup(kind, () => ++attempts < 3
+    ? errorResponse(503, "runtime_unavailable") : runtimeConfigResponse(TEST_PRODUCT_IDS));
+  render(<ProductRunPage client={client} definition={testProductDefinition} />);
+  await screen.findByText("Generated result text.");
+  const recovery = readPaidStartRecovery(persistence, TEST_PRODUCT_IDS.productId);
+  const reads = paths.length;
+  const field = screen.getByLabelText<HTMLTextAreaElement>("Text");
+  const retry = () => screen.getByRole<HTMLButtonElement>("button", { name: "Retry loading settings" });
+  fireEvent.click(retry());
+  await waitFor(() => expect(retry().disabled).toBe(false));
+  expect(field.disabled).toBe(true);
+  expect(screen.getByText("Generated result text.")).toBeTruthy();
+  fireEvent.click(retry());
+  await waitFor(() => expect(field.disabled).toBe(false));
+  expect(screen.getByText("Generated result text.")).toBeTruthy();
+  const configPath = `/v1/products/${TEST_PRODUCT_IDS.productId}/runtime-config`;
+  expect(paths.slice(reads)).toEqual([configPath, configPath]);
+  expect(readPaidStartRecovery(persistence, TEST_PRODUCT_IDS.productId)).toEqual(recovery);
 });
 
 it.each(["pending", "accepted"] as const)("can retry a failed %s recovery without config", async (kind) => {
@@ -148,4 +171,23 @@ it.each([true, false])("retries a known session after pending replay with config
   expect(paths.filter(path => path.startsWith("/v1/scenario-sessions/"))).toEqual([
     "/v1/scenario-sessions/session_1", "/v1/scenario-sessions/session_1",
   ]);
+});
+
+it("keeps the session retry separate when configuration recovers after a network error", async () => {
+  let online = false;
+  const { client } = setup("accepted", () => {
+    if (!online) throw new TypeError("Network unavailable");
+    return runtimeConfigResponse(TEST_PRODUCT_IDS);
+  }, {}, "poll");
+  render(<ProductRunPage client={client} definition={testProductDefinition} />);
+  await screen.findByRole("button", { name: "Try again" });
+  online = true;
+  fireEvent.click(screen.getByRole("button", { name: "Retry loading settings" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Retry loading settings" })).toBeNull());
+  expect(paths.filter(path => path.endsWith("/session_1"))).toHaveLength(1);
+  expect(screen.getByLabelText<HTMLTextAreaElement>("Text").disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByText("Generated result text.");
+  expect(paths.filter(path => path.endsWith("/session_1"))).toHaveLength(2);
+  expect(starts).toHaveLength(0);
 });

@@ -271,3 +271,23 @@ real browser, API and worker, then check the visible outcome and retained input.
   preserved the text and showed a safe error without offering gap selection.
   The job had no result artifact and the session had no view event. The separate
   weak diagnosis rendering test still intercepts the result explicitly.
+
+## Review round 6 — retry paid configuration reads
+
+Reproduce the failed first configuration read on both paid mode selectors.
+Retry the configuration in the mounted runtime, keeping unverified destinations
+disabled and any existing session, result or saved start intact. Check repeated
+failures, partial configuration, recovery and the distinction from execution retry.
+
+- A transient paid configuration failure now offers a manual retry. A recovered
+  run keeps its form and result mounted, with a separate control for loading
+  settings. A missing product or disabled web frontend still blocks new starts.
+- Five regression cases failed before the fix. The full web-mirror suite passed
+  all 1,556 tests in 45 files, including separate retries for a failed session
+  read and a network failure loading settings. TypeScript, ESLint and the
+  production build passed.
+- In Chromium against the production build, simulated a 503 followed by a
+  successful configuration response for Acceptance Builder at 1280 px and
+  Client Update Writer at 390 px. Keyboard retry and mode selection worked
+  without reloading. Each visit made two configuration reads, recorded one
+  view and issued no start. The omitted Prepaid Request mode stayed disabled.

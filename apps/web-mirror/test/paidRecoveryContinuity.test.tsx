@@ -172,6 +172,57 @@ it("an explicitly selected result chooses its scenario before a different saved 
   expect(fetched.some((path) => path.endsWith("/start") || path.endsWith("/previous_session"))).toBe(false);
 });
 
+function modeConfig(productId: string, scenarios: string[]) {
+  return runtimeConfigResponse({ productId, scenarioId: scenarios[0] }, {
+    scenario_ids: scenarios,
+    scenarios: scenarios.map((scenario_id) => ({
+      scenario_id, version: 1, allowed_next_actions: ["copy_result"],
+      input_renderer_hint: { renderer: "json_schema", schema_ref: `${productId}.input_v1`, schema_version: 1 },
+      output_renderer_hint: { renderer: "json_schema", schema_ref: `${productId}.output_v1`, schema_version: 1 },
+    })),
+  });
+}
+
+it.each([
+  { productId: "acceptance_builder", modes: ["draft", "check"], target: "Check deliverable", field: "Finished work" },
+  { productId: "client_update_writer", modes: ["update", "reply_draft"], target: "Reply Draft", field: "Client message" },
+])("retries paid $productId configuration without navigating to an unverified mode", async ({ productId, modes, target, field }) => {
+  const scenarios = modes.map((mode) => `${productId}.${mode}_v1`);
+  let finish!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => { finish = resolve; });
+  let attempts = 0;
+  fetcher.mockImplementation(async (url) => {
+    const path = fetchUrl(url).pathname;
+    fetched.push(path);
+    if (path.endsWith("runtime-config")) return ++attempts === 1 ? errorResponse(503, "unavailable") : pending;
+    if (path === "/v1/client-events") return Response.json({ event_id: "event_1", event_type: "web.product_viewed" });
+    throw new Error("unexpected request");
+  });
+  const params = Promise.resolve({ productId });
+  const searchParams = Promise.resolve({ paid: "1" });
+  await act(async () => {
+    render(<Suspense fallback={null}><ProductPage params={params} searchParams={searchParams} /></Suspense>);
+    await params; await searchParams;
+  });
+  const retry = await screen.findByRole("button", { name: "Try again" });
+  const mode = screen.getByRole<HTMLInputElement>("radio", { name: target });
+  expect(mode.disabled).toBe(true);
+  fireEvent.click(retry);
+  await waitFor(() => expect(attempts).toBe(2));
+  expect(mode.disabled).toBe(true);
+  expect(screen.queryByRole("form")).toBeNull();
+  await act(async () => finish(modeConfig(productId, scenarios)));
+  await waitFor(() => expect(mode.disabled).toBe(false));
+  if (productId === "client_update_writer") {
+    expect(screen.getByRole<HTMLInputElement>("radio", { name: "Prepaid Request" }).disabled).toBe(true);
+  }
+  fireEvent.click(mode);
+  await screen.findByLabelText(field);
+  expect(attempts).toBe(2);
+  expect(fetched.filter((path) => path === "/v1/client-events")).toHaveLength(1);
+  expect(fetched.some((path) => path.endsWith("/start"))).toBe(false);
+});
+
 it("the product route keeps an explicit result's scenario while consuming the URL before boot completes", async () => {
   const productId = "acceptance_builder";
   const scenarioId = "acceptance_builder.check_v1";
@@ -217,14 +268,7 @@ it("a historical check link preserves a pending draft before boot, after failure
   let finishRuntime: ((response: Response) => void) | undefined;
   let finishPoll: ((response: Response) => void) | undefined;
   const starts: RequestInit[] = [];
-  const productConfig = () => runtimeConfigResponse({ productId, scenarioId }, {
-    scenario_ids: [scenarioId, draftId],
-    scenarios: [scenarioId, draftId].map((id) => ({
-      scenario_id: id, version: 1, allowed_next_actions: ["copy_result"],
-      input_renderer_hint: { renderer: "json_schema", schema_ref: `${productId}.input_v1`, schema_version: 1 },
-      output_renderer_hint: { renderer: "json_schema", schema_ref: `${productId}.output_v1`, schema_version: 1 },
-    })),
-  });
+  const productConfig = () => modeConfig(productId, [scenarioId, draftId]);
   fetcher.mockImplementation(async (url, init) => {
     const path = fetchUrl(url).pathname;
     fetched.push(path);
@@ -716,6 +760,14 @@ it.each(["offline", "no rewrite", "disabled web", "storage blocked"])("keeps a p
       expect(screen.queryByRole("button", { name: "Confirm improvement" })).toBeNull();
       if (mode === "storage blocked") expect(location.search).toBe("?session=session_1");
       else expect(readAttachSessionId(productId)).toBe("session_1");
+      if (mode === "storage blocked" && visit === 1) {
+        restored = true;
+        const reads = fetched.length;
+        fireEvent.click(screen.getByRole("button", { name: "Retry loading settings" }));
+        await screen.findByRole("button", { name: "Confirm improvement" });
+        expect(fetched.slice(reads)).toEqual(["/v1/products/send_ready/runtime-config"]);
+        expect(location.search).toBe("?session=session_1");
+      }
       view.unmount();
     }
     expect(fetched.some((path) => path.includes("/next-actions/") || path.endsWith("/start"))).toBe(false);

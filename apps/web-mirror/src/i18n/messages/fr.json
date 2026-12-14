@@ -8,6 +8,8 @@
     "runInProgress": "Une exécution est en cours. Si vous partez, elle continuera ; un résultat réussi utilise une exécution."
   },
   "loading": "Chargement de {product}…",
+  "configUnavailable": "Impossible de charger les paramètres de {product}.",
+  "retryConfig": "Réessayer de charger les paramètres",
   "unavailable": "{product} est indisponible pour le moment. Veuillez recharger la page.",
   "quotaReserved": "Disponibles maintenant : {available}. En cours : {reserved}.",
   "quotaChecking": "Vérification des exécutions restantes…",
