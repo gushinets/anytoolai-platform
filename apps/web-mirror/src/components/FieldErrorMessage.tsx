@@ -25,6 +25,8 @@ export function FieldErrorMessage({
     return null;
   }
   switch (error.code) {
+    case "language_source_unresolved":
+      return <p id={id} className={className} role="alert">{th("errors.languageSourceUnresolved")}</p>;
     case "required":
       return (
         <p id={id} className={className} role="alert">

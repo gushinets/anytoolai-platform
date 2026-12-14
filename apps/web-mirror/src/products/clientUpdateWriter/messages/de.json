@@ -21,7 +21,10 @@
     "billingDueDate": "Fälligkeitsdatum (optional)",
     "tone": "Tonalität",
     "tonePlaceholder": "Tonalität auswählen",
-    "billingAmountHelp": "Kurz halten, zum Beispiel „50 % Anzahlung, 900 $“. Grund, Gesamtbetrag und Restzahlung gehören in die Abrechnungsnotizen."
+    "billingAmountHelp": "Kurz halten, zum Beispiel „50 % Anzahlung, 900 $“. Grund, Gesamtbetrag und Restzahlung gehören in die Abrechnungsnotizen.",
+    "languageLabel": "Sprache der Anfrage",
+    "languageAuto": "Wie in den Notizen",
+    "languageHelp": "Wählen Sie bei kurzen oder mehrsprachigen Notizen eine Sprache. Automatisch wird die erkennbare Sprache der Notizen verwendet."
   },
   "fieldNames": {
     "progressNotes": "Die Fortschrittsnotizen",

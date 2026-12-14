@@ -3005,7 +3005,8 @@ def _prod_up_locked() -> int:
     # No timeout: `--build` can legitimately take minutes on a cold image build.
     # finally, not `except Exception`: Ctrl+C is BaseException and must stop the
     # candidate until active-profile is replaced. After that commit, leave the stack up.
-    if env.get("ANYTOOLAI_API_IMAGE") and stack_running and _prod_quiesce_locked() != 0:
+    # Both deployment modes replace the active workflow/schema registry.
+    if stack_running and _prod_quiesce_locked(resume_worker=True) != 0:
         return 1
     committed = False
 
@@ -3300,7 +3301,7 @@ def prod_quiesce() -> int:
         return 1
 
 
-def _prod_quiesce_locked() -> int:
+def _prod_quiesce_locked(*, resume_worker: bool = False) -> int:
     try:
         inputs = _deployment_inputs()
         timeout = float(inputs.compose_env.get("ANYTOOLAI_PROD_QUIESCE_TIMEOUT", "600"))
@@ -3316,10 +3317,31 @@ def _prod_quiesce_locked() -> int:
         return 1
 
     compose_command = _prod_compose_command()
+
+    def count_jobs() -> int:
+        nonlocal resume_worker
+        count = _nonterminal_job_count(compose_command, inputs.compose_env)
+        if count and resume_worker:
+            # An interrupted maintenance window can leave only PostgreSQL running.
+            # Start the old container by ID; never recreate it or start its dependencies.
+            result = subprocess.run(
+                [*compose_command, "ps", "--all", "--quiet", "platform-worker"],
+                cwd=ROOT, env=inputs.compose_env, capture_output=True, text=True,
+                timeout=COMPOSE_QUERY_TIMEOUT_SECONDS, check=False,
+            )
+            worker_ids = result.stdout.split()
+            if result.returncode or len(worker_ids) != 1:
+                raise RuntimeError("could not identify the existing production worker")
+            if run_with_env(["docker", "start", worker_ids[0]], inputs.compose_env,
+                            timeout=COMPOSE_TEARDOWN_TIMEOUT_SECONDS):
+                raise RuntimeError("could not start the existing production worker")
+            resume_worker = False
+        return count
+
     exit_code = _drain_and_stop_worker(
         compose_command,
         inputs.compose_env,
-        lambda: _nonterminal_job_count(compose_command, inputs.compose_env),
+        count_jobs,
         timeout,
         "PROD008",
     )

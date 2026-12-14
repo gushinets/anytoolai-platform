@@ -160,3 +160,37 @@ class TestComposePersuasiveTextOutputSchema:
     def test_text_exceeding_max_length_rejected(self) -> None:
         with pytest.raises(ValidationError):
             validate(instance={"text": "x" * 4001}, schema=COMPOSE_PERSUASIVE_TEXT_OUTPUT)
+
+
+@pytest.mark.parametrize("field", ["language", "fallback_language"])
+@pytest.mark.parametrize("locale", ["en", "en-US", "no", "nb-NO"])
+def test_language_codes_reject_trailing_newline(field: str, locale: str) -> None:
+    payload = {"context": {}, "objective": "Write a message.", "constraints": {field: locale}}
+    validate(instance=payload, schema=COMPOSE_PERSUASIVE_TEXT_INPUT)
+    payload["constraints"][field] += "\n"
+    with pytest.raises(ValidationError):
+        validate(instance=payload, schema=COMPOSE_PERSUASIVE_TEXT_INPUT)
+
+
+@pytest.mark.parametrize("metadata", [None, "amount", [""], ["amount", "amount"], [5]])
+def test_language_metadata_fields_require_unique_nonempty_keys(metadata):
+    with pytest.raises(ValidationError):
+        validate(instance={
+            "context": {"notes": "Hi", "amount": "100 EUR"},
+            "objective": "Request payment",
+            "constraints": {
+                "language_source_field": "notes",
+                "language_source_metadata_fields": metadata,
+            },
+        }, schema=COMPOSE_PERSUASIVE_TEXT_INPUT)
+
+
+def test_language_metadata_fields_are_explicit_and_optional():
+    for fields in ([], ["amount", "due_date"]):
+        validate(instance={
+            "context": {},
+            "objective": "Request payment",
+            "constraints": {
+                "language_source_field": "notes", "language_source_metadata_fields": fields,
+            },
+        }, schema=COMPOSE_PERSUASIVE_TEXT_INPUT)

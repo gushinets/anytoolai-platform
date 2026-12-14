@@ -3,8 +3,20 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any
 
+from anytoolai_platform_actions.structured_llm.contextual_review import (
+    REVIEW_FIXTURE_KEY,
+    ContextualReviewRequired,
+    DisputedLiteral,
+    require_affirmative_review,
+    review_input,
+    review_rejected,
+)
+from anytoolai_platform_actions.structured_llm.cross_validation._markup import (
+    prepare_paragraphs_and_lists,
+)
 from anytoolai_platform_actions.structured_llm.pydanticai_runner import (
     PydanticAIStructuredRunner,
     PydanticAIValidationExhaustedError,
@@ -17,16 +29,24 @@ from anytoolai_platform_core.actions.executor import (
 from anytoolai_platform_core.actions.output_validation import ActionOutputCrossValidator
 from anytoolai_platform_core.artifacts.service import ArtifactService
 from anytoolai_platform_core.common.metadata import metadata_str
-from anytoolai_platform_core.config.registry import ConfigRegistry
+from anytoolai_platform_core.config.contextual_review import resolve_contextual_review
+from anytoolai_platform_core.config.registry import (
+    ConfigRegistry,
+    PromptDefinition,
+    SchemaDefinition,
+)
 from anytoolai_platform_core.providers.gateway import ProviderGateway
 from anytoolai_platform_core.providers.models import (
+    CONTEXTUAL_REVIEW_PURPOSE,
     ProviderModelAddressing,
+    ProviderPolicy,
     ProviderRequest,
     ProviderResponse,
 )
 from anytoolai_platform_core.providers.repository import ProviderCallRepository
 from anytoolai_platform_core.structured_output.errors import (
     StructuredOutputError,
+    StructuredOutputValidationError,
     to_safe_validation_error,
 )
 from anytoolai_platform_core.structured_output.schemas import publication_schema
@@ -35,6 +55,7 @@ from anytoolai_platform_core.structured_output.service import (
     StructuredOutputPersistenceContext,
 )
 from anytoolai_platform_core.structured_output.validator import (
+    PrepareOutput,
     validate_structured_output,
 )
 from sqlalchemy.orm import Session
@@ -87,6 +108,21 @@ class StructuredLlmActionExecutor:
             response_schema = replace(
                 response_schema, schema=publication_schema(response_schema.schema)
             )
+        prepare_output = None
+        prompt_input = request.input_payload
+        constraints = prompt_input.get("constraints")
+        if (
+            action_config.action_type == "text.compose_persuasive_text"
+            and action_config.metadata.get("paragraphs_and_lists") is True
+            and isinstance(constraints, Mapping)
+            and constraints.get("format") in ("html", "markdown")
+        ):
+            prepare_output = partial(
+                prepare_paragraphs_and_lists, text_format=constraints["format"],
+            )
+            # A06 already asks for copy-ready paragraphs/lists in plain_text. Only the
+            # generation prompt sees this format; validation uses the original delivery limits.
+            prompt_input = {**prompt_input, "constraints": {**constraints, "format": "plain_text"}}
         provider_request = ProviderRequest(
             provider_policy_ref=action_config.provider_policy_ref,
             tenant_id=request.tenant_id,
@@ -103,7 +139,7 @@ class StructuredLlmActionExecutor:
             action_config_id=request.action_config_id,
             prompt=self._render_prompt(
                 prompt.content if run_local_settings is None else run_local_settings.prompt,
-                request.input_payload,
+                prompt_input,
             ),
             prompt_ref=prompt.prompt_ref,
             response_schema=None if response_schema is None else response_schema.schema,
@@ -129,6 +165,7 @@ class StructuredLlmActionExecutor:
             else run_local_settings.provider_policy
         )
         cross_validator = self._output_cross_validators.get(action_config.action_type)
+        local_review = run_local_settings.contextual_review if run_local_settings else None
         try:
             result = await self._structured_runner.run(
                 provider_request,
@@ -139,26 +176,105 @@ class StructuredLlmActionExecutor:
                 validation_max_attempts=provider_policy.retry_policy.validation.max_attempts,
                 input_payload=request.input_payload,
                 cross_validator=cross_validator,
+                prepare_output=prepare_output,
+                allow_contextual_review=(
+                    local_review is not None if run_local_settings
+                    else action_config.metadata.get("contextual_language_review") is True
+                ),
             )
         except PydanticAIValidationExhaustedError as exc:
             return self._to_executor_response(
                 self._finalize_response(
                     response=exc.last_response,
+                    prepare_output=prepare_output,
                     request=request,
                     action_type=action_config.action_type,
                     response_schema=response_schema,
                     session=session,
                 )
             )
+        approval = None
+        review_failure = None
+        if result.pending_review:
+            try:
+                await self._review_literals(
+                    provider_request, provider_policy, result.pending_review,
+                    semantic_attempt_index=result.semantic_attempt_index,
+                    pydantic_run_id=result.pydantic_run_id, session=session,
+                    local_review=local_review,
+                )
+                approval = (result.structured_output, result.pending_review)
+            except StructuredOutputValidationError as exc:
+                review_failure = exc
         return self._to_executor_response(
             self._finalize_response(
                 response=result.last_response,
+                prepare_output=prepare_output,
                 request=request,
                 action_type=action_config.action_type,
                 response_schema=response_schema,
                 session=session,
+                approval=approval,
+                review_failure=review_failure,
             )
         )
+
+    async def _review_literals(
+        self,
+        request: ProviderRequest,
+        generation_policy: ProviderPolicy,
+        literals: tuple[DisputedLiteral, ...],
+        *,
+        semantic_attempt_index: int,
+        pydantic_run_id: str,
+        session: Session,
+        local_review: tuple[PromptDefinition, SchemaDefinition] | None,
+    ) -> None:
+        if local_review is not None:
+            prompt, schema = local_review
+            retries = generation_policy.retry_policy
+            policy = replace(generation_policy, retry_policy=replace(
+                retries, transport=replace(retries.transport, max_attempts=1),
+                validation=replace(retries.validation, max_attempts=1),
+            ))
+        else:
+            try:
+                policy, prompt, schema = resolve_contextual_review(
+                    generation_policy, self._config_registry.provider_policies,
+                    self._config_registry.prompts, self._config_registry.schemas,
+                )
+            except ValueError as exc:
+                raise review_rejected() from exc
+            limits = generation_policy.retry_policy.hard_limits
+            cap = limits.max_physical_provider_calls_per_action + 1
+            policy = replace(policy, retry_policy=replace(
+                policy.retry_policy, hard_limits=replace(
+                    policy.retry_policy.hard_limits, max_physical_provider_calls_per_action=cap,
+                ),
+            ))
+        payload = review_input(literals)
+        response = await self._provider_gateway.request(
+            replace(
+                request,
+                provider_policy_ref=policy.provider_policy_ref,
+                policy_override=policy,
+                prompt=f"{prompt.content}\n\nEvidence JSON:\n{payload}",
+                prompt_ref=prompt.prompt_ref,
+                response_schema=schema.schema,
+                messages=(),
+                model_addressing=(
+                    request.model_addressing if local_review
+                    else ProviderModelAddressing.policy_alias
+                ),
+                reasoning_effort=request.reasoning_effort if local_review else None,
+                fixture_key=REVIEW_FIXTURE_KEY,
+                semantic_attempt_index=semantic_attempt_index,
+                pydantic_run_id=pydantic_run_id,
+                call_purpose=CONTEXTUAL_REVIEW_PURPOSE,
+            ),
+            session=session,
+        )
+        require_affirmative_review(response.output_text, literals)
 
     def _require_action_config(self, action_config_id: str) -> Any:
         action_config = self._config_registry.get_action_configuration(action_config_id)
@@ -198,6 +314,9 @@ class StructuredLlmActionExecutor:
         action_type: str,
         response_schema: Any,
         session: Session,
+        prepare_output: PrepareOutput | None = None,
+        approval: tuple[Mapping[str, Any] | None, tuple[DisputedLiteral, ...]] | None = None,
+        review_failure: StructuredOutputValidationError | None = None,
     ) -> ProviderResponse:
         schema_mapping = None if response_schema is None else dict(response_schema.schema)
         if schema_mapping is None:
@@ -205,11 +324,19 @@ class StructuredLlmActionExecutor:
         cross_validator = self._output_cross_validators.get(action_type)
 
         def _check_cross_validation(validation_result: Any) -> None:
+            if review_failure is not None:
+                raise review_failure
+            if approval is not None and approval[0] != validation_result.normalized_output:
+                raise review_rejected()
             if cross_validator is not None:
-                cross_validator.validate(
-                    input_payload=request.input_payload,
-                    output=validation_result.normalized_output,
-                )
+                try:
+                    cross_validator.validate(
+                        input_payload=request.input_payload,
+                        output=validation_result.normalized_output,
+                    )
+                except ContextualReviewRequired as exc:
+                    if approval != (validation_result.normalized_output, exc.literals):
+                        raise
 
         if self._artifact_service is None:
             validation_result = None
@@ -220,6 +347,7 @@ class StructuredLlmActionExecutor:
                         schema=schema_mapping,
                         schema_ref=response_schema.schema_ref,
                         schema_version=response_schema.version,
+                        prepare_output=prepare_output,
                     )
                     _check_cross_validation(validation_result)
             except StructuredOutputError as exc:
@@ -265,6 +393,7 @@ class StructuredLlmActionExecutor:
             schema=schema_mapping,
             schema_ref=None if response_schema is None else response_schema.schema_ref,
             schema_version=None if response_schema is None else response_schema.version,
+            prepare_output=prepare_output,
             post_schema_validation=_check_cross_validation,
         )
         return replace(

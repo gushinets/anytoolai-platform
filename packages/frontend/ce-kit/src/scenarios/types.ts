@@ -27,4 +27,6 @@ export type ScenarioSession = ScenarioSessionSnapshot & {
   /** Absent only on older API deployments; mode restoration requires a server identity. */
   scenarioId?: string;
   currentCheckpointId: string | null;
+  inputError?: "language_source_unresolved";
+  inputErrorStepId?: string;
 };

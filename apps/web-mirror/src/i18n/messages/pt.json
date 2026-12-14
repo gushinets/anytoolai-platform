@@ -47,6 +47,7 @@
     "startFailed": "Não foi possível iniciar {product}. Tente novamente.",
     "timeout": "Está demorando mais do que o esperado. Tente novamente.",
     "connectionLost": "A conexão foi perdida enquanto aguardávamos seu resultado. Tente novamente.",
+    "languageSourceUnresolved": "Não foi possível determinar o idioma. Escolha o idioma do resultado ou adicione mais contexto e envie o pedido novamente.",
     "tryAgain": "Tente novamente.",
     "savedOperationPending": "Há uma operação inacabada guardada. Selecione «Tentar novamente» para recarregar a página e continuá-la.",
     "storageUnavailable": "Armazenamento do navegador indisponível. Ative-o e tente a mesma solicitação."

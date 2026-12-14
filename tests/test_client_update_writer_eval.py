@@ -430,6 +430,7 @@ def test_collector_binds_suite_to_current_worker_prompt(tmp_path, suite_name, pr
     with (
         patch.object(eval_module, "_docker", side_effect=lambda *a:
                      worker_file(a[-1], original, "stale prompt" if stale else None)) as docker,
+        patch.object(eval_module, "worker_reviewer_revision", return_value="a" * 64),
         patch.object(eval_module, "collection_revision", return_value={
             "git_sha": "a" * 40, "git_dirty": False,
         }),
@@ -445,6 +446,14 @@ def test_collector_binds_suite_to_current_worker_prompt(tmp_path, suite_name, pr
             eval_module.collect(args)
             manifest = json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))
             assert manifest["prompt_sha256"] == hashlib.sha256(prompt.encode()).hexdigest()
+            if suite_name == "prepaid_scope_grammar.json":
+                assert manifest["reviewer_configuration"] == {
+                    "provider_policy_ref": "language_literal_review_v1",
+                    "gateway_model": "anytoolai.language_review", "model": "openai/gpt-6.1-terra",
+                    "reasoning_effort": "medium", "definition_sha256": "a" * 64,
+                }
+            else:
+                assert "reviewer_configuration" not in manifest
         browser.assert_not_called()
         assert docker.call_args.args == ("local", "platform-worker", "cat", f"/app/{prompt_path}")
 
@@ -1914,3 +1923,196 @@ def test_unknown_prompt_revision_is_not_certified_by_matching_unknown_values(tmp
     runs[0]["prompt_sha256"] = prompt_hash
     write_rows(path / "runs.jsonl", runs)
     assert report_module.summarize(tmp_path)["status"] == "PENDING"
+
+_REVIEWER_CONFIG = {
+    "provider_policy_ref": "language_literal_review_v1",
+    "gateway_model": "anytoolai.language_review",
+    "model": "openai/gpt-6.1-terra", "reasoning_effort": "high", "definition_sha256": "a" * 64,
+}
+_REVIEW_CALL = {
+    **_REVIEWER_CONFIG, "model": "gpt-6.1-terra", "status": "succeeded",
+    "metadata": {"call_purpose": "contextual_language_review",
+                 "litellm": {"deployment_reasoning_effort": "high"}},
+    "input_tokens": 5, "output_tokens": 2, "estimated_cost": 0.02,
+}
+_GEN_CALL = {
+    "model": "gpt-6-luna", "status": "succeeded", "metadata": {"reasoning_effort": "medium"},
+    "input_tokens": 10, "output_tokens": 7, "estimated_cost": 0.01,
+}
+
+
+@pytest.mark.parametrize(("generation", "review", "frozen", "status"), [
+    (_GEN_CALL, _REVIEW_CALL, _REVIEWER_CONFIG, "PASS"),
+    ({**_GEN_CALL, "metadata": {}, "call_purpose": None, "observed_reasoning_effort": "medium"},
+     {**_REVIEW_CALL, "metadata": {}, "call_purpose": "contextual_language_review",
+      "observed_reasoning_effort": "high"}, _REVIEWER_CONFIG, "PASS"),
+    (None, _REVIEW_CALL, _REVIEWER_CONFIG, "PENDING"),
+    (_GEN_CALL, _REVIEW_CALL, {k: v for k, v in _REVIEWER_CONFIG.items() if k != "definition_sha256"}, "PENDING"),
+    (_GEN_CALL, _REVIEW_CALL, None, "PENDING"),
+    (_GEN_CALL, {**_REVIEW_CALL, "model": "unexpected"}, _REVIEWER_CONFIG, "PENDING"),
+    (_GEN_CALL, {**_REVIEW_CALL, "observed_reasoning_effort": "low"}, _REVIEWER_CONFIG, "PENDING"),
+    (_GEN_CALL, {**_REVIEW_CALL, "gateway_model": "other-group"}, _REVIEWER_CONFIG, "PENDING"),
+    (_GEN_CALL, {**_REVIEW_CALL, "provider_policy_ref": "other"}, _REVIEWER_CONFIG, "PENDING"),
+    (_GEN_CALL, {**_REVIEW_CALL, "status": "failed"}, _REVIEWER_CONFIG, "PENDING"),
+    (_GEN_CALL, {**_REVIEW_CALL, "call_purpose": "unknown"}, _REVIEWER_CONFIG, "PENDING"),
+    ({**_GEN_CALL, "metadata": {}, "observed_reasoning_effort": "high"},
+     _REVIEW_CALL, _REVIEWER_CONFIG, "FAIL"),
+])
+def test_reviewed_cuw_evidence_checks_each_role_against_its_own_configuration(
+    tmp_path, generation, review, frozen, status,
+):
+    run = {**record(), "provider_calls": [call for call in (generation, review) if call]}
+    run["reviewer_configuration"] = frozen
+    with patch.object(eval_module, "evidence_problems", return_value=[]):
+        assert eval_module.evidence_status(run, tmp_path, reviewer=frozen)[0] == status
+
+
+def test_cuw_metrics_include_review_cost_and_tokens_without_inventing_retries():
+    run = {**record(), "provider_calls": [_GEN_CALL, _GEN_CALL, _REVIEW_CALL]}
+    metrics = report_module.measured_metrics([run], [], {"order": {"usable": 1}}, [run])
+    assert metrics["provider_retries"] == 1
+    assert metrics["provider_calls"] == len(run["provider_calls"])
+    for field in ("input_tokens", "output_tokens"):
+        assert metrics[field] == sum(call[field] for call in run["provider_calls"])
+    assert metrics["ledger_estimated_cost"] == pytest.approx(0.04)
+    assert metrics["cost_per_usable"] == metrics["ledger_estimated_cost"]
+
+@pytest.mark.parametrize("frozen", [False, True])
+def test_cuw_report_keeps_reviewed_evidence_pending_without_a_frozen_reviewer(tmp_path, frozen):
+    directory, runs = proved_report_experiment(tmp_path)
+    run, = runs
+    run["provider_calls"].append(_REVIEW_CALL)
+    if frozen:
+        run["reviewer_configuration"] = _REVIEWER_CONFIG
+    write_rows(directory / "runs.jsonl", runs)
+    if frozen:
+        path = directory / "manifest.json"
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest["reviewer_configuration"] = _REVIEWER_CONFIG
+        for router in ("original_router", "router"):
+            manifest[router]["model_list"].append({
+                "model_name": _REVIEWER_CONFIG["gateway_model"], "litellm_params": {
+                    "model": _REVIEWER_CONFIG["model"],
+                    "reasoning_effort": _REVIEWER_CONFIG["reasoning_effort"],
+                },
+            })
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+    summary = report_module.summarize(tmp_path)
+    assert summary["status"] == ("PASS" if frozen else "PENDING")
+    series = summary["series"]["medium"]
+    assert series["provider_calls"] == len(run["provider_calls"])
+    assert series["provider_retries"] == 0
+    assert series["ledger_estimated_cost"] == pytest.approx(0.03)
+
+
+def test_declared_cuw_reviewer_cannot_drift_on_report_or_resume(tmp_path):
+    directory, runs = proved_report_experiment(tmp_path)
+    file = directory / "manifest.json"
+    manifest = json.loads(file.read_text(encoding="utf-8"))
+    manifest["suite"]["reviewer_configuration"] = _REVIEWER_CONFIG
+    manifest["suite_sha256"] = eval_module.digest(manifest["suite"])
+    manifest["reviewer_configuration"] = {**_REVIEWER_CONFIG, "reasoning_effort": "low"}
+    file.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="frozen reviewer_configuration differs"):
+        report_module.summarize(tmp_path)
+    with pytest.raises(ValueError, match="frozen reviewer_configuration differs"):
+        eval_module.validate_resume_manifest(manifest, manifest)
+    manifest["reviewer_configuration"] = _REVIEWER_CONFIG
+    runs[0]["provider_calls"].append(_REVIEW_CALL)
+    runs[0]["reviewer_configuration"] = {**_REVIEWER_CONFIG, "reasoning_effort": "low"}
+    with pytest.raises(ValueError, match="configuration mismatch: reviewer_configuration"):
+        eval_module.validate_runs(manifest, runs)
+    runs[0].pop("reviewer_configuration")
+    eval_module.validate_runs(manifest, runs)
+
+
+@pytest.mark.parametrize("change", [None, "prompt", "schema"])
+def test_cuw_report_and_resume_bind_reviewed_runs_to_worker_definitions(tmp_path, change):
+    import proposal_ai_eval
+    from tests.support.eval_reviewer_revision import worker_revisions
+
+    before, after = worker_revisions(proposal_ai_eval, tmp_path, change)
+    directory, runs = proved_report_experiment(tmp_path)
+    path = directory / "manifest.json"
+    frozen = json.loads(path.read_text(encoding="utf-8"))
+    reviewer = {**_REVIEWER_CONFIG, "definition_sha256": before}
+    frozen["suite"]["reviewer_configuration"] = {k: v for k, v in reviewer.items() if k != "definition_sha256"}
+    frozen["suite_sha256"] = eval_module.digest(frozen["suite"])
+    frozen["reviewer_configuration"] = reviewer
+    for router in (frozen["router"], frozen["original_router"]):
+        router["model_list"].append({"model_name": reviewer["gateway_model"], "litellm_params": {
+            "model": reviewer["model"], "reasoning_effort": reviewer["reasoning_effort"],
+        }})
+    path.write_text(json.dumps(frozen), encoding="utf-8")
+    observed = {**reviewer, "definition_sha256": after}
+    runs[0]["provider_calls"].append(_REVIEW_CALL)
+    runs[0]["reviewer_configuration"] = observed
+    write_rows(directory / "runs.jsonl", runs)
+    snapshot = {**frozen, "reviewer_configuration": observed}
+    if change:
+        with pytest.raises(ValueError, match="reviewer_configuration"):
+            eval_module.validate_resume_manifest(frozen, snapshot)
+        with pytest.raises(ValueError, match="reviewer_configuration"):
+            report_module.summarize(tmp_path)
+    else:
+        eval_module.validate_resume_manifest(frozen, snapshot)
+        assert report_module.summarize(tmp_path)["status"] == "PASS"
+
+
+@pytest.mark.parametrize(("proof", "expected"), [
+    ("absent", "PENDING"), ("legacy", "PENDING"), ("verified", "PASS"),
+    ("generation-only", "PASS"), ("model", "PENDING"), ("gateway_model", "PENDING"),
+    ("provider_policy_ref", "PENDING"), ("wrong-effort", "PENDING"), ("no-effort", "PENDING"),
+    ("verified-transport-failure", "PASS"), ("timeout-wrong-effort", "PENDING"),
+    ("timeout-wrong-alias", "PENDING"), ("conflicting-purpose", "PENDING"),
+    ("missing-purpose", "PENDING"), ("explicit-generation", "PENDING"), ("mixed-purpose", "PENDING"),
+])
+def test_failed_ui_attempt_still_requires_reviewer_evidence_for_series_pass(tmp_path, proof, expected):
+    directory, runs = proved_report_experiment(tmp_path, repeats=3, minimum=2)
+    manifest_path = directory / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    reviewer = dict(_REVIEWER_CONFIG)
+    if proof == "legacy":
+        reviewer.pop("definition_sha256")
+    manifest["reviewer_configuration"] = reviewer
+    for router in (manifest["router"], manifest["original_router"]):
+        router["model_list"].append({"model_name": reviewer["gateway_model"], "litellm_params": {
+            "model": reviewer["model"], "reasoning_effort": reviewer["reasoning_effort"],
+        }})
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    failed = runs[-1]
+    failed.update(output=None, output_sha256=eval_module.digest(None), visible_text=None)
+    failed["origin"]["ui_outcome"] = "error"
+    call = deepcopy(_REVIEW_CALL)
+    if proof in {"model", "gateway_model", "provider_policy_ref"}:
+        call[proof] = "unexpected"
+    elif proof in {"wrong-effort", "no-effort"}:
+        call["metadata"] = {"call_purpose": "contextual_language_review"}
+        if proof == "wrong-effort":
+            call["metadata"]["reasoning_effort"] = "low"
+    elif proof in {"missing-purpose", "explicit-generation", "mixed-purpose"}:
+        call["metadata"].pop("call_purpose")
+        if proof == "explicit-generation":
+            call["call_purpose"] = "generation"
+        if proof == "mixed-purpose":
+            failed["provider_calls"].append(_REVIEW_CALL)
+    elif proof == "conflicting-purpose":
+        call["call_purpose"] = "generation"
+    elif proof in {"verified-transport-failure", "timeout-wrong-effort", "timeout-wrong-alias"}:
+        call.update(status="timed_out", model=reviewer["gateway_model"], metadata={
+            "call_purpose": "contextual_language_review", "reasoning_effort": None,
+            "litellm": {"model_group": reviewer["gateway_model"]},
+        })
+        if proof == "timeout-wrong-effort":
+            call["metadata"]["reasoning_effort"] = "low"
+        if proof == "timeout-wrong-alias":
+            call["gateway_model"] = call["model"] = "unexpected"
+    if proof != "generation-only":
+        failed["provider_calls"].append(call)
+    if proof not in {"absent", "generation-only"}:
+        failed["reviewer_configuration"] = reviewer
+    write_rows(directory / "runs.jsonl", runs)
+    summary = report_module.summarize(tmp_path)
+    assert summary["status"] == expected
+    assert summary["series"]["medium"]["observations_complete"] == (expected == "PASS")
+    assert summary["series"]["medium"]["groups"]["case"]["usable"] == 2

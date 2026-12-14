@@ -1879,6 +1879,9 @@ def test_prod_up_does_not_teardown_after_activation_if_announcement_fails(
     monkeypatch.setattr(runner, "_deployment_inputs", lambda: inputs)
     monkeypatch.setattr(runner, "_build_deployment_profile", lambda *args: (0, manifest))
     monkeypatch.setattr(runner, "_prod_stack_running", lambda: True)
+    monkeypatch.setattr(
+        runner, "_prod_quiesce_locked", lambda *, resume_worker: events.append("drain") or 0
+    )
     monkeypatch.setattr(runner, "run_with_env", lambda command, env: events.append("up") or 0)
     monkeypatch.setattr(
         runner, "prod_ready", lambda **kwargs: events.append("ready") or 0
@@ -1903,7 +1906,35 @@ def test_prod_up_does_not_teardown_after_activation_if_announcement_fails(
     with pytest.raises(type(failure)):
         runner.prod_up()
 
-    assert events == ["up", "ready", "activate", "announce"]
+    assert events == ["drain", "up", "ready", "activate", "announce"]
+
+
+def test_prod_up_source_build_does_not_replace_registry_when_drain_fails(monkeypatch):
+    runner = load_runner_module()
+    inputs = runner.DeploymentInputs(
+        ("proposal_ai",), frozenset({"proposal_ai"}), PROD_LIVE_VALUES.copy()
+    )
+    assert not inputs.compose_env.get("ANYTOOLAI_API_IMAGE")
+    monkeypatch.setattr(runner, "_deployment_inputs", lambda: inputs)
+    monkeypatch.setattr(
+        runner, "_build_deployment_profile", lambda *args: (
+            0, {"generated_products_root": "C:/generated/products", "profile_fingerprint": "f" * 64},
+        ),
+    )
+    monkeypatch.setattr(runner, "_prod_stack_running", lambda: True)
+
+    def failed_drain(*, resume_worker):
+        assert resume_worker
+        return 1
+
+    monkeypatch.setattr(runner, "_prod_quiesce_locked", failed_drain)
+    monkeypatch.setattr(
+        runner, "_start_prod_candidate", lambda *args: pytest.fail("replaced undrained registry")
+    )
+    monkeypatch.setattr(
+        runner, "_stop_failed_prod_candidate", lambda: pytest.fail("stopped draining old worker")
+    )
+    assert runner.prod_up() == 1
 
 
 def test_live_compose_gates_api_mutations_and_worker_on_activation_marker():
@@ -1989,6 +2020,9 @@ def test_prod_up_stops_candidate_after_start_or_readiness_failure(
         ),
     )
     monkeypatch.setattr(runner, "_prod_stack_running", lambda: True)
+    monkeypatch.setattr(
+        runner, "_prod_quiesce_locked", lambda *, resume_worker: events.append("drain") or 0
+    )
     monkeypatch.setattr(runner, "run_with_env", lambda command, env: events.append("up") or up_exit)
     monkeypatch.setattr(
         runner, "prod_ready", lambda **kwargs: events.append("ready") or ready_exit
@@ -2000,7 +2034,7 @@ def test_prod_up_stops_candidate_after_start_or_readiness_failure(
     )
 
     assert runner.prod_up() == 1
-    assert events == (["up", "down"] if up_exit else ["up", "ready", "down"])
+    assert events == (["drain", "up", "down"] if up_exit else ["drain", "up", "ready", "down"])
 
 
 @pytest.mark.parametrize("interrupt_at", ["up", "ready"])
@@ -2022,6 +2056,9 @@ def test_prod_up_stops_candidate_on_interrupt_before_activation(
         ),
     )
     monkeypatch.setattr(runner, "_prod_stack_running", lambda: True)
+    monkeypatch.setattr(
+        runner, "_prod_quiesce_locked", lambda *, resume_worker: events.append("drain") or 0
+    )
 
     def run(command, env, **kwargs):
         events.append("up")
@@ -2045,7 +2082,7 @@ def test_prod_up_stops_candidate_on_interrupt_before_activation(
     with pytest.raises(KeyboardInterrupt):
         runner.prod_up()
 
-    assert events == (["up", "down"] if interrupt_at == "up" else ["up", "ready", "down"])
+    assert events == (["drain", "up", "down"] if interrupt_at == "up" else ["drain", "up", "ready", "down"])
 
 
 def test_prod_up_keeps_stack_when_cleanup_is_interrupted_after_commit(
@@ -2067,6 +2104,9 @@ def test_prod_up_keeps_stack_when_cleanup_is_interrupted_after_commit(
     monkeypatch.setattr(runner, "_build_deployment_profile", lambda *args: (0, manifest))
     monkeypatch.setattr(runner, "_prod_stack_running", lambda: True)
     monkeypatch.setattr(
+        runner, "_prod_quiesce_locked", lambda *, resume_worker: events.append("drain") or 0
+    )
+    monkeypatch.setattr(
         runner,
         "run_with_env",
         lambda command, env, **kwargs: events.append("up") or 0,
@@ -2087,7 +2127,7 @@ def test_prod_up_keeps_stack_when_cleanup_is_interrupted_after_commit(
     with pytest.raises(KeyboardInterrupt):
         runner.prod_up()
 
-    assert events == ["up", "ready", "prune"]
+    assert events == ["drain", "up", "ready", "prune"]
     assert (tmp_path / "active-profile").read_text(encoding="utf-8").strip() == new.name
 
 
@@ -4054,6 +4094,40 @@ def test_prod_quiesce_drains_jobs_with_base_and_prod_compose_only(
         assert str(runner.COMPOSE_PROD_FILE) in command
         assert str(runner.COMPOSE_LIVE_FILE) not in command
     assert "PostgreSQL remains running" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("queue", "worker_ids", "start_result", "expected"), [
+    ([2, 1, 0], ["old-worker"], 0, 0),
+    ([0], [], 0, 0),
+    ([1], [], 0, 1),
+    ([1], ["old-worker"], 1, 1),
+])
+def test_prod_rollout_drains_with_existing_worker(
+    monkeypatch, tmp_path, queue, worker_ids, start_result, expected,
+):
+    runner, commands = _prod_maintenance_runner(monkeypatch, tmp_path)
+    counts = iter(queue)
+    monkeypatch.setattr(runner, "_nonterminal_job_count", lambda command, env: next(counts))
+    monkeypatch.setattr(runner, "_prod_compose_command", lambda: ["docker", "compose"])
+
+    def find_worker(command, **kwargs):
+        assert queue[0]
+        assert command == ["docker", "compose", "ps", "--all", "--quiet", "platform-worker"]
+        return subprocess.CompletedProcess(command, 0, "\n".join(worker_ids), "")
+
+    def run(command, env, **kwargs):
+        commands.append(list(command))
+        return start_result if command[:2] == ["docker", "start"] else 0
+
+    monkeypatch.setattr(runner.subprocess, "run", find_worker)
+    monkeypatch.setattr(runner, "run_with_env", run)
+    assert runner._prod_quiesce_locked(resume_worker=True) == expected
+    expected_commands = [["docker", "compose", "stop", "platform-api"]]
+    if queue[0] and worker_ids:
+        expected_commands.append(["docker", "start", "old-worker"])
+    if expected == 0:
+        expected_commands.append(["docker", "compose", "stop", "platform-worker"])
+    assert commands == expected_commands
 
 
 def test_prod_quiesce_query_error_keeps_worker_running_and_fails_closed(

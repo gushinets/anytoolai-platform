@@ -12,6 +12,8 @@ dependencies = [
     "pydantic-ai-slim>=2.53.0",
     "google-re2>=1.1",
     "sqlalchemy>=2.0",
+    "lingua-language-detector==2.2.0",
+    "langdetect==1.0.9",
 ]
 
 [tool.setuptools]

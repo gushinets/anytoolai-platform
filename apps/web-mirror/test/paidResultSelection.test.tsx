@@ -265,7 +265,7 @@ const pendingForms = [
   },
   {
     mode: "Prepaid Request", definition: prepaidRequestDefinition, field: "billingNotes", label: "Billing notes",
-    regenerate: "Rewrite request", submitted: { billingNotes: "Original details", billingAmount: "400 EUR", billingDueDate: "", tone: "warm" },
+    regenerate: "Rewrite request", submitted: { billingNotes: "Original details", billingAmount: "400 EUR", billingDueDate: "", tone: "warm", language: "auto" },
     inputs: [{ billing_context: { notes: "Original details", amount: "400 EUR" }, tone: "warm" }],
   },
 ];
