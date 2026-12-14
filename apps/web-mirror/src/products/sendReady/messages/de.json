@@ -38,6 +38,7 @@
     "weakest": "Schwächste Bereiche",
     "chooseGap": "Verbesserung wählen",
     "confirm": "Verbesserung bestätigen",
+    "continuationFailed": "Die Varianten konnten nicht geöffnet werden. Prüfe den Entwurf erneut, um fortzufahren.",
     "variant": "Variante {number}",
     "recommended": "Empfohlen",
     "explanation": "Erklärung",

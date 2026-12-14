@@ -347,9 +347,7 @@ function routes(mode: "draft" | "check", output: Record<string, unknown>): Route
   };
 }
 
-/** `routes()` for a page that boots twice (a mode switch remounts it) with both scenarios in the config. */
-function bothModesRoutes(output: Record<string, unknown>): RouteQueues {
-  const r = routesFor(IDS.draft);
+function bothModesConfig() {
   const scenario = (ids: { productId: string; scenarioId: string }) => ({
     scenario_id: ids.scenarioId,
     version: 1,
@@ -357,14 +355,18 @@ function bothModesRoutes(output: Record<string, unknown>): RouteQueues {
     input_renderer_hint: { renderer: "json_schema", schema_ref: `${ids.productId}.input_v1`, schema_version: 1 },
     output_renderer_hint: { renderer: "json_schema", schema_ref: `${ids.productId}.output_v1`, schema_version: 1 },
   });
+  return runtimeConfigResponse(IDS.draft, {
+    scenario_ids: [IDS.draft.scenarioId, IDS.check.scenarioId],
+    scenarios: [scenario(IDS.draft), scenario(IDS.check)],
+  });
+}
+
+/** `routes()` for a page that boots twice (a mode switch remounts it) with both scenarios in the config. */
+function bothModesRoutes(output: Record<string, unknown>): RouteQueues {
+  const r = routesFor(IDS.draft);
   return {
     ...routes("draft", output),
-    [r.RUNTIME_CONFIG]: [
-      runtimeConfigResponse(IDS.draft, {
-        scenario_ids: [IDS.draft.scenarioId, IDS.check.scenarioId],
-        scenarios: [scenario(IDS.draft), scenario(IDS.check)],
-      }),
-    ],
+    [r.RUNTIME_CONFIG]: [bothModesConfig()],
     [r.GUEST_IDENTITY]: [guestIdentityResponse(), guestIdentityResponse(), guestIdentityResponse()],
     [r.QUOTA]: [quotaResponse(IDS.draft), quotaResponse(IDS.draft), quotaResponse(IDS.draft)],
   };
@@ -902,7 +904,7 @@ describe("Acceptance Builder page", () => {
   it("keeps the mode switch blocked when the attached session's poll fails ambiguously, and Try again finishes the same session", async () => {
     const r = routesFor(IDS.draft);
     const made = makeClientCapturingRequests({
-      ...routes("draft", draftOutput()),
+      ...bothModesRoutes(draftOutput()),
       [r.SESSION]: [errorResponse(500, "internal_error"), sessionResponse({ scenario_id: IDS.draft.scenarioId }), sessionResponse({ scenario_id: IDS.draft.scenarioId })],
     });
     render(<AcceptanceBuilderProduct client={made.client} attachSessionId="session_1" />);
@@ -937,7 +939,7 @@ describe("Acceptance Builder page", () => {
     const checkMode = screen.getByRole("radio", { name: "Check deliverable" }) as HTMLInputElement;
     expect(checkMode.disabled).toBe(true);
 
-    resolveDeferred(runtimeConfigResponse(IDS.draft));
+    resolveDeferred(bothModesConfig());
     await waitFor(() => expect(screen.getByRole("button", { name: "New task" })).toBeTruthy());
     expect(checkMode.disabled).toBe(false);
   });
@@ -1018,7 +1020,7 @@ describe("Acceptance Builder page", () => {
   });
 
   it("switches mode, and disables the switch while a run is active", async () => {
-    const made = makeClientCapturingRequests(routes("draft", draftOutput()));
+    const made = makeClientCapturingRequests(bothModesRoutes(draftOutput()));
     render(<AcceptanceBuilderProduct client={made.client} />);
     await waitFor(() => expect(screen.getByLabelText("Client brief")).toBeTruthy());
     expect(screen.queryByLabelText("Finished work")).toBeNull();

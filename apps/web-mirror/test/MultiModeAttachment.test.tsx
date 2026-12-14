@@ -56,11 +56,11 @@ describe.each(products)("$productId attachment recovery", (product) => {
     return <Component client={client} {...attach} />;
   }
 
-  function bootRoutes() {
+  function bootRoutes(availableModes = modes) {
     return {
       [r.RUNTIME_CONFIG]: [runtimeConfigResponse(ids, {
-        scenario_ids: modes.map((mode) => `${productId}.${mode.id}_v1`),
-        scenarios: modes.map((mode) => ({
+        scenario_ids: availableModes.map((mode) => `${productId}.${mode.id}_v1`),
+        scenarios: availableModes.map((mode) => ({
           scenario_id: `${productId}.${mode.id}_v1`, version: 1, allowed_next_actions: ["copy_result"],
           input_renderer_hint: { renderer: "json_schema", schema_ref: `${productId}.input_v1`, schema_version: 1 },
           output_renderer_hint: { renderer: "json_schema", schema_ref: `${productId}.output_v1`, schema_version: 1 },
@@ -71,6 +71,24 @@ describe.each(products)("$productId attachment recovery", (product) => {
       [r.RESULT]: [resultResponse(ids, { output: product.output })],
     };
   }
+
+  it("preserves the attachment when a target mode is missing, without blocking available modes", async () => {
+    const made = makeClientCapturingRequests({
+      ...bootRoutes(modes.slice(0, -1)),
+      [r.SESSION]: Array.from({ length: 2 }, () => sessionResponse({ scenario_id: ids.scenarioId })),
+    });
+    render(<Attached client={made.client} sessionId="session_1" />);
+    await screen.findByRole("button", { name: "Copy" });
+    const target = screen.getByRole<HTMLInputElement>("radio", { name: modes.at(-1)!.label });
+    expect(target.disabled).toBe(true);
+    fireEvent.click(target);
+    expect(readAttachSessionId(productId)).toBe("session_1");
+    expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
+    if (modes.length > 2) {
+      fireEvent.click(screen.getByRole("radio", { name: modes[1].label }));
+      await screen.findByLabelText(modes[1].field);
+    }
+  });
 
   it.each(["404", "foreign", "unsupported", "legacy"].flatMap((failure) => [false, true].map((stored) => ({ failure, stored }))))(
     "$failure → explicit New task → all modes and reload (stored=$stored), without a start", async ({ failure, stored }) => {
@@ -117,6 +135,7 @@ describe.each(products)("$productId attachment recovery", (product) => {
     ["403", () => errorResponse(403, "forbidden")],
     ["429", () => errorResponse(429, "rate_limited")],
     ["missing identity", () => sessionResponse()],
+    ["wrong session", () => sessionResponse({ scenario_session_id: "other", scenario_id: ids.scenarioId })],
     ["malformed 404", () => jsonResponse(404, { unexpected: true })],
     ["network failure", () => { throw new TypeError("Network unavailable"); }],
     ["timeout", undefined],

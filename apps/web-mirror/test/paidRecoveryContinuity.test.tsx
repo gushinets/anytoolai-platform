@@ -7,6 +7,8 @@ import { getPaidPersistence, getPortalIdentity, installPortalSession, requirePor
 import { chooseAttachSession, rememberAttachSession, readAttachSessionId, useAttachSession } from "../src/products/runtime/attachSession";
 import { ProductRunPage } from "../src/products/runtime/ProductRunPage";
 import { MultiModeProduct } from "../src/products/shared/MultiModeProduct";
+import detectFixture from "../../../tests/fixtures/provider/fake_provider_outputs/send_ready.detect_v1.json";
+import scoreFixture from "../../../tests/fixtures/provider/fake_provider_outputs/send_ready.score_v1.json";
 import rewriteFixture from "../../../tests/fixtures/provider/fake_provider_outputs/send_ready.rewrite_v1.json";
 import { SendReadyProduct, diagnoseDefinition, rewriteDefinition } from "../src/products/sendReady/SendReadyProduct";
 import { SEND_READY_MESSAGES } from "../src/products/sendReady/messages";
@@ -158,7 +160,7 @@ it("an explicitly selected result chooses its scenario before a different saved 
     fetched.push(path);
     if (path.endsWith("runtime-config")) return runtimeConfigResponse({ productId, scenarioId });
     if (path.endsWith("/selected_session")) return sessionResponse({ scenario_id: scenarioId, scenario_session_id: "selected_session" });
-    if (path.startsWith("/v1/results/")) return resultResponse({ productId, scenarioId });
+    if (path.startsWith("/v1/results/")) return resultResponse({ productId, scenarioId }, { scenario_session_id: "selected_session" });
     throw new Error("unexpected request");
   });
   render(<MultiModeProduct client={client} legend="Mode" name="mode" attachFromUrl attachSessionId="selected_session" attachScenarioId="acceptance_builder.draft_v1" modes={[
@@ -494,7 +496,14 @@ it("protects a selected pending recovery even before boot begins its replay", as
   fireEvent.click(draft);
   expect(starts).toHaveLength(0);
   expect(readPaidStartRecovery(persistence, productId)).toEqual(pending);
-  await act(async () => boot(runtimeConfigResponse({ productId, scenarioId })));
+  const scenarios = ["acceptance_builder.draft_v1", scenarioId];
+  await act(async () => boot(runtimeConfigResponse({ productId, scenarioId }, {
+    scenario_ids: scenarios, scenarios: scenarios.map((id) => ({
+      scenario_id: id, version: 1, allowed_next_actions: ["copy_result"],
+      input_renderer_hint: { renderer: "json_schema", schema_ref: id, schema_version: 1 },
+      output_renderer_hint: { renderer: "json_schema", schema_ref: id, schema_version: 1 },
+    })),
+  })));
   const retry = await screen.findByRole("button", { name: "Try again" });
   expect(draft.disabled).toBe(true);
   expect(starts).toHaveLength(2);
@@ -533,6 +542,19 @@ it.each([false, true])("unavailable attachment discard focuses the actual fresh 
   expect(window.location.search).toBe("");
 });
 
+function sendReadyConfig(scenarios = [diagnoseDefinition, rewriteDefinition], enabled = true) {
+  return runtimeConfigResponse(diagnoseDefinition, {
+    quota_summary: null,
+    frontends: [{ frontend_id: "web_mirror", type: "web", enabled }],
+    scenario_ids: scenarios.map((def) => def.scenarioId),
+    scenarios: scenarios.map((def) => ({
+      scenario_id: def.scenarioId, version: 1, allowed_next_actions: [def === diagnoseDefinition ? "select_gap" : "copy_result"],
+      input_renderer_hint: { renderer: "json_schema", schema_ref: def.scenarioId, schema_version: 1 },
+      output_renderer_hint: { renderer: "json_schema", schema_ref: def.outputSchema.schemaRef, schema_version: 1 },
+    })),
+  });
+}
+
 it.each(["pending", "historical"])("Send-Ready uses the selected operation lock, not a background pending recovery (%s)", async (mode) => {
   const client = createPlatformApiClient();
   const persistence = getPaidPersistence(client)!;
@@ -562,14 +584,7 @@ it.each(["pending", "historical"])("Send-Ready uses the selected operation lock,
   expect(back.disabled).toBe(true);
   fireEvent.click(back);
   expect(starts).toHaveLength(0);
-  await act(async () => boot(runtimeConfigResponse({ productId, scenarioId }, {
-    quota_summary: null, scenario_ids: [diagnoseDefinition.scenarioId, rewriteDefinition.scenarioId],
-    scenarios: [diagnoseDefinition, rewriteDefinition].map((def) => ({
-      scenario_id: def.scenarioId, version: 1, allowed_next_actions: [def === diagnoseDefinition ? "select_gap" : "copy_result"],
-      input_renderer_hint: { renderer: "json_schema", schema_ref: def.scenarioId, schema_version: 1 },
-      output_renderer_hint: { renderer: "json_schema", schema_ref: def.outputSchema.schemaRef, schema_version: 1 },
-    })),
-  })));
+  await act(async () => boot(sendReadyConfig()));
   if (mode === "pending") {
     await waitFor(() => expect(finishStart).toBeDefined());
     expect(back.disabled).toBe(true);
@@ -612,14 +627,7 @@ it.each([false, true])("accepted rewrite recovery retries the existing session a
     const path = fetchUrl(url).pathname;
     fetched.push(path);
     if (path.endsWith("runtime-config")) return unavailable ? errorResponse(404, "product_not_found")
-      : runtimeConfigResponse({ productId, scenarioId }, {
-        quota_summary: null, scenario_ids: [diagnoseDefinition.scenarioId, scenarioId],
-        scenarios: [diagnoseDefinition, rewriteDefinition].map((def) => ({
-          scenario_id: def.scenarioId, version: 1, allowed_next_actions: [def === diagnoseDefinition ? "select_gap" : "copy_result"],
-          input_renderer_hint: { renderer: "json_schema", schema_ref: def.scenarioId, schema_version: 1 },
-          output_renderer_hint: { renderer: "json_schema", schema_ref: def.outputSchema.schemaRef, schema_version: 1 },
-        })),
-      });
+      : sendReadyConfig();
     if (path.endsWith(`/${sessionId}`)) {
       polls++;
       if (polls === 2) return errorResponse(503, "unavailable");
@@ -648,13 +656,129 @@ it.each([false, true])("accepted rewrite recovery retries the existing session a
   expect(screen.queryByRole("button", { name: /Generate (rewrites|again)/ })).toBeNull();
   expect(polls).toBe(3);
   expect(results).toBe(2);
+  if (unavailable) {
+    expect(back.disabled).toBe(true);
+    fireEvent.click(back);
+    expect(screen.getAllByRole("button", { name: "Copy" })).toHaveLength(3);
+    expect(readPaidStartRecovery(persistence, productId)?.kind).toBe("accepted");
+    expect(fetched.some((path) => path.endsWith("/start"))).toBe(false);
+    return;
+  }
   expect(back.disabled).toBe(false);
   expect(fetched.some((path) => path.endsWith("/start"))).toBe(false);
   fireEvent.click(back);
   await waitFor(() => expect(screen.queryByRole("button", { name: "Back to diagnosis" })).toBeNull());
-  if (!unavailable) {
-    expect((await screen.findByLabelText("Your draft") as HTMLTextAreaElement).value).toBe("");
-    expect((screen.getByRole("button", { name: "Check draft" }) as HTMLButtonElement).disabled).toBe(false);
-  }
+  expect((await screen.findByLabelText("Your draft") as HTMLTextAreaElement).value).toBe("");
+  expect((screen.getByRole("button", { name: "Check draft" }) as HTMLButtonElement).disabled).toBe(false);
   expect(fetched.some((path) => path.endsWith("/start"))).toBe(false);
+});
+
+const diagnosisSession = () => sessionResponse({ scenario_id: diagnoseDefinition.scenarioId, allowed_next_actions: ["select_gap"] });
+const diagnosisResult = () => resultResponse(diagnoseDefinition, {
+  schema_ref: diagnoseDefinition.outputSchema.schemaRef,
+  output: { source_text: "You ignored my message.\nPlease confirm.", ...detectFixture.response_json, assessment: scoreFixture.response_json },
+});
+
+it.each(["offline", "no rewrite", "disabled web", "storage blocked"])("keeps a paid diagnosis on reload when the destination is unavailable (%s)", async (mode) => {
+  const { productId } = diagnoseDefinition;
+  const client = createPlatformApiClient();
+  window.history.replaceState(null, "", "/products/send_ready?session=session_1");
+  const write = Storage.prototype.setItem;
+  const storage = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+    if (mode === "storage blocked" && key === "anytoolai.attach_session.send_ready") throw new Error("storage blocked");
+    write.call(this, key, value);
+  });
+  function AttachedDiagnosis() {
+    const attach = useAttachSession(productId, new URLSearchParams(location.search).get("session") ?? undefined);
+    return <SendReadyProduct client={client} {...attach} />;
+  }
+  let restored = false;
+  fetcher.mockImplementation(async (url) => {
+    const path = fetchUrl(url).pathname;
+    fetched.push(path);
+    if (path.endsWith("runtime-config")) {
+      if (!restored && (mode === "offline" || mode === "storage blocked")) return errorResponse(503, "unavailable");
+      const scenarios = mode === "no rewrite" ? [diagnoseDefinition] : [diagnoseDefinition, rewriteDefinition];
+      return sendReadyConfig(scenarios, mode !== "disabled web");
+    }
+    if (path.endsWith("/session_1") || path.endsWith("/select_gap")) return diagnosisSession();
+    if (path.endsWith("/result_1")) return diagnosisResult();
+    throw new Error("unexpected request");
+  });
+  const renderDiagnosis = makeRender(SEND_READY_MESSAGES);
+  try {
+    for (let visit = 0; visit < 2; visit++) {
+      const view = renderDiagnosis(<AttachedDiagnosis />);
+      await screen.findByText("Review before sending");
+      expect(screen.queryByRole("button", { name: "Confirm improvement" })).toBeNull();
+      if (mode === "storage blocked") expect(location.search).toBe("?session=session_1");
+      else expect(readAttachSessionId(productId)).toBe("session_1");
+      view.unmount();
+    }
+    expect(fetched.some((path) => path.includes("/next-actions/") || path.endsWith("/start"))).toBe(false);
+    if (mode === "offline") {
+      restored = true;
+      renderDiagnosis(<AttachedDiagnosis />);
+      fireEvent.click(await screen.findByRole("radio", { name: detectFixture.response_json.issues[0].description }));
+      fireEvent.click(screen.getByRole("button", { name: "Confirm improvement" }));
+      await screen.findByRole("button", { name: "Generate rewrites" });
+      expect(fetched.filter((path) => path.endsWith("/select_gap"))).toHaveLength(1);
+      expect(fetched.some((path) => path.endsWith("/start"))).toBe(false);
+    }
+  } finally { storage.mockRestore(); }
+});
+
+it("ignores an acknowledgement that arrives after sign-out", async () => {
+  let finish: ((response: Response) => void) | undefined;
+  fetcher.mockImplementation(async (url) => {
+    const path = fetchUrl(url).pathname;
+    if (path.endsWith("runtime-config")) return sendReadyConfig();
+    if (path.endsWith("/session_1")) return diagnosisSession();
+    if (path.endsWith("/result_1")) return diagnosisResult();
+    if (path.endsWith("/select_gap")) return new Promise<Response>((resolve) => { finish = resolve; });
+    throw new Error("unexpected request");
+  });
+  const onEvent = vi.fn();
+  makeRender(SEND_READY_MESSAGES)(<PortalIdentityBoundary>{(client) =>
+    <SendReadyProduct client={client} onEvent={onEvent} attachSessionId="session_1" attachFromUrl />
+  }</PortalIdentityBoundary>);
+  fireEvent.click(await screen.findByRole("radio", { name: detectFixture.response_json.issues[0].description }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm improvement" }));
+  await waitFor(() => expect(finish).toBeDefined());
+  act(() => { requirePortalAuthorization(true); });
+  await act(async () => { finish!(diagnosisSession()); });
+  expect(onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: "result_action_acknowledged" }));
+  expect(screen.queryByRole("button", { name: "Generate rewrites" })).toBeNull();
+});
+
+it("replays a saved rewrite without treating missing form values as edits", async () => {
+  const client = createPlatformApiClient();
+  const { productId, scenarioId } = rewriteDefinition;
+  persistPaidStartRecovery(getPaidPersistence(client)!, { version: 1, kind: "pending", owner, productId, scenarioId,
+    idempotencyKey: "pending_rewrite", request: { productId, scenarioId, frontendId: "web_mirror",
+      input: { source_text: "Saved draft", selected_gap: "Saved gap" } } });
+  fetcher.mockImplementation(async (url) => {
+    const path = fetchUrl(url).pathname;
+    fetched.push(path);
+    if (path.endsWith("runtime-config")) return sendReadyConfig([rewriteDefinition]);
+    if (path.endsWith("/start")) return startResponse();
+    if (path.endsWith("/session_1")) return sessionResponse({ scenario_id: scenarioId });
+    if (path.endsWith("/result_1")) return resultResponse(rewriteDefinition, {
+      output: { selected_gap: "Saved gap", ...rewriteFixture.response_json } });
+    throw new Error("unexpected request");
+  });
+  makeRender(SEND_READY_MESSAGES)(<SendReadyProduct client={client} />);
+  await screen.findByRole("heading", { name: "Variant 2 — Recommended" });
+  expect(screen.queryByText(/Created from previous details/)).toBeNull();
+  expect(screen.queryByRole("button", { name: /Generate (rewrites|again)/ })).toBeNull();
+  expect(screen.getAllByRole("button", { name: "Copy" })).toHaveLength(3);
+  // The host can render this rewrite, but diagnosis was omitted from the config.
+  for (const name of ["Back to diagnosis", "New task"]) {
+    const button = screen.getByRole<HTMLButtonElement>("button", { name });
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+  }
+  expect(screen.getAllByRole("button", { name: "Copy" })).toHaveLength(3);
+  expect(readPaidStartRecovery(getPaidPersistence(client)!, productId)?.kind).toBe("accepted");
+  expect(fetched.filter((path) => path.endsWith("/start"))).toHaveLength(1);
 });

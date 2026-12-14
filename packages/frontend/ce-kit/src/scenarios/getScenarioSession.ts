@@ -18,7 +18,10 @@ export async function getScenarioSession(
       signal: options?.signal,
       timeoutMs: options?.timeoutMs,
     },
-    parseScenarioSession,
+    (payload) => {
+      const session = parseScenarioSession(payload);
+      return session?.scenarioSessionId === scenarioSessionId ? session : null;
+    },
     "Scenario session response was invalid.",
   );
 }

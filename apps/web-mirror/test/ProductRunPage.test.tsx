@@ -1411,6 +1411,7 @@ describe("ProductRunPage", () => {
       ...happyPathRoutes(),
       [ROUTES.START]: [startResponse(), startResponse({ scenario_session_id: "session_2" })],
       [ROUTES.SESSION]: [sessionResponse({ status: "failed" })],
+      [ROUTES.RESULT]: [resultResponse(TEST_PRODUCT_IDS, { scenario_session_id: "session_2" })],
       [SECOND_SESSION_ROUTE]: [
         sessionResponse({ scenario_session_id: "session_2", status: "completed", result_artifact_id: "result_1" }),
       ],
@@ -1444,6 +1445,7 @@ describe("ProductRunPage", () => {
       ...happyPathRoutes(),
       [ROUTES.START]: [startResponse(), startResponse({ scenario_session_id: "session_2" })],
       [ROUTES.SESSION]: [sessionResponse({ status: "failed" })],
+      [ROUTES.RESULT]: [resultResponse(TEST_PRODUCT_IDS, { scenario_session_id: "session_2" })],
       [SECOND_SESSION_ROUTE]: [
         sessionResponse({ scenario_session_id: "session_2", status: "completed", result_artifact_id: "result_1" }),
       ],
@@ -1937,7 +1939,7 @@ describe("ProductRunPage", () => {
     expect(screen.queryByText(RUN_FAILED)).toBeNull();
 
     // Session 2's own result then arrives and must be shown, undisturbed.
-    resolveCall(SECOND_RESULT_ROUTE, 0, resultResponse(TEST_PRODUCT_IDS, { result_artifact_id: "result_2" }));
+    resolveCall(SECOND_RESULT_ROUTE, 0, resultResponse(TEST_PRODUCT_IDS, { scenario_session_id: "session_2", result_artifact_id: "result_2" }));
     await waitForResult();
     expect(screen.getByText(RESULT_TEXT)).toBeTruthy();
   });

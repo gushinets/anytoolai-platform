@@ -38,6 +38,7 @@
     "weakest": "Pontos mais fracos",
     "chooseGap": "Escolha uma melhoria",
     "confirm": "Confirmar melhoria",
+    "continuationFailed": "Não foi possível abrir as versões. Verifique o rascunho novamente para continuar.",
     "variant": "Versão {number}",
     "recommended": "Recomendada",
     "explanation": "Explicação",

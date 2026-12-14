@@ -24,6 +24,8 @@ const terminal = (session: ScenarioSession) =>
 /** Resolve the mode and attachment once, before the runtime restores a form or starts polling. */
 export function useProductSelection(client: PlatformApiClient, scenarios: readonly SelectionScenario[], attach: AttachProps) {
   const [state, setState] = useState<SelectionState>({ kind: "loading" });
+  const [available, setAvailableScenarios] = useState<readonly string[]>();
+  const [locked, setLocked] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const latest = useRef({ scenarios, attach });
   latest.current = { scenarios, attach };
@@ -32,6 +34,7 @@ export function useProductSelection(client: PlatformApiClient, scenarios: readon
   const { attachSessionId, attachFromUrl } = attach;
 
   useEffect(() => {
+    setAvailableScenarios(undefined);
     const controller = new AbortController();
     controllerRef.current = controller;
     const { scenarios, attach } = latest.current;
@@ -163,15 +166,21 @@ export function useProductSelection(client: PlatformApiClient, scenarios: readon
     const active = document.activeElement;
     return active === null || active === document.body || active === request.origin;
   }
+  // An attachment can be readable even when its destination cannot accept a new run.
+  function canSelectForm(scenarioId: string) {
+    // Before the first config a fresh form can switch modes without abandoning a result.
+    return state.kind === "ready" && !locked && (available?.includes(scenarioId) ?? !client.portalIdentity) &&
+      (!client.portalIdentity || client.portalIdentity.isCurrent());
+  }
   function selectForm(scenarioId: string, focusOrigin?: Element | null) {
-    if (client.portalIdentity && !client.portalIdentity.isCurrent()) return;
+    if (!canSelectForm(scenarioId)) return;
     controllerRef.current?.abort();
     const scenario = latest.current.scenarios.find((s) => s.scenarioId === scenarioId)!;
     if (scenario.draft) saveProductDraftScenario(scenario.productId, scenarioId, client.portalIdentity?.owner);
     // A protected running operation may have temporarily hidden an older explicit result.
     // Choosing a form now also leaves that old choice; background accepted sessions stay recoverable.
     if (client.portalIdentity) forgetChosenAttachSession(scenario.productId);
-    if (state.kind === "ready" && state.selection.kind === "session") {
+    if (available && state.kind === "ready" && state.selection.kind === "session") {
       const sessionId = state.selection.sessionId;
       callSafely(() => latest.current.attach.onAttachEnd?.(sessionId));
     }
@@ -202,7 +211,7 @@ export function useProductSelection(client: PlatformApiClient, scenarios: readon
     }
   }
   function retry() { formFocus.current = null; setState({ kind: "loading" }); setAttempt((value) => value + 1); }
-  return { state, selectForm, discard, retry, takeFormFocus };
+  return { state, selectForm, canSelectForm, setAvailableScenarios, setLocked, discard, retry, takeFormFocus };
 }
 
 export function ProductSelectionStatus({ selection }: { selection: ReturnType<typeof useProductSelection> }) {

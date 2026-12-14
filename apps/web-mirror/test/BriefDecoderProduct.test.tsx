@@ -528,7 +528,7 @@ describe("Brief Decoder page", () => {
       ...queues,
       [ROUTES.START]: [...queues[ROUTES.START], startResponse({ scenario_session_id: "session_2" })],
       [nextSession]: [sessionResponse({ scenario_session_id: "session_2" })],
-      [ROUTES.RESULT]: [...queues[ROUTES.RESULT], resultResponse(IDS, { output: composedOutput(".weak_input") })],
+      [ROUTES.RESULT]: [...queues[ROUTES.RESULT], resultResponse(IDS, { scenario_session_id: "session_2", output: composedOutput(".weak_input") })],
     });
     render(<BriefDecoderProduct client={client} onEvent={(event) => events.push(event)} />);
     const field = await screen.findByLabelText<HTMLTextAreaElement>("Client brief");
@@ -691,7 +691,7 @@ describe("Brief Decoder page", () => {
     expect(within(resultCard).getByRole("heading", { name: /clarifying questions/ })).toBeTruthy();
     expect(within(resultCard).getByText("Decoding your brief…")).toBeTruthy();
     expect(completedEvents(events)).toHaveLength(1);
-    routed.resolveCall(ROUTES.RESULT, 1, resultResponse(IDS, { output: composedOutput(".no_issues") }));
+    routed.resolveCall(ROUTES.RESULT, 1, resultResponse(IDS, { scenario_session_id: "session_2", output: composedOutput(".no_issues") }));
     await screen.findByText("No issues found.");
     expect(screen.getByText("No clarifying questions were generated.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Copy questions" })).toBeNull();

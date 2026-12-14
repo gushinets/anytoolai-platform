@@ -4,22 +4,23 @@ import { createContext, useContext, useEffect, useRef, useState, type MouseEvent
 import { Button } from "@anytoolai/shared-ui";
 import { ResultView } from "../../components/ResultView";
 import { useHostT, useProductT } from "../../i18n";
-import type { ProductResultProps } from "../runtime/productDefinition";
-import { readyToSend, selectableGaps, type Diagnosis, type Rewrite } from "./parseSendReady";
+import { SELECT_GAP_NEXT_ACTION_ID, type ProductResultProps } from "../runtime/productDefinition";
+import { MAX_SCORE, readyToSend, selectableGaps, type Diagnosis, type Rewrite } from "./parseSendReady";
 import styles from "./SendReadyProduct.module.css";
 
 export const SendReadyNavigation = createContext<{
-  confirmGap: (source: string, gap: string, origin: Element | null) => void;
-}>({ confirmGap: () => {} });
+  confirmGap?: (source: string, gap: string, origin: Element | null) => void;
+}>({});
 
 export function DiagnosisResult({ result, checkpointActions, secondaryAction }: ProductResultProps<Diagnosis>) {
   const t = useProductT();
   const th = useHostT();
   const { confirmGap } = useContext(SendReadyNavigation);
   const [selected, setSelected] = useState<string | null>(null);
-  const [status, setStatus] = useState<"idle" | "pending" | "failed">("idle");
+  const [status, setStatus] = useState<"idle" | "pending" | "failed" | "transitionFailed">("idle");
   const gaps = selectableGaps(result);
-  const actionable = checkpointActions?.allowed.includes("select_gap") ?? false;
+  const actionable = confirmGap && checkpointActions?.allowed.includes(SELECT_GAP_NEXT_ACTION_ID) &&
+    status !== "transitionFailed";
   const refocusRef = useRef<HTMLButtonElement | null>(null);
 
   // Restore focus lost to the temporary disabled state, not focus moved by the user.
@@ -37,10 +38,12 @@ export function DiagnosisResult({ result, checkpointActions, secondaryAction }: 
     refocusRef.current = origin === event.currentTarget ? event.currentTarget : null;
     setStatus("pending");
     try {
-      const ok = await checkpointActions.acknowledge("select_gap", () => confirmGap(result.source, selected, origin));
-      setStatus(ok ? "idle" : "failed");
-    } catch {
-      setStatus("failed");
+      const outcome = await checkpointActions.acknowledge(SELECT_GAP_NEXT_ACTION_ID, () => confirmGap(result.source, selected, origin));
+      setStatus(outcome === "unverified" ? "transitionFailed" : outcome ? "idle" : "failed");
+    } catch (error) {
+      // The server may already have recorded the action. Never turn a local exception into another POST.
+      setStatus("transitionFailed");
+      globalThis.reportError(error);
     }
   }
   return <div className={styles.result}>
@@ -63,7 +66,7 @@ export function DiagnosisResult({ result, checkpointActions, secondaryAction }: 
     <section className={styles.section}>
       <h3>{t("result.assessment")}</h3>
       <ul>{result.scores.map((score) => <li key={score.axis}>
-        <strong>{t(`axes.${score.axis}`)}: {score.score}/10</strong>
+        <strong>{t(`axes.${score.axis}`)}: {score.score}/{MAX_SCORE}</strong>
         <p>{score.commentary}</p>
       </li>)}</ul>
       <p>{t("result.dominant")}: {result.dominant.map((axis) => t(`axes.${axis}`)).join(", ")}</p>
@@ -80,6 +83,7 @@ export function DiagnosisResult({ result, checkpointActions, secondaryAction }: 
       </Button>
       {status === "failed" ? <p role="alert">{th("errors.tryAgain")}</p> : null}
     </fieldset> : null}
+    {status === "transitionFailed" ? <p role="alert">{t("result.continuationFailed")}</p> : null}
     {secondaryAction}
   </div>;
 }
@@ -93,10 +97,10 @@ export function RewriteResult({ result, onCopy, secondaryAction }: ProductResult
     </section>
     {result.variants.map((variant, index) => <section className={styles.section} key={index}>
       <h3>{t("result.variant", { number: index + 1 })}{index === result.bestPick ? <> — {t("result.recommended")}</> : null}</h3>
-      <ResultView text={variant.text} onCopy={onCopy} embedded />
+      <ResultView text={variant.text} onCopy={onCopy} embedded
+        secondaryAction={index === result.variants.length - 1 ? secondaryAction : undefined} />
       <p>{t("result.explanation")}: {variant.explanation}</p>
       <p>{t("result.change")}: {variant.change}</p>
     </section>)}
-    {secondaryAction}
   </div>;
 }

@@ -9,6 +9,8 @@ const API = `${BASE}/v1/products/send_ready`;
 const DIAGNOSE = "send_ready.diagnose_v1";
 const REWRITE = "send_ready.rewrite_v1";
 const DRAFT = "You ignored my message.\nPlease confirm.";
+const TWO_RUN_TIMEOUT_MS = 150_000;
+const WEAK_DRAFT = "Can you help?";
 const GAP = "Specify what the recipient should confirm.";
 const FIXTURES = join(import.meta.dirname, "../../../fixtures/provider/fake_provider_outputs");
 type Diagnosis = { source_text: string; issues: { description: string }[]; assessment: { scores: { score: number; commentary: string }[] } };
@@ -44,7 +46,7 @@ async function actionEvents(session: string) {
   )).rows.map((r) => r.properties));
 }
 test("real two-run journey: canonical artifacts, checkpoint, explicit rewrite, clipboard and activation", async ({ page, context }) => {
-  test.setTimeout(150_000);
+  test.setTimeout(TWO_RUN_TIMEOUT_MS);
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const starts = trackScenarioStarts(page);
   const quotaCalls: string[] = [];
@@ -134,9 +136,20 @@ test("real two-run journey: canonical artifacts, checkpoint, explicit rewrite, c
   await expect(page.getByLabel("Your draft")).toBeFocused();
   expect(starts).toHaveLength(2);
 });
+test("short draft reaches the diagnosis POST (intercepted start)", async ({ page }) => {
+  // The default fake provider quotes the long draft. Do not enqueue an incompatible job.
+  const path = `/scenarios/${DIAGNOSE}/start`;
+  await page.route(`**${path}`, (route) => route.fulfill({
+    status: 422, json: { error: { code: "scenario_input_invalid", message: "Controlled rejection", request_id: "weak_input" } },
+  }));
+  await page.goto(PRODUCT);
+  const started = page.waitForRequest((req) => req.method() === "POST" && req.url().endsWith(path));
+  await fillAndCheck(page, WEAK_DRAFT);
+  expect((await started).postDataJSON()).toMatchObject({ input: { source_text: WEAK_DRAFT } });
+});
 test("weak canonical fixture rendering (intercepted result only)", async ({ page }) => {
   const starts = trackScenarioStarts(page);
-  await overrideResult(page, diagnosis("Can you help?", ".weak_input"));
+  await overrideResult(page, diagnosis(WEAK_DRAFT, ".weak_input"));
   await page.goto(PRODUCT);
   // The default provider serves the happy evidence; a real weak draft is covered by the Python bundle test.
   await fillAndCheck(page);

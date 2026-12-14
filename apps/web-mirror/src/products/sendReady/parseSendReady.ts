@@ -3,6 +3,10 @@ import { isOneOf, isRecord } from "../shared/resultGuards";
 
 export const AXES = ["clarity", "tone", "actionability"] as const;
 export const SEVERITIES = ["low", "medium", "high"] as const;
+export const MIN_SCORE = 1;
+export const MAX_SCORE = 10;
+export const COMMENTARY_MAX_LENGTH = 500;
+export const REWRITE_COUNT = 3;
 export const READY_SCORE = 7;
 export const SOURCE_MAX_LENGTH = 4000;
 type Axis = typeof AXES[number];
@@ -43,8 +47,8 @@ export function parseDiagnosis(output: Record<string, unknown>): Diagnosis | nul
   const scores: Score[] = [];
   for (const item of assessment.scores) {
     if (!isRecord(item) || !isOneOf(AXES, item.axis_id) || scores.some((s) => s.axis === item.axis_id) ||
-      typeof item.score !== "number" || !Number.isFinite(item.score) || item.score < 1 || item.score > 10 ||
-      !authored(item.commentary) || [...item.commentary].length > 500) return null;
+      typeof item.score !== "number" || !Number.isFinite(item.score) || item.score < MIN_SCORE || item.score > MAX_SCORE ||
+      !authored(item.commentary) || [...item.commentary].length > COMMENTARY_MAX_LENGTH) return null;
     scores.push({ axis: item.axis_id, score: item.score, commentary: item.commentary });
   }
   return { source: source_text, issues: parsedIssues, scores, dominant, weakest };
@@ -58,7 +62,7 @@ export function selectableGaps(result: Diagnosis): string[] {
 }
 export function parseRewrite(output: Record<string, unknown>): Rewrite | null {
   const { selected_gap, rewrites, best_pick } = output;
-  if (!authored(selected_gap) || !Array.isArray(rewrites) || rewrites.length !== 3 ||
+  if (!authored(selected_gap) || !Array.isArray(rewrites) || rewrites.length !== REWRITE_COUNT ||
     typeof best_pick !== "number" || !Number.isInteger(best_pick) || best_pick < 0 || best_pick >= rewrites.length) return null;
   const variants: Rewrite["variants"] = [];
   for (const item of rewrites) {

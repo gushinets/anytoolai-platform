@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import diagnoseInput from "../../../packages/backend/product-platforms/freelancer-suite/src/anytoolai_freelancer_suite/products/send_ready/schemas/diagnose_input.schema.json";
 import diagnoseOutput from "../../../packages/backend/product-platforms/freelancer-suite/src/anytoolai_freelancer_suite/products/send_ready/schemas/diagnose_output.schema.json";
 import rewriteInput from "../../../packages/backend/product-platforms/freelancer-suite/src/anytoolai_freelancer_suite/products/send_ready/schemas/rewrite_input.schema.json";
+import rewriteOutput from "../../../packages/backend/product-platforms/freelancer-suite/src/anytoolai_freelancer_suite/products/send_ready/schemas/rewrite_output.schema.json";
 import detect from "../../../tests/fixtures/provider/fake_provider_outputs/send_ready.detect_v1.json";
 import score from "../../../tests/fixtures/provider/fake_provider_outputs/send_ready.score_v1.json";
 import weakDetect from "../../../tests/fixtures/provider/fake_provider_outputs/send_ready.detect_v1.weak_input.json";
@@ -9,7 +10,7 @@ import weakScore from "../../../tests/fixtures/provider/fake_provider_outputs/se
 import rewrite from "../../../tests/fixtures/provider/fake_provider_outputs/send_ready.rewrite_v1.json";
 import weakRewrite from "../../../tests/fixtures/provider/fake_provider_outputs/send_ready.rewrite_v1.weak_input.json";
 import { diagnoseDefinition, rewriteDefinition } from "../src/products/sendReady/SendReadyProduct";
-import { AXES, SEVERITIES, SOURCE_MAX_LENGTH, parseDiagnosis, parseRewrite, readyToSend, selectableGaps } from "../src/products/sendReady/parseSendReady";
+import { AXES, MIN_SCORE, MAX_SCORE, COMMENTARY_MAX_LENGTH, REWRITE_COUNT, SEVERITIES, SOURCE_MAX_LENGTH, parseDiagnosis, parseRewrite, readyToSend, selectableGaps } from "../src/products/sendReady/parseSendReady";
 
 const SOURCE = "You ignored my message.\nPlease confirm.";
 const GAP = "Specify what the recipient should confirm.";
@@ -20,7 +21,13 @@ describe("Send-Ready contracts", () => {
     expect(SOURCE_MAX_LENGTH).toBe(diagnoseInput.properties.source_text.maxLength);
     expect(SOURCE_MAX_LENGTH).toBe(rewriteInput.properties.source_text.maxLength);
     expect(AXES).toEqual(diagnoseOutput.properties.issues.items.properties.category.enum);
-    expect(AXES).toEqual(diagnoseOutput.properties.assessment.properties.scores.items.properties.axis_id.enum);
+    const scores = diagnoseOutput.properties.assessment.properties.scores;
+    expect(AXES).toEqual(scores.items.properties.axis_id.enum);
+    expect(scores).toMatchObject({ minItems: AXES.length, maxItems: AXES.length });
+    expect(scores.items.properties.score).toMatchObject({ minimum: MIN_SCORE, maximum: MAX_SCORE });
+    expect(scores.items.properties.commentary.maxLength).toBe(COMMENTARY_MAX_LENGTH);
+    expect(rewriteOutput.properties.rewrites).toMatchObject({ minItems: REWRITE_COUNT, maxItems: REWRITE_COUNT });
+    expect(rewriteOutput.properties.best_pick).toMatchObject({ minimum: 0, maximum: REWRITE_COUNT - 1 });
     expect(SEVERITIES).toEqual(diagnoseOutput.properties.issues.items.properties.severity.enum);
   });
   it("preserves the exact input and counts Unicode code points", () => {

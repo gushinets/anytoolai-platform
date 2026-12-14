@@ -81,31 +81,31 @@ export function SendReadyProduct({ client, onEvent, visitId, ...attach }: Attach
   const t = useProductT();
   const selection = useProductSelection(client, [diagnoseDefinition, rewriteDefinition], attach);
   const [confirmed, setConfirmed] = useState<RewriteValues | undefined>();
-  const [locked, setLocked] = useState(false);
   const diagnosisForm = useRef<VisitFormSnapshot<DiagnosisValues> | undefined>(undefined);
   const { state } = selection;
   if (state.kind !== "ready") return <ProductSelectionStatus selection={selection} />;
   const activeSelection = state.selection;
   const props = { client, onEvent, visitId, selection: activeSelection, onAttachBegin: attach.onAttachBegin, onAttachEnd: attach.onAttachEnd,
-    onLockedChange: setLocked, takeFormFocus: selection.takeFormFocus };
+    onLockedChange: selection.setLocked, onAvailableScenarios: selection.setAvailableScenarios, takeFormFocus: selection.takeFormFocus };
+  const canReturn = selection.canSelectForm(diagnoseDefinition.scenarioId);
   function returnToDiagnosis(preserveSource: boolean) {
-    if (locked || (client.portalIdentity && !client.portalIdentity.isCurrent())) return;
+    if (!selection.canSelectForm(diagnoseDefinition.scenarioId)) return;
     diagnosisForm.current = preserveSource && activeSelection.kind === "form" && confirmed ? { values: { sourceText: confirmed.sourceText } } : undefined;
     setConfirmed(undefined);
     selection.selectForm(diagnoseDefinition.scenarioId, document.activeElement);
   }
   return <SendReadyNavigation.Provider value={{
-    confirmGap: (sourceText, selectedGap, origin) => {
-      if (locked || (client.portalIdentity && !client.portalIdentity.isCurrent())) return;
+    confirmGap: selection.canSelectForm(rewriteDefinition.scenarioId) ? (sourceText, selectedGap, origin) => {
+      if (!selection.canSelectForm(rewriteDefinition.scenarioId)) return;
       diagnosisForm.current = undefined;
       setConfirmed({ sourceText, selectedGap });
       selection.selectForm(rewriteDefinition.scenarioId, origin);
-    },
+    } : undefined,
   }}>
     {activeSelection.scenarioId === rewriteDefinition.scenarioId ? <>
-      <Button type="button" variant="secondary" disabled={locked} onClick={() => returnToDiagnosis(true)}>{t("rewrite.backToDiagnosis")}</Button>
+      <Button type="button" variant="secondary" disabled={!canReturn} onClick={() => returnToDiagnosis(true)}>{t("rewrite.backToDiagnosis")}</Button>
       <ResolvedProductRunPage key="rewrite" definition={rewriteDefinition} {...props}
-        initialVisitForm={{ values: confirmed }} onStartAnother={() => returnToDiagnosis(false)} />
+        initialVisitForm={{ values: confirmed }} onStartAnother={canReturn ? () => returnToDiagnosis(false) : null} />
     </> :
       <ResolvedProductRunPage key="diagnose" definition={diagnoseDefinition} {...props}
         initialVisitForm={diagnosisForm.current}

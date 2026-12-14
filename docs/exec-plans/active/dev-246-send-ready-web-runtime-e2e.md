@@ -5,8 +5,8 @@
 - State: active
 - Owner: agent
 - Created: 2026-12-10
-- Last updated: 2026-12-10
-- Review date: 2026-12-10
+- Last updated: 2026-12-14
+- Review date: 2026-12-14
 - Blocker: three unrelated local-environment runner tests prevent full-check from passing.
 - Next action: owner review of the local baseline failures and explicit push authorization.
 
@@ -206,3 +206,45 @@ still applies to a fresh form. No new recovery mechanism or backend change.
   Controlled recovery failures also verify identical request/key, session and artifact IDs.
 - Full backend check not rerun for this frontend-only change; no provider, workflow,
   dependency or production configuration changes. Isolated smoke stack stopped, volumes kept.
+
+## Review round 4 — result identity and safe transitions
+
+Bind session reads and completed artifacts to the request before using their data.
+Keep selected results recoverable until a destination is available. Separate rejected
+checkpoint requests from a failed local continuation and preserve recovery-only copy.
+Verify the shared rules with negative tests and positive controls, then run all six
+web product journeys, handoff and repository checks. Keep the existing provider,
+workflow, quota and storage contracts.
+
+### Decisions and regression evidence
+
+- Session reads verify the requested ID in the shared client. Polling, result fetch
+  and retry carry one target with both IDs, the checkpoint and allowed actions.
+  A foreign session snapshot leaves the original read recoverable. A mismatched
+  completed artifact cannot reach parsing, field errors, display or analytics.
+  A failed replacement leaves the previous verified result copyable.
+- Selection checks the destination against the product's enabled web configuration
+  before leaving a result. Paid recovery with unavailable configuration retains
+  storage or the URL fallback. A missing mode leaves other configured modes usable.
+  Read-only replay without current form values cannot produce a stale-input warning.
+- Acknowledgement requires the current completed session and the same artifact.
+  A rejected request permits a retry. Ambiguous responses and a failed local
+  transition offer no repeat action. The POST has no idempotency key, so transport
+  loss cannot establish exactly-once delivery across reloads.
+- The final variant groups Copy and New task. Schema tests pin score, commentary,
+  variant and best-pick limits. The browser verifies the actual short draft POST
+  with an intercepted start. A separate intercepted result exercises weak output
+  rendering because the default provider fixture quotes a different draft.
+- Before the fix, 16 web regressions and one shared client regression failed.
+  Chromium passed all 56 cases across Send-Ready (7), ProposalAI (11),
+  Brief Decoder (12), Task Finder (7), Client Update Writer (4), Acceptance
+  Builder (13) and client handoff (2).
+- Sequential `frontend-check` passed, including lint, type checks, 1,344 web-mirror
+  tests, 427 ce-kit tests, 55 shared-ui tests, generated API type checks and builds.
+  Final Send-Ready and Acceptance Builder reruns passed. The isolated stack was
+  stopped with volumes retained. Documentation and generated files are current.
+- The product and quick-check Python suites passed all 1,789 tests. The baseline
+  stage of `full-check` reported 4,574 passed, 12 skipped and three runner failures.
+  All three reproduced at `ab9ab292`. An ambient production environment file causes
+  two mocked Compose tests to fail even with an empty file. Both passed without it.
+  The remaining permission test requires passwordless sudo to switch users.

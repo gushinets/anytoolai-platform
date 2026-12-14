@@ -42,7 +42,6 @@ export function MultiModeProduct<Id extends string, R>({
   /** Keep each mode's edited values until this product unmounts. */
   retainModeInputsForVisit?: boolean;
 }) {
-  const [locked, setLocked] = useState(false);
   const modeForms = useRef(new Map<string, VisitFormSnapshot<Record<string, unknown>>>());
   const selection = useProductSelection(client, modes.map((mode) => mode.definition), attach);
   const { state } = selection;
@@ -56,18 +55,20 @@ export function MultiModeProduct<Id extends string, R>({
     shell?.reportBusy(true);
     return () => shell?.reportBusy(false);
   }, [shell, state.kind, attach.attachSessionId]);
+  const canFocusMode = selection.canSelectForm(mode.definition.scenarioId);
   useEffect(() => {
-    if (!focusFreshFormRef.current || state.kind !== "ready" || locked) return;
+    if (!focusFreshFormRef.current || !canFocusMode) return;
     const selected = containerRef.current?.querySelector<HTMLInputElement>('input[type="radio"]:checked:not(:disabled)');
     if (selected) {
       selected.focus();
       focusFreshFormRef.current = false;
     }
-  }, [state.kind, locked]);
+  }, [canFocusMode]);
   return (
     <div ref={containerRef}>
-      <ModeSwitch legend={legend} name={name} options={modes} value={mode.id}
-        disabled={locked || state.kind !== "ready"}
+      <ModeSwitch legend={legend} name={name} options={modes.map((item) => ({
+        id: item.id, label: item.label, disabled: !selection.canSelectForm(item.definition.scenarioId),
+      }))} value={mode.id}
         onChange={(id) => {
           const mode = modes.find((candidate) => candidate.id === id);
           if (mode) selection.selectForm(mode.definition.scenarioId);
@@ -81,7 +82,8 @@ export function MultiModeProduct<Id extends string, R>({
         client={client}
         quotaStore={quotaStore}
         onEvent={onEvent}
-        onLockedChange={setLocked}
+        onLockedChange={selection.setLocked}
+        onAvailableScenarios={selection.setAvailableScenarios}
         visitId={visitId}
         selection={state.selection}
         initialVisitForm={retainModeInputsForVisit ? modeForms.current.get(mode.definition.scenarioId) : undefined}

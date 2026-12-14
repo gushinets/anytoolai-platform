@@ -38,6 +38,7 @@
     "weakest": "Aspectos más débiles",
     "chooseGap": "Elige una mejora",
     "confirm": "Confirmar mejora",
+    "continuationFailed": "No se pudieron abrir las versiones. Vuelve a revisar el borrador para continuar.",
     "variant": "Versión {number}",
     "recommended": "Recomendada",
     "explanation": "Explicación",

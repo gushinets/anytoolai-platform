@@ -23,6 +23,11 @@ const SESSION_PAYLOAD = {
 };
 
 describe("getScenarioSession", () => {
+  it("rejects a valid snapshot for another session", async () => {
+    const client = makeClient(async () => jsonResponse(200, SESSION_PAYLOAD));
+    expect(await getScenarioSession(client, "other")).toMatchObject({ ok: false, error: { type: "invalid_response" } });
+  });
+
   it("requests the session by id and maps it to camelCase", async () => {
     const fetchImpl = vi.fn(async () => jsonResponse(200, SESSION_PAYLOAD));
     const client = makeClient(fetchImpl as unknown as typeof fetch);

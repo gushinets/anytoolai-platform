@@ -1,6 +1,8 @@
 import type { ComponentType, ReactNode } from "react";
 import type { FieldError } from "./fieldValidation";
 
+export const SELECT_GAP_NEXT_ACTION_ID = "select_gap";
+
 /** Shared by every exhaustive `switch` over a discriminated union in this runtime (`Phase["kind"]`
  * in `ProductRunPage.tsx`, `ProductRunEvent["type"]` in `productRunEventTracking.ts`) --
  * `docs/agent/coding-conventions.md`'s "Exhaustiveness" rule: a `default: return assertNever(x)`
@@ -73,7 +75,7 @@ export type ProductResultProps<R> = {
   /** Current completed artifact's permitted non-copy acknowledgements; never gates copying displayed text. */
   checkpointActions?: {
     allowed: readonly string[];
-    acknowledge: (nextActionId: string, onAcknowledged: () => void) => Promise<boolean>;
+    acknowledge: (nextActionId: string, onAcknowledged: () => void) => Promise<boolean | "unverified">;
   };
 };
 
