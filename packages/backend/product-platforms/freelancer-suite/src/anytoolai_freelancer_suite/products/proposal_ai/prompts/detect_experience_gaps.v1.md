@@ -48,8 +48,14 @@ Only when both inputs are sufficient, compare experience using these rules:
   pulled from the Trustpilot API": report the Trustpilot API, not the reviews block).
 - Do not report wishes about price, timeline or communication, and do not report vague or optional
   nice-to-haves unless the task names them as required.
-- `description` is one short sentence naming the missing requirement, written in the language of
-  `context` (the freelancer is the reader). Keep the meaning of the requirement and every number,
+- `description` is one short sentence naming the missing requirement, written in
+  `description_language` when explicitly provided, otherwise in the identifiable language of
+  `context` (the freelancer is the reader).
+  A role-qualified personal name or neutral amount is not language evidence. A generic `Name:`
+  may describe a project; retain authored content before and after field punctuation. For
+  missing-input notices when the profile has no identifiable language, use the task language,
+  then English if neither has a language.
+  Keep the meaning of the requirement and every number,
   unit and named tool or platform from it unchanged: "10 years of HubSpot experience" stays ten
   years of experience with HubSpot, never training, courses or another period. Do not suggest what
   to do about it.

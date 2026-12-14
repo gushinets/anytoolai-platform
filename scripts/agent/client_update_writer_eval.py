@@ -41,7 +41,17 @@ from proposal_ai_eval import (
     _git_state,
     _parse_compose_project,
     evidence_problems,
+    ledger_purpose,
+    matches_model,
+    observed_efforts,
     read_jsonl,
+    reviewer_configuration,
+    reviewer_matches_plan,
+    run_reviewer_problems,
+    reviewed_run,
+    router_deployment,
+    valid_reviewer_configuration,
+    worker_reviewer_revision,
 )
 
 EvaluationStatus = Literal["PASS", "FAIL", "PENDING"]
@@ -74,6 +84,9 @@ def validate_suite(suite: dict) -> str:
     """Validate a single-mode suite and return its prompt filename."""
     if not isinstance(suite, dict):
         raise ValueError("suite must be an object")
+    declared = suite.get("reviewer_configuration")
+    if declared is not None and not valid_reviewer_configuration(declared):
+        raise ValueError("suite reviewer_configuration is malformed")
     cases = suite.get("cases")
     if not isinstance(cases, list) or not cases:
         raise ValueError("suite must contain cases")
@@ -142,6 +155,9 @@ def revision_problems(manifest: dict, run: dict) -> list[str]:
     # Runs inherit clean state from their matching manifest unless they explicitly contradict it.
     if run.get("git_dirty", False) is not False:
         problems.append("run source revision is not proven clean")
+    problems.extend(run_reviewer_problems(
+        run, manifest.get("reviewer_configuration"), require_success=False,
+    ))
     return problems
 
 
@@ -161,7 +177,7 @@ def baseline_router(manifest: dict) -> dict | None:
     return router
 
 
-def active_model_group(project: str) -> str:
+def active_product_configuration(project: str, router: dict) -> tuple[str, dict | None]:
     try:
         manifest = json.loads(_docker(project, "platform-worker", "cat", LIVE_PROFILE))
         policies = yaml.safe_load(_docker(project, "platform-worker", "cat", POLICIES))
@@ -170,7 +186,7 @@ def active_model_group(project: str) -> str:
         (policy,) = matches
         group = policy["model"]
         if policy["provider"] == "litellm" and isinstance(group, str) and group.strip():
-            return group
+            return group, reviewer_configuration(policies, policy, router)
     except (KeyError, TypeError, ValueError, yaml.YAMLError, subprocess.CalledProcessError) as exc:
         raise ValueError("cannot resolve Client Update Writer provider policy") from exc
     raise ValueError("Client Update Writer requires an active LiteLLM model group")
@@ -212,6 +228,13 @@ def router_problems(manifest: dict) -> list[str]:
 
 def configuration_problems(manifest: dict) -> list[str]:
     problems = router_problems(manifest)
+    reviewer = manifest.get("reviewer_configuration")
+    if reviewer is not None and not problems and (
+        not isinstance(reviewer, dict)
+        or router_deployment(manifest["router"], reviewer.get("gateway_model"))
+        != (reviewer.get("model"), reviewer.get("reasoning_effort"))
+    ):
+        problems.append("frozen reviewer configuration differs from the worker router")
     prompt_hash = manifest.get("prompt_sha256")
     if not isinstance(prompt_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", prompt_hash):
         problems.append("prompt revision missing or malformed")
@@ -225,7 +248,11 @@ def validate_manifest_identity(manifests: Iterable[dict]) -> None:
     for manifest in manifests:
         if "suite" in manifest and manifest.get("suite_sha256") != digest(manifest["suite"]):
             raise ValueError("suite manifest digest mismatch")
-    for field in ("suite_sha256", "prompt_sha256", "model_group"):
+        declared = manifest.get("suite", {}).get("reviewer_configuration")
+        frozen = manifest.get("reviewer_configuration")
+        if declared is not None and frozen is not None and not reviewer_matches_plan(frozen, declared):
+            raise ValueError("frozen reviewer_configuration differs from the evaluation suite")
+    for field in ("suite_sha256", "prompt_sha256", "model_group", "reviewer_configuration"):
         values = {digest(m[field]) for m in manifests if m.get(field) is not None}
         if len(values) > 1:
             raise ValueError(f"experiment {field.removesuffix('_sha256')} mismatch")
@@ -257,6 +284,10 @@ def validate_runs(manifest: dict, runs: list[dict]) -> None:
         for field in ("input", "output"):
             if run[field + "_sha256"] != digest(run[field]):
                 raise ValueError(f"{field} digest mismatch")
+        if reviewed_run(run) and run.get("reviewer_configuration") is not None and (
+            run["reviewer_configuration"] != manifest.get("reviewer_configuration")
+        ):
+            raise ValueError("configuration mismatch: reviewer_configuration")
         for field in ("model", "reasoning_effort", "prompt_sha256"):
             if run[field] != manifest[field]:
                 raise ValueError(f"configuration mismatch: {field}")
@@ -280,6 +311,8 @@ def validate_resume_manifest(saved: dict, snapshot: dict) -> None:
             raise ValueError(f"resume manifest mismatch: {field}")
     if saved.get("model_group") != snapshot.get("model_group"):
         raise ValueError("resume manifest mismatch: model_group")
+    if saved.get("reviewer_configuration") != snapshot.get("reviewer_configuration"):
+        raise ValueError("resume manifest mismatch: reviewer_configuration")
     validate_manifest_identity((saved, snapshot))
     if configuration_problems(saved):
         raise ValueError("resume manifest mismatch: unverified router or prompt")
@@ -292,7 +325,7 @@ def provider_calls(project: str, session_id: str | None) -> list[dict]:
         raise ValueError("invalid scenario session identifier")
     sql = (
         "select coalesce(json_agg(row_to_json(c)), '[]') from "
-        "(select step_id, model, gateway_model, "
+        "(select step_id, model, gateway_model, provider_policy_ref, "
         "semantic_attempt_index, status, latency_ms, input_tokens, output_tokens, estimated_cost, "
         "metadata "
         f"from platform.provider_calls where scenario_session_id = '{session_id}' "
@@ -311,32 +344,30 @@ def provider_calls(project: str, session_id: str | None) -> list[dict]:
     )
 
 
-def evidence_status(record: dict, directory: Path) -> tuple[EvaluationStatus, list[str]]:
+def evidence_status(
+    record: dict, directory: Path, *, reviewer: dict | None = None,
+) -> tuple[EvaluationStatus, list[str]]:
     """Technical proof only; PASS never substitutes for a human semantic decision."""
     if (record.get("origin") or {}).get("ui_outcome") == "error":
-        return "FAIL", ["UI did not deliver a result"]
+        issues = run_reviewer_problems(record, reviewer, require_success=False)
+        return ("PENDING" if issues else "FAIL"), ["UI did not deliver a result", *issues]
     problems = evidence_problems(record, {"channel": "web_form"}, directory)
-    calls = record["provider_calls"]
+    ledger = record["provider_calls"]
+    problems.extend(run_reviewer_problems(record, reviewer, require_success=True))
+    calls = [call for call in ledger if ledger_purpose(call) == "generation"]
     if not calls:
-        problems.append("provider ledger missing")
+        problems.append("generation provider ledger missing")
     effort = record.get("reasoning_effort")
     for call in calls:
-        metadata = call.get("metadata")
-        metadata = metadata if isinstance(metadata, dict) else {}
-        recorded = metadata.get("reasoning_effort")
-        litellm = metadata.get("litellm")
-        if recorded is None and isinstance(litellm, dict):
-            recorded = litellm.get("deployment_reasoning_effort")
+        recorded = observed_efforts(call)
         if not effort or not recorded:
             problems.append("provider reasoning effort evidence missing")
-        elif recorded != effort:
+        elif any(value != effort for value in recorded):
             return "FAIL", ["provider reasoning effort mismatch"]
-    if any(
-        call["model"].removeprefix("openai/") != record["model"].removeprefix("openai/")
-        for call in calls
-    ):
+    expected_model = record.get("model")
+    if any(not matches_model(call.get("model"), expected_model) for call in calls):
         problems.append("provider model mismatch")
-    if not any(call["status"] == "succeeded" for call in calls):
+    if not any(call.get("status") == "succeeded" for call in calls):
         problems.append("no successful provider call")
     output = record.get("output")
     if (
@@ -427,11 +458,9 @@ def collect(args: argparse.Namespace) -> None:
     args.out.mkdir(parents=True, exist_ok=args.resume)
     completed = read_jsonl(args.out / "runs.jsonl")
     completed_ids = {row["id"] for row in completed}
-    original, model_group = (
-        _docker(args.project, "platform-worker", "cat", ROUTER),
-        active_model_group(args.project),
-    )
+    original = _docker(args.project, "platform-worker", "cat", ROUTER)
     baseline = yaml.safe_load(original)
+    model_group, reviewer = active_product_configuration(args.project, baseline)
     router = selected_router(baseline, args.model, args.reasoning, model_group=model_group)
     selected = yaml.safe_dump(router)
     prompt = _docker(
@@ -450,6 +479,10 @@ def collect(args: argparse.Namespace) -> None:
         "original_router": baseline,
         "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
     }
+    if suite["cases"][0].get("mode") == "prepaid_request" and reviewer:
+        reviewer["definition_sha256"] = worker_reviewer_revision(args.project)
+        snapshot["reviewer_configuration"] = reviewer
+    validate_manifest_identity((snapshot,))
     manifest_path = args.out / "manifest.json"
     if manifest_path.exists():
         saved = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -503,7 +536,13 @@ def collect(args: argparse.Namespace) -> None:
                 "provider_calls": provider_calls(args.project, observed["session_id"]),
                 "origin": origin,
             }
-            technical, problems = evidence_status(record, args.out)
+            if reviewed_run(record) and reviewer:
+                record["reviewer_configuration"] = {
+                    **reviewer, "definition_sha256": worker_reviewer_revision(args.project),
+                }
+            technical, problems = evidence_status(
+                record, args.out, reviewer=snapshot.get("reviewer_configuration"),
+            )
             record["status"] = "FAIL" if technical == "FAIL" else "PENDING"
             record["review_needed"] = problems or ["human semantic review required"]
             with (args.out / "runs.jsonl").open("a", encoding="utf-8") as stream:

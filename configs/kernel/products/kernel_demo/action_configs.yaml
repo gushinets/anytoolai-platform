@@ -8,6 +8,8 @@ action_configs:
     action_type: text.detect_issues_by_taxonomy
     prompt_ref: kernel_demo.detect_issues.v1
     provider_policy_ref: default_fake_provider_v1
+    metadata:
+      contextual_language_review: true
 
   - action_config_id: kernel_demo.generate_report_v1
     action_type: document.generate_from_template
@@ -33,6 +35,8 @@ action_configs:
     action_type: text.compose_persuasive_text
     prompt_ref: kernel_demo.compose_persuasive_text.v1
     provider_policy_ref: default_fake_provider_v1
+    metadata:
+      contextual_language_review: true
 
   - action_config_id: kernel_demo.generate_gap_rewrites_v1
     action_type: text.generate_gap_rewrites
@@ -80,6 +84,7 @@ action_configs:
     prompt_ref: kernel_demo.detect_issues.v1
     provider_policy_ref: default_text_generation_v1
     metadata:
+      contextual_language_review: true
       atom_lab:
         atom_id: A04
         description: Находит риски, пробелы и неоднозначности по заданной таксономии.
@@ -160,6 +165,7 @@ action_configs:
     prompt_ref: kernel_demo.compose_persuasive_text.v1
     provider_policy_ref: default_text_generation_v1
     metadata:
+      contextual_language_review: true
       atom_lab:
         atom_id: A06
         description: Создаёт убедительный текст из контекста, цели, угла подачи и ограничений.

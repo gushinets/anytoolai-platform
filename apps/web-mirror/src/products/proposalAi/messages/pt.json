@@ -12,8 +12,11 @@
     "toneLegend": "Estilo da proposta",
     "required": "obrigatório",
     "languageLabel": "Idioma da proposta",
-    "languageHelp": "Não é o idioma da interface. Por padrão, a proposta é escrita no idioma da tarefa.",
+    "languageHelp": "Escolha um idioma se a tarefa for curta ou misturar idiomas. A opção automática usa o idioma identificável da tarefa.",
     "languageAuto": "Como na tarefa",
+    "profileLanguageLabel": "Idioma das lacunas de experiência",
+    "profileLanguageAuto": "Como no seu perfil",
+    "profileLanguageHelp": "Escolha um idioma se o perfil for curto. A opção automática usa o idioma identificável do perfil.",
     "counterNear": "Você está perto do limite de {max} caracteres.",
     "counterOver": "Limite de {max} caracteres excedido."
   },

@@ -65,3 +65,6 @@ schemas:
   - schema_ref: kernel.schemas.issue_detection_input_v1
     version: 1
     file_path: schemas/issue_detection_input.schema.json
+  - schema_ref: kernel.schemas.language_literal_review_output_v1
+    version: 1
+    file_path: schemas/language_literal_review_output.schema.json

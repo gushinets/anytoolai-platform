@@ -33,7 +33,7 @@ from anytoolai_platform_core.events.emitter import EventEmitter
 from anytoolai_platform_core.events.repository import EventLogRepository
 from anytoolai_platform_core.identity.repository import GuestIdentityRepository
 from anytoolai_platform_core.identity.service import GuestIdentityService
-from anytoolai_platform_core.providers.models import ReasoningEffort
+from anytoolai_platform_core.providers.models import CONTEXTUAL_REVIEW_PURPOSE, ReasoningEffort
 from anytoolai_platform_core.scenarios.checkpoints import PROCESSING_CHECKPOINT_ID
 from anytoolai_platform_core.scenarios.models import ScenarioSessionRecord, ScenarioSessionStatus
 from anytoolai_platform_core.scenarios.repository import ScenarioSessionRepository
@@ -114,6 +114,9 @@ class AtomLabRunHistoryService:
             ):
                 result = artifact.content_json
         calls, validation, transport, physical = self._repository.history_provider_calls(run)
+        generation = [
+            call for call in calls if call.metadata.get("call_purpose") != CONTEXTUAL_REVIEW_PURPOSE
+        ]
         debug = self._repository.history_debug_artifacts(run)
         error_code = job.error_code
         if error_code is None and action is not None:
@@ -152,13 +155,13 @@ class AtomLabRunHistoryService:
                 "requested_model_id": run.model_id,
                 "requested_reasoning_effort": run.reasoning_effort,
                 "response_model_id": None
-                if not calls
-                else _confirmed_response_model_id(calls[-1].metadata),
+                if not generation
+                else _confirmed_response_model_id(generation[-1].metadata),
                 "validation_attempts": validation,
                 "transport_attempts": transport,
                 "physical_calls": physical,
                 "succeeded_first_attempt": (
-                    physical == 1 and validation == 1
+                    physical == len(calls) and len(generation) == 1 and validation == 1
                     if status is AtomLabRunStatus.succeeded and physical > 0
                     else None
                 ),

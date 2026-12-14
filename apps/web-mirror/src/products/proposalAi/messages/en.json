@@ -12,8 +12,11 @@
     "toneLegend": "Proposal style",
     "required": "required",
     "languageLabel": "Proposal language",
-    "languageHelp": "Not the interface language. By default the proposal is written in the language of the task.",
+    "languageHelp": "Choose a language for short or mixed-language tasks. Auto uses the task language when identifiable.",
     "languageAuto": "Same as the task",
+    "profileLanguageLabel": "Language of experience gaps",
+    "profileLanguageAuto": "Same as your profile",
+    "profileLanguageHelp": "Choose a language for short profiles. Auto uses the profile language when identifiable.",
     "counterNear": "Approaching the limit of {max} characters.",
     "counterOver": "Over the limit of {max} characters."
   },

@@ -53,7 +53,11 @@ from anytoolai_platform_core.providers.gateway.recovery import (
     record_session_cancellation,
     replay_job_provider_events,
 )
-from anytoolai_platform_core.providers.models import ProviderCallRecord, ProviderCallStatus
+from anytoolai_platform_core.providers.models import (
+    CONTEXTUAL_REVIEW_PURPOSE,
+    ProviderCallRecord,
+    ProviderCallStatus,
+)
 from anytoolai_platform_core.providers.repository import ProviderCallRepository
 from anytoolai_platform_core.quotas.exhaustion import enqueue_exhaustion
 from anytoolai_platform_core.quotas.finalization import finalize_success, release_execution
@@ -2129,7 +2133,13 @@ def _reconstruct_missing_action_runs_from_provider_calls(
                     created_at=started_at,
                     started_at=started_at,
                     completed_at=completed_at,
-                    metadata=_reconstructed_action_run_metadata(first_call, last_call, job),
+                    metadata=_reconstructed_action_run_metadata(
+                        first_call,
+                        next((call for call in reversed(action_calls)
+                              if call.metadata.get("call_purpose") != CONTEXTUAL_REVIEW_PURPOSE),
+                             first_call),
+                        job,
+                    ),
                 )
             )
             resolved_step_id = created.step_id

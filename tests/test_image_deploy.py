@@ -266,9 +266,13 @@ def test_image_failure_does_not_start_candidate(
     monkeypatch.setattr(runner, "_build_deployment_profile", lambda *args: (0, manifest))
     monkeypatch.setattr(runner, "_prod_stack_running", lambda: True)
     lifecycle = []
-    monkeypatch.setattr(
-        runner, "_prod_quiesce_locked", lambda: lifecycle.append("drain") or (0 if drain_ok else 1)
-    )
+
+    def drain(*, resume_worker: bool) -> int:
+        assert resume_worker
+        lifecycle.append("drain")
+        return 0 if drain_ok else 1
+
+    monkeypatch.setattr(runner, "_prod_quiesce_locked", drain)
     monkeypatch.setattr(runner, "_stop_failed_prod_candidate", lambda: lifecycle.append("closed"))
     monkeypatch.setattr(
         runner,

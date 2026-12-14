@@ -867,3 +867,30 @@ def test_list_cursors_reject_long_malformed_input(app: FastAPI, path: str, curso
 
     assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert response.json()["error"]["code"] == "invalid_cursor"
+
+
+@pytest.mark.parametrize("context", [{"notes": "Hi"}, {}, {"notes": 5}])
+def test_a06_invalid_language_example_cannot_create_or_append_preset(app, context):
+    payload = _version_payload_for_atom(app, "A06")
+    example = {"context": {"notes": "Hi"}, "objective": "Request payment",
+               "constraints": {"language_source_field": "notes", "language": "en"}}
+    good = asyncio.run(_request(app, "POST", "/v1/atom-lab/presets", json={
+        **payload, "example_input": example,
+    }))
+    assert good.status_code == HTTPStatus.CREATED, good.text
+    bad = {**payload, "example_input": {
+        **example, "context": context, "constraints": {"language_source_field": "notes"},
+    }}
+    preset_id = good.json()["preset_id"]
+    for path, body in (
+        ("/v1/atom-lab/presets", bad),
+        (f"/v1/atom-lab/presets/{preset_id}/versions", {"base_version": 1, **bad}),
+    ):
+        response = asyncio.run(_request(app, "POST", path, json=body))
+        assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, response.text
+        assert response.json()["error"]["code"] == "preset_contract_invalid"
+    presets = asyncio.run(_request(app, "GET", "/v1/atom-lab/presets")).json()
+    versions = asyncio.run(_request(app, "GET", f"/v1/atom-lab/presets/{preset_id}/versions")).json()
+    assert [item["preset_id"] for item in presets["items"]] == [preset_id]
+    assert [item["version"] for item in versions["items"]] == [1]
+    assert _provider_call_count(app) == 0

@@ -246,6 +246,12 @@ bundle against the registry, then the provider adapter invokes the exact selecte
 model. It does not mutate the shared Router, substitute an alias, enable fallback, or silently drop
 model/reasoning parameters. Ordinary jobs cannot supply this override.
 
+When an Atom Lab A04 or A06 run requests language validation, admission records a hash of the
+contextual review prompt and schema. If the generated response needs adjudication, the worker
+checks those definitions and uses the run's selected model and reasoning effort. The review
+consumes one physical call from the saved action budget. The ledger records its purpose separately
+from generation, and a failed or unavailable review prevents publication.
+
 ## Client lifecycle
 
 Do not create clients, providers, models, or agents inside every `agent.run`.

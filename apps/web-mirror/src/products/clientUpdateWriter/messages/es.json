@@ -21,7 +21,10 @@
     "billingDueDate": "Fecha de vencimiento (opcional)",
     "tone": "Tono",
     "tonePlaceholder": "Seleccione un tono",
-    "billingAmountHelp": "Sé breve, por ejemplo «anticipo del 50%, $900». Indica el motivo, el importe base y el saldo en las notas de facturación."
+    "billingAmountHelp": "Sé breve, por ejemplo «anticipo del 50%, $900». Indica el motivo, el importe base y el saldo en las notas de facturación.",
+    "languageLabel": "Idioma de la solicitud",
+    "languageAuto": "Como en las notas",
+    "languageHelp": "Elige un idioma si las notas son breves o mezclan idiomas. La opción automática usa el idioma de las notas cuando se puede identificar."
   },
   "fieldNames": {
     "progressNotes": "Notas de avance",

@@ -1267,3 +1267,51 @@ def test_processing_checkpoint_does_not_override_terminal_canceled_job(config_re
     assert resolve_effective_status(session=session, job=canceled_job) is ScenarioSessionStatus.failed
     assert checkpoint_state.checkpoint_id == FAILED_CHECKPOINT_ID
     assert checkpoint_state.allowed_next_actions == ()
+
+
+@pytest.mark.parametrize("case", [
+    "valid", "missing", "malformed", "malformed_sibling", "ambiguous",
+    "wrong_step", "wrong_action", "old_version", "wrong_workflow",
+])
+def test_language_error_step_is_only_exposed_for_verified_durable_state(
+    session_factory, config_registry, case,
+):
+    scenario = config_registry.get_scenario("kernel_demo.single_action_smoke_v1")
+    workflow = config_registry.get_workflow(scenario.workflow_id)
+    step = workflow.steps[0]
+    step_state = {
+        "status": "failed",
+        "error_code": "language_source_unresolved",
+        "action_config_id": step.action_config_id,
+    }
+    steps = {step.step_id: step_state}
+    if case == "ambiguous":
+        steps["another_step"] = step_state
+    elif case == "wrong_step":
+        steps = {"unknown_step": step_state}
+    elif case == "wrong_action":
+        step_state["action_config_id"] = "unknown_action"
+    elif case == "malformed":
+        steps = {step.step_id: "failed"}
+    elif case == "malformed_sibling":
+        steps["other"] = "failed"
+    state = {} if case == "missing" else {"workflow_state": {"steps": steps}}
+    with transaction_boundary(session_factory) as session:
+        service = _runtime_service(session, config_registry=config_registry)
+        record = ScenarioSessionRecord(
+            tenant_id="anytoolai", region="default", product_id="kernel_demo",
+            frontend_id="kernel_demo_ce", scenario_id=scenario.scenario_id,
+            scenario_version=scenario.version, status=ScenarioSessionStatus.failed,
+        )
+        job = JobRecord(
+            tenant_id=record.tenant_id, region=record.region, product_id=record.product_id,
+            frontend_id=record.frontend_id, scenario_session_id=record.id,
+            workflow_id=workflow.workflow_id,
+            workflow_version=workflow.version + (case == "old_version"),
+            status=JobStatus.failed, error_code="language_source_unresolved", metadata=state,
+        )
+        if case == "wrong_workflow":
+            scenario = replace(scenario, workflow_id="other_workflow")
+        snapshot = service._snapshot_from_records(session=record, scenario=scenario, job=job)
+        assert snapshot.input_error == "language_source_unresolved"
+        assert snapshot.input_error_step_id == (step.step_id if case == "valid" else None)

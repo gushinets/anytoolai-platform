@@ -280,8 +280,10 @@ def test_prompt_uses_task_language_by_default_and_preserves_explicit_override() 
 
     assert "constraints.language" in prompt
     assert "language of `context.task_text`" in prompt
-    assert "cannot be determined" in prompt
+    assert "Unresolved short authored text requires an explicit language or more context" in prompt
+    assert "constraints.language_recovery.language" in prompt
     assert "never decides the language" in prompt
+    assert "Except for the missing-input-only recovery above" in prompt
 
 
 def test_prompt_v2_pins_the_quality_rules_from_the_qa_report() -> None:
@@ -539,7 +541,10 @@ def test_generate_input_schema_matches_the_ticket_field_contract() -> None:
     }
     assert _load_yaml("schemas.yaml")["schemas"][0]["version"] == 2
     assert schema["properties"]["tone"]["enum"] == ["neutral", "warm", "firm"]
-    assert schema["properties"]["language"]["pattern"] == "^[a-z]{2}(-[A-Z]{2})?(?!\\n)$"
+    language_schema = schema["properties"]["language"]
+    jsonschema.validate("en-US", language_schema)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate("km-KH", language_schema)
     trimmed_pattern = "^\\S([\\s\\S]*\\S)?(?!\\n)$"
     assert schema["properties"]["task_text"]["pattern"] == trimmed_pattern
     assert schema["properties"]["freelancer_positioning"]["pattern"] == trimmed_pattern

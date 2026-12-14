@@ -127,6 +127,7 @@ class ProviderRequest:
     model_addressing: ProviderModelAddressing = ProviderModelAddressing.policy_alias
     reasoning_effort: ReasoningEffort | None = None
     policy_override: ProviderPolicy | None = None
+    call_purpose: str = "generation"
 
 
 @dataclass(frozen=True)
@@ -165,6 +166,7 @@ class ResolvedProviderRequest:
     fallback_from_policy_ref: str | None = None
     model_addressing: ProviderModelAddressing = ProviderModelAddressing.policy_alias
     reasoning_effort: ReasoningEffort | None = None
+    call_purpose: str = "generation"
 
 
 @dataclass(frozen=True)
@@ -241,3 +243,6 @@ class ProviderCallRecord:
     started_at: datetime | None = None
     completed_at: datetime | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+
+
+CONTEXTUAL_REVIEW_PURPOSE = "contextual_language_review"

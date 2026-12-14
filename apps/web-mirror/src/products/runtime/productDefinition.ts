@@ -132,6 +132,8 @@ export type ProductDefinition<V extends Record<string, unknown>, R> = {
   /** Canonical per-field values for matching server rejections; must share toInput's normalization.
    * Form keys are preserved, while displayed and stored draft values remain raw. */
   normalizeValues?: (values: V) => V;
+  /** Known workflow failure steps and the form values that determine their source language. */
+  languageCorrection?: Readonly<Record<string, { field: Extract<keyof V, string>; dependsOn: readonly Extract<keyof V, string>[] }>>;
   /** Frontend-safe canonical output -> the product's result; null means unusable. */
   extractResult: (
     output: Record<string, unknown>,

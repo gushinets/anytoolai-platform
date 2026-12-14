@@ -382,15 +382,27 @@ product-owned. Code: `apps/web-mirror/src/i18n/` (library `use-intl`, imported o
 - **Validation:** shared validators return structured `FieldError` data (`required`,
   `outer_whitespace`, `max_length`, `product`), never prose; `FieldErrorMessage` renders it in the
   current locale. Backend schema validation stays authoritative.
-- **UI locale is not the generated-content language.** ProposalAI's web form has no output-language
-  input at all (ANY-521/PR #140 removed it; output language derives from `task_text`, with an
-  explicit `language` override remaining backend/schema-only for non-web callers). Client Update
-  Writer likewise exposes no `constraints.language` UI. Neither product's `toInput` ever reads the
-  UI locale, so independence holds by construction; any future output-language input must keep that
-  same rule -- changing UI locale must never change it, and vice versa.
+- **UI locale is normally independent of generated-content language.** ProposalAI has separate
+  optional proposal and experience-gap language selections (`language` and `profile_language`).
+  Auto uses the respective task and profile source; an explicit profile selection also supplies
+  the missing-task notice recovery language unless a proposal language is selected. Changing
+  UI locale changes neither selection. Client Update Writer's Prepaid Request mode has its own
+  optional request-language selection: explicit `constraints.language` wins, then identifiable authored billing
+  notes, then the submitted `ui_locale` for positively low-information notes (or English if
+  omitted). Confirmed data-only name/amount records also have no authored language evidence;
+  unresolved text or an ambiguous bare client value does not trigger the fallback. Auto does not
+  select a language for segmented sources with fewer than six authored lexical words; select a
+  language explicitly or provide more context. Unsegmented writing systems use their existing
+  strong-evidence path. Longer auto decisions remain local statistical estimates. The locale
+  is captured in the request at submission; switching the UI locale does not restart a run, mutate submitted input,
+  or translate saved output. Replay uses the original input snapshot. Explicit output languages
+  for these two products are limited to the primary language detector's supported ISO codes
+  (including Norwegian `no` as an alias), optionally with a region. Unsupported codes fail
+  scenario input validation before a run is queued. All seven UI locales remain supported.
 - **Wire values stay untranslated.** Closed-set values (`neutral|warm|firm`, mode ids, enums,
-  statuses) are sent to the backend as-is; only visible labels are translated. Prompts, schemas and
-  backend product config never depend on UI locale.
+  statuses, language codes) are sent to the backend as-is; only visible labels are translated.
+  Prompts and schemas are not selected by UI locale. The Prepaid mapping passes the locale hint
+  as an explicit fallback constraint, not as a prompt-selection rule.
 - **`@anytoolai/shared-ui` and `@anytoolai/ce-kit` stay localization-agnostic:** they take text via
   props/children and never import the host i18n layer. (`shared-ui`'s `CopyButton` still has English
   literals; web-mirror does not use it, and adopting it means passing labels.)
@@ -417,7 +429,8 @@ product-owned. Code: `apps/web-mirror/src/i18n/` (library `use-intl`, imported o
    nonempty `title` for the page shell. The shell supplies the provider and language selector;
    the completeness tests cover the new product automatically.
 5. In the product, read text with `useProductT()`, render field errors with `FieldErrorMessage`, and
-   set `messageScope` on each `ProductDefinition`. Never read the UI locale in `toInput`. The
+   set `messageScope` on each `ProductDefinition`. Keep UI locale out of `toInput` unless the
+   product contract explicitly defines a request-scoped fallback, as Prepaid Request does. The
    product's `Result` must be embedded (`ResultView embedded`, no `Card` of its own; use `h3` for
    headings inside it) and pass `secondaryAction` through to sit beside "Copy"; the first
    `textarea`/`input` of its `Fields` is what "New task" focuses.

@@ -1081,3 +1081,14 @@ def test_compose_reply_prompt_states_each_client_request_once(prompt_ref: str) -
     )
     assert "Each request appears once across the output" in prompt
     assert "A separate `call_to_action` has its own 200-character limit" in prompt
+
+
+def test_prepaid_ui_locale_is_optional_and_limited_to_interface_locales() -> None:
+    schema = _load_schema("client_update_writer.prepaid_request_input_v1")
+    payload = {"billing_context": {"notes": "Need deposit", "amount": "10"}, "tone": "neutral"}
+    jsonschema.validate(payload, schema)
+    for locale in ("en", "ru", "es", "de", "fr", "it", "pt"):
+        jsonschema.validate({**payload, "ui_locale": locale}, schema)
+    for locale in ("nl", "es-MX", "", 1):
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate({**payload, "ui_locale": locale}, schema)

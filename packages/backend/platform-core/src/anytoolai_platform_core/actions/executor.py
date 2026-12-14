@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from anytoolai_platform_core.providers.models import ProviderPolicy, ReasoningEffort
+
+if TYPE_CHECKING:
+    from anytoolai_platform_core.config.registry import PromptDefinition, SchemaDefinition
 
 
 @dataclass(frozen=True)
@@ -17,6 +21,7 @@ class RunLocalActionSettings:
     provider_policy: ProviderPolicy
     model_id: str
     reasoning_effort: ReasoningEffort | None
+    contextual_review: tuple[PromptDefinition, SchemaDefinition] | None = None
 
 
 @dataclass(frozen=True)

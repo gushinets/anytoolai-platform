@@ -1,0 +1,7 @@
+{
+  "response_json": {"decisions": [{"id": 0, "role": "uncertain"}]},
+  "input_tokens": 40,
+  "output_tokens": 12,
+  "latency_ms": 8,
+  "estimated_cost": 0.0
+}
