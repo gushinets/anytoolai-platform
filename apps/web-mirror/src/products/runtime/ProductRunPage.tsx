@@ -37,7 +37,10 @@ import { LanguageSwitcher, PORTAL_ACCOUNT_PRODUCTS_TITLES, useHostT, useProductT
 import { getClientStorage } from "./clientStorage";
 import { webBaseUrlFromProductLocation } from "../../lib/hostUrls";
 import { forgetChosenAttachSession, preferSavedOwnRun, type AttachProps } from "./attachSession";
-import { productDraftKey, readProductDraft, readProductDraftScenario, saveDraftValues, saveDraftRun, saveProductDraftScenario, clearProductDraft } from "./draftStorage";
+import {
+  clearProductDraft, productDraftKey, readProductDraft, readProductDraftScenario, saveDraftRun,
+  saveDraftValues, saveProductDraftScenario, selectRecoverableRun, type VisitRunRecovery,
+} from "./draftStorage";
 import { callSafely } from "./callSafely";
 import { ProductSelectionStatus, useProductSelection, type ProductSelection } from "./useProductSelection";
 import { isProductEnabled } from "./enabledProducts";
@@ -303,10 +306,6 @@ export function ProductRunPage<V extends Record<string, unknown>, R>(props: Prod
 }
 
 type RejectedInput<V> = Partial<Record<keyof V, { input: Partial<V>; error: FieldError }>>;
-
-type VisitRunRecovery =
-  | { kind: "unselected"; retiredIds: readonly string[] }
-  | { kind: "selected"; sessionId: string | null };
 
 /** Form-owned data that must survive a mode remount, not a fresh product visit. */
 export type VisitFormSnapshot<V> = {
@@ -613,6 +612,12 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     onVisitFormChange?.({ runRecovery: recovery });
   }
 
+  function persistDraftValues(next: V) {
+    if (draftKey === null) return;
+    saveDraftValues(draftKey, next, visitRunRecoveryRef.current);
+    saveProductDraftScenario(productId, scenarioId, draftOwner);
+  }
+
   function retireDraftRun(sessionId: string) {
     if (draftKey === null) return;
     const recovery = visitRunRecoveryRef.current;
@@ -796,10 +801,8 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     // Paid starts have one owner-bound recovery record, including unresolved requests.
     if (paid || boot.kind !== "ready" || draftKey === null || attachSessionId || resumeCheckedRef.current) return;
     resumeCheckedRef.current = true;
-    const run = readProductDraft(draftKey)?.run;
-    const recovery = visitRunRecoveryRef.current;
-    if (!run || (recovery?.kind === "selected" ? recovery.sessionId !== run.scenarioSessionId
-      : recovery?.retiredIds.includes(run.scenarioSessionId))) return;
+    const run = selectRecoverableRun(readProductDraft(draftKey)?.run, visitRunRecoveryRef.current);
+    if (!run) return;
     rememberRunRecovery({ kind: "selected", sessionId: run.scenarioSessionId });
     const input = parseStoredValues(run.input);
     if (input === null) {
@@ -1302,10 +1305,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     if (!reuseExisting) {
       setPendingStart({ prepared, input: values });
     }
-    if (paid && draftKey !== null) {
-      saveDraftValues(draftKey, values);
-      saveProductDraftScenario(productId, scenarioId, draftOwner);
-    }
+    if (paid) persistDraftValues(values);
     activeInputRef.current = values;
     // This start already created its session (only its polling failed): follow that session instead
     // of sending the start again, which an edge could answer with a 4xx that releases the key.
@@ -1525,10 +1525,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     const next = { ...values, [field]: value };
     setValues(next);
     onVisitFormChange?.({ values: next });
-    if (draftKey !== null) {
-      saveDraftValues(draftKey, next);
-      saveProductDraftScenario(productId, scenarioId, draftOwner);
-    }
+    persistDraftValues(next);
     // Previously invalid fields stay live after correction, until New task resets the form.
     setFieldErrors(liveFieldErrors(next));
   }

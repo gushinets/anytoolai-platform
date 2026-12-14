@@ -19,21 +19,20 @@ export function guestIdentityResponse(guestId = "guest_1"): Response {
   return jsonResponse(200, { guest_id: guestId });
 }
 
-export function runtimeConfigResponse(ids: ProductIds, overrides: Record<string, unknown> = {}): Response {
+export function runtimeConfigResponse(ids: ProductIds & { scenarioIds?: string[] }, overrides: Record<string, unknown> = {}): Response {
+  const scenarioIds = ids.scenarioIds ?? [ids.scenarioId];
   return jsonResponse(200, {
     product_id: ids.productId,
     frontend_ids: ["web_mirror"],
     frontends: [{ frontend_id: "web_mirror", type: "web", enabled: true }],
-    scenario_ids: [ids.scenarioId],
-    scenarios: [
-      {
-        scenario_id: ids.scenarioId,
-        version: 1,
-        allowed_next_actions: ["copy_result"],
-        input_renderer_hint: { renderer: "json_schema", schema_ref: `${ids.productId}.input_v1`, schema_version: 1 },
-        output_renderer_hint: { renderer: "json_schema", schema_ref: `${ids.productId}.output_v1`, schema_version: 1 },
-      },
-    ],
+    scenario_ids: scenarioIds,
+    scenarios: scenarioIds.map(scenarioId => ({
+      scenario_id: scenarioId,
+      version: 1,
+      allowed_next_actions: ["copy_result"],
+      input_renderer_hint: { renderer: "json_schema", schema_ref: `${ids.productId}.input_v1`, schema_version: 1 },
+      output_renderer_hint: { renderer: "json_schema", schema_ref: `${ids.productId}.output_v1`, schema_version: 1 },
+    })),
     quota_summary: {
       quota_policy_id: `${ids.productId}.guest_quota_v1`,
       unit: "scenario_run",

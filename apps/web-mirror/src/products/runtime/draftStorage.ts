@@ -5,6 +5,16 @@ const MAX_CLOCK_SKEW_MS = 60_000;
 
 export type StoredRun = { scenarioSessionId: string; input: unknown; startedAtMs?: number };
 export type StoredDraft = { values?: unknown; run?: StoredRun };
+export type VisitRunRecovery =
+  | { kind: "unselected"; retiredIds: readonly string[] }
+  | { kind: "selected"; sessionId: string | null };
+
+/** A failed cleanup can leave a retired run on disk. Apply the visit decision on both save and resume. */
+export function selectRecoverableRun(run: StoredRun | undefined, recovery?: VisitRunRecovery): StoredRun | undefined {
+  if (!run || !recovery) return run;
+  if (recovery.kind === "selected") return recovery.sessionId === run.scenarioSessionId ? run : undefined;
+  return recovery.retiredIds.includes(run.scenarioSessionId) ? undefined : run;
+}
 
 function paidDraftScope(owner: PortalOwner): string {
   return `anytoolai.paid_draft.v1.${JSON.stringify([owner.tenantId, owner.region, owner.userId])}`;
@@ -74,10 +84,9 @@ function write(key: string, draft: StoredDraft): void {
   }
 }
 
-/** Replaces `values`, keeps `run`. */
-export function saveDraftValues(key: string, values: unknown): void {
-  const current = readProductDraft(key);
-  write(key, { ...(current?.run ? { run: current.run } : {}), values });
+export function saveDraftValues(key: string, values: unknown, recovery?: VisitRunRecovery): void {
+  const run = selectRecoverableRun(readProductDraft(key)?.run, recovery);
+  write(key, run ? { values, run } : { values });
 }
 
 /** Replaces `run` (null removes it), keeps `values`. */

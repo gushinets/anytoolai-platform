@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { clearProductDraft, productDraftKey, readProductDraft, saveDraftRun, saveDraftValues, readProductDraftScenario, saveProductDraftScenario } from "../src/products/runtime/draftStorage";
+import {
+  clearProductDraft, productDraftKey, readProductDraft, readProductDraftScenario, saveDraftRun,
+  saveDraftValues, saveProductDraftScenario, selectRecoverableRun, type VisitRunRecovery,
+} from "../src/products/runtime/draftStorage";
 
 const key = productDraftKey("proposal_ai", "generate");
 const run = { scenarioSessionId: "session_1", input: { text: "accepted input" } };
@@ -10,6 +13,41 @@ afterEach(() => {
 });
 
 describe("tab draft storage", () => {
+  const selected: VisitRunRecovery = { kind: "selected", sessionId: "A" };
+  const retired: VisitRunRecovery = { kind: "unselected", retiredIds: ["A", "B"] };
+  it.each([
+    { id: undefined, recovery: selected, keep: false },
+    { id: "", recovery: undefined, keep: false },
+    { id: "A", recovery: undefined, keep: true },
+    { id: "A", recovery: { kind: "selected", sessionId: null }, keep: false },
+    { id: "A", recovery: selected, keep: true },
+    { id: "B", recovery: selected, keep: false },
+    { id: "A", recovery: retired, keep: false },
+    { id: "B", recovery: retired, keep: false },
+    { id: "C", recovery: retired, keep: true },
+  ] as const)("saves and resumes candidate $id with $recovery (keep=$keep)", ({ id, recovery, keep }) => {
+    const candidate = { ...run, scenarioSessionId: id, startedAtMs: Date.now() - 25_000 };
+    const values = { text: "  edited draft\n" };
+    window.sessionStorage.setItem(key, JSON.stringify({ v: 1, run: id === undefined ? undefined : candidate }));
+    const stored = readProductDraft(key)?.run;
+    expect(selectRecoverableRun(stored, recovery)).toBe(keep ? stored : undefined);
+    const set = vi.spyOn(Storage.prototype, "setItem");
+    const remove = vi.spyOn(Storage.prototype, "removeItem");
+    saveDraftValues(key, values, recovery);
+    expect(set).toHaveBeenCalledOnce();
+    expect(remove).not.toHaveBeenCalled();
+    expect(JSON.parse(window.sessionStorage.getItem(key)!)).toEqual({ v: 1, values, ...(keep ? { run: candidate } : {}) });
+  });
+
+  it("does not copy an older run after the accepted replacement failed to save", () => {
+    saveDraftRun(key, run);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => { throw new Error("Write blocked"); });
+    saveDraftRun(key, { scenarioSessionId: "A", input: { text: "Replacement" } });
+    expect(readProductDraft(key)?.run).toEqual(run);
+    saveDraftValues(key, { text: "Edited" }, selected);
+    expect(readProductDraft(key)).toEqual({ values: { text: "Edited" } });
+  });
+
   it("round trips the start time and keeps it when values change", () => {
     const timedRun = { ...run, startedAtMs: Date.now() - 25_000 };
     saveDraftRun(key, timedRun);

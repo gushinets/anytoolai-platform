@@ -9,6 +9,7 @@ import { MultiModeProduct } from "../src/products/shared/MultiModeProduct";
 import { productDraftKey, readProductDraft, readProductDraftScenario, saveDraftRun, saveDraftValues, saveProductDraftScenario } from "../src/products/runtime/draftStorage";
 import { testProductDefinition, TEST_PRODUCT_IDS, TEST_PRODUCT_MESSAGES_EN } from "./fixtures/testProductDefinition";
 import { resultResponse, runtimeConfigResponse, sessionResponse, startResponse } from "./fixtures/platformResponses";
+import { blockDraftRemoval, blockDraftWrites } from "./support/draftRecovery";
 import { englishForAllLocales, makeRender } from "./support/renderWithI18n";
 
 const render = makeRender(englishForAllLocales({ ...TEST_PRODUCT_MESSAGES_EN, other: TEST_PRODUCT_MESSAGES_EN.run }));
@@ -142,6 +143,67 @@ it("clears a paid form and accepted recovery on New task without affecting guest
   expect(textField().value).toBe("");
   expect(paths.some((path) => path.startsWith("/v1/scenario-sessions/"))).toBe(false);
   expect(window.sessionStorage.getItem(guestKey)).toContain("Guest draft survives");
+});
+
+it.each(["edit", "submit"])("drops a stale paid run on the next successful %s after New task", async firstSave => {
+  const { productId } = TEST_PRODUCT_IDS;
+  const key = productDraftKey(productId, definition.messageScope, owner);
+  const persistence = getPaidPersistence(createPlatformApiClient())!;
+  const isolated = [undefined, otherOwner].map(scope => productDraftKey(productId, definition.messageScope, scope));
+  for (const otherKey of isolated) saveDraftValues(otherKey, { text: "Unrelated draft" });
+  open();
+  fireEvent.change(await screen.findByLabelText("Text"), { target: { value: "Original paid task" } });
+  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  await screen.findByText("Generated result text.");
+  const saved = readProductDraft(key);
+  expect(saved?.run?.scenarioSessionId).toBe("session_1");
+
+  const removal = blockDraftRemoval(key);
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    expect(removal.mock.calls.filter(([item]) => item === key)).toHaveLength(1);
+    expect(textField().value).toBe("");
+    expect(readProductDraft(key)).toEqual(saved);
+  } finally {
+    removal.mockRestore();
+  }
+  const values = { text: "  Replacement paid task  " };
+  const writes = firstSave === "submit" ? blockDraftWrites(key, "all") : undefined;
+  try {
+    fireEvent.change(textField(), { target: { value: values.text } });
+    expect(textField().value).toBe(values.text);
+    expect(readProductDraft(key)).toEqual(writes ? saved : { values });
+  } finally {
+    writes?.mockRestore();
+  }
+
+  const next = { scenario_session_id: "session_2", result_artifact_id: "result_2" };
+  let accept!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => { accept = resolve; });
+  const respond = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation(async (url, init) => {
+    const path = new URL(typeof url === "string" ? url : url instanceof URL ? url.href : url.url).pathname;
+    if (path.endsWith("/start")) { starts.push(init!); return pending; }
+    if (path === "/v1/scenario-sessions/session_2") return sessionResponse({ ...next, scenario_id: TEST_PRODUCT_IDS.scenarioId });
+    if (path === "/v1/results/result_2") return resultResponse(TEST_PRODUCT_IDS, { ...next, output: { text: "Replacement result." } });
+    return respond(url, init);
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  try {
+    await waitFor(() => expect(starts).toHaveLength(2));
+    expect(JSON.parse(window.sessionStorage.getItem(key)!)).toEqual({ v: 1, values });
+    const idempotencyKey = new Headers(starts[1].headers).get("Idempotency-Key");
+    expect(idempotencyKey).not.toBe(new Headers(starts[0].headers).get("Idempotency-Key"));
+    expect(readPaidStartRecovery(persistence, productId)).toMatchObject({
+      kind: "pending", owner, idempotencyKey, request: { input: values },
+    });
+  } finally {
+    accept(startResponse({ scenario_session_id: next.scenario_session_id }));
+  }
+  await screen.findByText("Replacement result.");
+  expect(readProductDraft(key)).toMatchObject({ values, run: { scenarioSessionId: "session_2", input: values } });
+  expect(readPaidStartRecovery(persistence, productId)).toMatchObject({ kind: "accepted", owner, scenarioSessionId: "session_2" });
+  for (const otherKey of isolated) expect(readProductDraft(otherKey)).toEqual({ values: { text: "Unrelated draft" } });
 });
 
 it("restores own form after completed paid run and reload", async () => {

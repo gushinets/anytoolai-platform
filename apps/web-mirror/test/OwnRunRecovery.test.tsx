@@ -1,6 +1,6 @@
 import { StrictMode, type ComponentType } from "react";
 import type { PlatformApiClient } from "@anytoolai/ce-kit";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProductMessagesByLocale } from "../src/i18n";
 import { ProposalAIProduct } from "../src/products/proposalAi/ProposalAIProduct";
@@ -8,7 +8,8 @@ import { PROPOSAL_AI_MESSAGES } from "../src/products/proposalAi/messages";
 import { ClientUpdateWriterProduct } from "../src/products/clientUpdateWriter/ClientUpdateWriterProduct";
 import { CLIENT_UPDATE_WRITER_MESSAGES } from "../src/products/clientUpdateWriter/messages";
 import { useAttachSession, readAttachSessionId, type AttachProps } from "../src/products/runtime/attachSession";
-import { readProductDraft } from "../src/products/runtime/draftStorage";
+import { productDraftKey, readProductDraft } from "../src/products/runtime/draftStorage";
+import { blockDraftRemoval, expectNoRunRequests } from "./support/draftRecovery";
 import { makeRender } from "./support/renderWithI18n";
 import { errorResponse, guestIdentityResponse, idempotencyKeyOf, makeClient, makeClientWithDeferredCalls, quotaResponse,
   resultResponse, routesFor, runtimeConfigResponse, sessionResponse, startResponse } from "./fixtures/platformResponses";
@@ -20,15 +21,27 @@ const cases: Array<{
   messages: ProductMessagesByLocale;
   fields: Array<[string | RegExp, string]>;
   submit: string;
+  radio?: string;
+  replacement: string;
+  expectedValues: (text: string) => Record<string, string>;
 }> = [
   { productId: "proposal_ai", mode: "generate", Component: ProposalAIProduct, messages: PROPOSAL_AI_MESSAGES,
-    fields: [[/^Describe the task/, "Build a landing page."], [/^Your experience and strengths/, "Frontend freelancer."]], submit: "Generate proposal" },
+    fields: [[/^Describe the task/, "Write a landing page hero section for a bakery."],
+      [/^Your experience and strengths/, "Experienced copywriter for small businesses."]], submit: "Generate proposal",
+    replacement: "Write a product description for a bakery.",
+    expectedValues: taskText => ({ taskText, freelancerPositioning: "", tone: "warm", language: "auto", profileLanguage: "auto" }) },
   { productId: "client_update_writer", mode: "update", Component: ClientUpdateWriterProduct, messages: CLIENT_UPDATE_WRITER_MESSAGES,
-    fields: [["Progress notes", "The first milestone is ready."]], submit: "Write update" },
+    fields: [["Progress notes", "Homepage redesign completed and ready for review."]], submit: "Write update", radio: "Update",
+    replacement: "New task: prepare mobile layout.",
+    expectedValues: progressNotes => ({ progressNotes, tone: "neutral" }) },
   { productId: "client_update_writer", mode: "reply_draft", Component: ClientUpdateWriterProduct, messages: CLIENT_UPDATE_WRITER_MESSAGES,
-    fields: [["Client message", "Where is the invoice?"], ["Reply goal", "Confirm it was sent."]], submit: "Write reply" },
+    fields: [["Client message", "When will the design be ready?"], ["Reply goal", "Confirm Friday delivery."]],
+    submit: "Write reply", radio: "Reply Draft", replacement: "New task: what is the invoice amount?",
+    expectedValues: clientMessage => ({ clientMessage, replyGoal: "", tone: "neutral" }) },
   { productId: "client_update_writer", mode: "prepaid_request", Component: ClientUpdateWriterProduct, messages: CLIENT_UPDATE_WRITER_MESSAGES,
-    fields: [["Billing notes", "The next milestone starts Monday."], ["Amount", "500 USD"]], submit: "Write request" },
+    fields: [["Billing notes", "Deposit for the first milestone."], ["Amount", "EUR 960"]],
+    submit: "Write request", radio: "Prepaid Request", replacement: "New task: second milestone.",
+    expectedValues: billingNotes => ({ billingNotes, billingAmount: "", billingDueDate: "", tone: "neutral", language: "auto" }) },
 ];
 
 afterEach(() => {
@@ -39,11 +52,11 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
-describe.each(cases)("$productId/$mode: own start from an attached result", (scenario) => {
+describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
   const { productId, mode, Component } = scenario;
   const ids = { productId, scenarioId: `${productId}.${mode}_v1` };
   const r = routesFor(ids);
-  const draftKey = `anytoolai.product_draft.${productId}.${mode}`;
+  const draftKey = productDraftKey(productId, mode);
   const attachedRoute = "GET /v1/scenario-sessions/attached";
   const render = makeRender(scenario.messages);
 
@@ -54,8 +67,9 @@ describe.each(cases)("$productId/$mode: own start from an attached result", (sce
   }
 
   function queues() {
+    const scenarioIds = cases.filter(row => row.productId === productId).map(row => `${productId}.${row.mode}_v1`);
     return {
-      [r.RUNTIME_CONFIG]: [runtimeConfigResponse(ids)],
+      [r.RUNTIME_CONFIG]: [runtimeConfigResponse({ ...ids, scenarioIds })],
       [r.GUEST_IDENTITY]: [guestIdentityResponse()],
       [r.QUOTA]: Array.from({ length: 5 }, () => quotaResponse(ids)),
       [attachedRoute]: Array.from({ length: 2 }, () => sessionResponse({
@@ -69,6 +83,85 @@ describe.each(cases)("$productId/$mode: own start from an attached result", (sce
       [r.RESULT]: [resultResponse(ids, { output: { text: "New own result." } })],
     };
   }
+
+  function expectCleanForm(text: string) {
+    for (const [index, [label]] of scenario.fields.entries()) {
+      expect(screen.getByLabelText<HTMLInputElement>(label).value).toBe(index === 0 ? text : "");
+    }
+    if (scenario.radio) expect(screen.getByRole<HTMLInputElement>("radio", { name: scenario.radio }).checked).toBe(true);
+    const tone = scenario.radio ? "neutral" : "Warm & personable";
+    expect(screen.getByRole<HTMLInputElement>("radio", { name: tone }).checked).toBe(true);
+    if (mode === "prepaid_request") expect(screen.getByLabelText<HTMLInputElement>("Due date (optional)").value).toBe("");
+    if (mode === "generate") {
+      expect(screen.getByLabelText<HTMLSelectElement>("Proposal language").value).toBe("auto");
+      expect(screen.getByLabelText<HTMLSelectElement>("Language of experience gaps").value).toBe("auto");
+    }
+    if (mode === "prepaid_request") expect(screen.getByLabelText<HTMLSelectElement>("Request language").value).toBe("auto");
+    expect(screen.queryByText("New own result.")).toBeNull();
+    expect(screen.queryByText("Created from previous details")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  }
+
+  it.each(["healthy", "failed"])("guest New task followed by an edit and reload with %s removal", async failure => {
+    const first = makeClient(queues());
+    render(<Page client={first.client} />);
+    if (scenario.radio) {
+      await screen.findByLabelText("Progress notes");
+      fireEvent.click(screen.getByRole("radio", { name: scenario.radio }));
+    }
+    const label = scenario.fields[0]![0];
+    await screen.findByLabelText(label);
+    for (const [field, value] of scenario.fields) fireEvent.change(screen.getByLabelText(field), { target: { value } });
+    fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
+    await screen.findByText("New own result.");
+    const saved = readProductDraft(draftKey);
+    expect(saved?.run?.scenarioSessionId).toBe("session_1");
+
+    const removal = failure === "failed" ? blockDraftRemoval(draftKey) : undefined;
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "New task" }));
+      expectCleanForm("");
+      if (removal) expect(removal.mock.calls.filter(([key]) => key === draftKey)).toHaveLength(1);
+      expect(readProductDraft(draftKey)).toEqual(removal ? saved : undefined);
+    } finally {
+      removal?.mockRestore();
+    }
+
+    const text = `  ${scenario.replacement}  `;
+    fireEvent.change(screen.getByLabelText(label), { target: { value: text } });
+    expect(JSON.parse(window.sessionStorage.getItem(draftKey)!)).toEqual({ v: 1, values: scenario.expectedValues(text) });
+    cleanup();
+
+    const nextIds = { scenario_session_id: "session_2", result_artifact_id: "result_2" };
+    const nextSession = "GET /v1/scenario-sessions/session_2";
+    const nextResult = "GET /v1/results/result_2";
+    function replacementClient() {
+      return makeClient({
+        ...queues(),
+        [r.START]: [startResponse({ scenario_session_id: nextIds.scenario_session_id })],
+        [nextSession]: [sessionResponse({ ...nextIds, scenario_id: ids.scenarioId })],
+        [nextResult]: [resultResponse(ids, { ...nextIds, output: { text: "Replacement result." } })],
+      });
+    }
+    const second = replacementClient();
+    render(<Page client={second.client} />);
+    await screen.findByLabelText(label);
+    await act(async () => {});
+    expectCleanForm(text);
+    expectNoRunRequests(second.calls);
+
+    for (const [field, value] of scenario.fields.slice(1)) fireEvent.change(screen.getByLabelText(field), { target: { value } });
+    fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
+    await screen.findByText("Replacement result.");
+    expect(second.calls.filter(call => call.key.endsWith("/start"))).toHaveLength(1);
+    expect(readProductDraft(draftKey)?.run?.scenarioSessionId).toBe("session_2");
+    cleanup();
+    const third = replacementClient();
+    render(<Page client={third.client} />);
+    await screen.findByText("Replacement result.");
+    expect(third.calls.filter(call => call.key === nextSession || call.key === nextResult)).toHaveLength(2);
+    expect(third.calls.some(call => call.key === r.SESSION || call.key === r.RESULT || call.key.endsWith("/start"))).toBe(false);
+  });
 
   async function openAndFill(client: PlatformApiClient) {
     window.history.replaceState(null, "", `/products/${productId}?session=attached`);
