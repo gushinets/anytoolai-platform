@@ -54,3 +54,8 @@ prompts:
     template_path: prompts/score_match_by_rubric.v1.md
     input_variables: []
     output_schema_ref: kernel.schemas.score_match_output_v1
+  - prompt_ref: kernel_demo.language_literal_review.v1
+    version: 1
+    template_path: prompts/language_literal_review.v1.md
+    input_variables: []
+    output_schema_ref: kernel.schemas.language_literal_review_output_v1

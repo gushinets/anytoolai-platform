@@ -1564,3 +1564,81 @@ def test_pydanticai_runner_reraises_non_validation_unexpected_model_behavior(
                 validation_max_attempts=2,
             )
         )
+
+
+@pytest.mark.parametrize("kind", ["gap", "proposal", "prepaid"])
+@pytest.mark.parametrize("corrected", [True, False])
+def test_language_guard_retries_and_finalizer_rejects_exhaustion(kind: str, corrected: bool) -> None:
+    if kind == "gap":
+        action_type = "text.detect_issues_by_taxonomy"
+        action_id = "kernel_demo.detect_issues_v1"
+        validator = DetectIssuesByTaxonomyCrossValidator()
+        payload = {
+            "source_text": "The project requires experience with HubSpot CRM.",
+            "context": "I build websites for small businesses.",
+            "taxonomy": ["experience_gap"],
+            "description_language_from_context": True,
+        }
+        issue = {"category": "experience_gap", "severity": "high",
+                 "evidence": "experience with HubSpot CRM"}
+        wrong = {"issues": [{**issue, "description": "Falta experiencia con HubSpot CRM."}]}
+        right = {"issues": [{**issue, "description": "No experience with HubSpot CRM is stated."}]}
+    else:
+        action_type = "text.compose_persuasive_text"
+        action_id = "kernel_demo.compose_persuasive_text_v1"
+        validator = PersuasiveTextCrossValidator()
+        field = "task_text" if kind == "proposal" else "notes"
+        payload = {
+            "context": {field: "Please build a website for our local business."
+                        if kind == "proposal" else "Please request the deposit before starting the work."},
+            "objective": "Write a message.",
+            "constraints": {"language_source_field": field},
+        }
+        wrong = {"text": "Puedo ayudar con el proyecto y preparar una solución."}
+        right = {"text": "I can help with your project." if kind == "proposal"
+                 else "Please confirm the payment currency."}
+
+    registry = build_config_registry(CONFIG_ROOT)
+    gateway = _TwoAttemptSpyGateway(
+        json.dumps(wrong), json.dumps(right if corrected else wrong),
+    )
+    executor = StructuredLlmActionExecutor(
+        config_registry=registry,
+        provider_gateway=gateway,
+        output_cross_validators={action_type: validator},
+    )
+    base_policy = registry.get_provider_policy("default_fake_provider_v1")
+    assert base_policy is not None
+    executor._require_provider_policy = lambda _: replace(
+        base_policy,
+        retry_policy=replace(
+            base_policy.retry_policy,
+            validation=ProviderValidationRetryPolicy(
+                owner=base_policy.retry_policy.validation.owner, max_attempts=2,
+            ),
+        ),
+    )
+    request = StructuredLlmActionRequest(
+        tenant_id="tenant_demo",
+        region="eu-central",
+        product_id="kernel_demo",
+        frontend_id="kernel_demo_ce",
+        scenario_session_id="scenario_session_demo",
+        job_id="job_demo",
+        workflow_id="kernel_demo.compose_persuasive_text_v1",
+        workflow_version=1,
+        step_id="compose_persuasive_text",
+        action_run_id="action_run_demo",
+        action_config_id=action_id,
+        action_type=action_type,
+        input_payload=payload,
+    )
+    if corrected:
+        response = asyncio.run(executor.execute(request, session=object()))
+        assert response.structured_output == right
+    else:
+        with pytest.raises(StructuredOutputValidationError) as exc:
+            asyncio.run(executor.execute(request, session=object()))
+        assert exc.value.code == STRUCTURED_OUTPUT_VALIDATION_ERROR_CODE
+    assert [r.semantic_attempt_index for r in gateway.requests] == [1, 2]
+    assert any("expected_en" in str(m.content) for m in gateway.requests[1].messages)

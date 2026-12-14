@@ -15,6 +15,13 @@ model_list:
       reasoning_effort: medium
       allowed_openai_params: [reasoning_effort]
 
+  - model_name: anytoolai.language_review
+    litellm_params:
+      model: openai/gpt-6.1-terra
+      api_key: env/OPENAI_API_KEY
+      reasoning_effort: medium
+      allowed_openai_params: [reasoning_effort]
+
 router_settings:
   routing_strategy: simple-shuffle
   enable_pre_call_checks: true

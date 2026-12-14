@@ -23,7 +23,11 @@ from anytoolai_platform_core.artifacts.models import ArtifactRecord, ArtifactSta
 from anytoolai_platform_core.atom_lab.repository import AtomLabRunRepository
 from anytoolai_platform_core.atom_lab.snapshots import load_run_local_action_settings
 from anytoolai_platform_core.common.time import utc_now
-from anytoolai_platform_core.providers.models import ProviderCallRecord, ProviderCallStatus
+from anytoolai_platform_core.providers.models import (
+    CONTEXTUAL_REVIEW_PURPOSE,
+    ProviderCallRecord,
+    ProviderCallStatus,
+)
 from anytoolai_platform_core.storage.db import (
     action_runs_table,
     artifacts_table,
@@ -468,16 +472,28 @@ def test_history_reads_immutable_snapshot_and_normalized_result_after_registry_d
     assert _get(app, "/" + run.id).json() == body
 
 
-def test_history_keeps_retry_dimensions_and_provider_confirmation_distinct(app):
+@pytest.mark.parametrize(("last_purpose", "expected_transports"), [
+    ("generation", 3), (CONTEXTUAL_REVIEW_PURPOSE, 4),
+])
+def test_history_keeps_retry_dimensions_and_provider_confirmation_distinct(
+    app, last_purpose, expected_transports,
+):
     run = _start(app)
-    _runtime(app, run, calls=((1, 1), (1, 2), (2, 1), (2, 1)))
+    calls = ((1, 1), (1, 2), (2, 1), (2, 1))
+    _runtime(app, run, calls=calls)
+    # The preceding three historical rows omit a purpose.
+    with transaction_boundary(_factory(app)) as session:
+        session.execute(sa.update(provider_calls_table).where(
+            provider_calls_table.c.job_id == run.job_id,
+            provider_calls_table.c.physical_call_index == len(calls),
+        ).values(metadata={"call_purpose": last_purpose}))
     response = _get(app, "/" + run.id)
     assert response.status_code == HTTPStatus.OK, response.text
     diagnostics = response.json()["diagnostics"]
     assert {
         key: diagnostics[key]
         for key in ("validation_attempts", "transport_attempts", "physical_calls")
-    } == {"validation_attempts": 2, "transport_attempts": 3, "physical_calls": 4}
+    } == {"validation_attempts": 2, "transport_attempts": expected_transports, "physical_calls": 4}
     assert diagnostics["response_model_id"] is None
     assert diagnostics["succeeded_first_attempt"] is False
     assert [call["physical_call_index"] for call in diagnostics["provider_calls"]] == [1, 2, 3, 4]

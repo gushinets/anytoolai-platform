@@ -40,7 +40,10 @@ renderer_contract:
       field: document
       description: >-
         Ordered `sections` (id, title, content) and `summary`, built from the structured result.
-        Display only: never copied (see `copy_text`).
+        The web presenter derives the four display titles from section IDs, in the supported
+        primary subtag of the analysis language or the UI locale for absent or unsupported
+        language metadata, matching fixed body wording when reconstructed. Wire titles remain
+        canonical English. Display only: never copied (see `copy_text`).
   canonical_field_composition: >-
     Built from the structured fields only, never from `document` (ANY-616). Blocks in this
     order, separated by one blank line: (1) the brief heading, then one "<field label>: <value>"

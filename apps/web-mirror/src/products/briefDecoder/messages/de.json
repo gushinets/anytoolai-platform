@@ -39,6 +39,12 @@
     "rationale": "Warum fragen: {text}",
     "document": "Zusammenfassung"
   },
+  "documentSectionTitles": {
+    "overview": "Projektübersicht",
+    "key-details": "Wichtige Details",
+    "gaps": "Lücken und Risiken",
+    "next-steps": "Fragen an den Auftraggeber"
+  },
   "copy": {
     "questions": "Rückfragen kopieren",
     "questionsCopied": "Rückfragen kopiert",

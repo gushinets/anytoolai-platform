@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -75,6 +75,9 @@ def parse_json_object(raw: str) -> dict[str, Any]:
     return normalize_mapping(value)
 
 
+PrepareOutput = Callable[[dict[str, Any]], dict[str, Any]]
+
+
 def validate_structured_output(
     raw_text: str,
     *,
@@ -82,14 +85,21 @@ def validate_structured_output(
     requires_object: bool = True,
     schema_ref: str | None = None,
     schema_version: int | None = None,
+    prepare_output: PrepareOutput | None = None,
 ) -> StructuredOutputValidationResult:
-    return validate_structured_output_value(
+    result = validate_structured_output_value(
         parse_json_value(raw_text),
         raw_text=raw_text,
         schema=schema,
         requires_object=requires_object,
         schema_ref=schema_ref,
         schema_version=schema_version,
+    )
+    if prepare_output is None:
+        return result
+    return validate_structured_output_value(
+        prepare_output(result.normalized_output), raw_text=raw_text, schema=schema,
+        requires_object=requires_object, schema_ref=schema_ref, schema_version=schema_version,
     )
 
 

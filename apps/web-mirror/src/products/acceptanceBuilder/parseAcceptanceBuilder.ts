@@ -1,7 +1,7 @@
 import { hasAuthoredText } from "../shared/authoredText";
 import { isRecord, isStringArray, isOneOf } from "../shared/resultGuards";
 import { trimBackendWhitespace } from "../runtime/fieldValidation";
-import { composeDocument } from "./presentation";
+import { composeDocument, type WordingLanguage } from "./presentation";
 export { hasAuthoredText };
 export { composeCopyText } from "./presentation";
 
@@ -47,6 +47,10 @@ export type AcceptanceBuilderResult = {
   document: {
     sections: { title: string; content: string }[];
     summary: string;
+    // Neutral wording has no declared human language.
+    wordingLanguage?: WordingLanguage;
+    // Mixed authored summaries inherit the UI language; neutral fixed text is explicitly unknown.
+    summaryLanguage?: WordingLanguage | "";
     check?: { findings: string[]; evidence: string[]; rationale?: string };
   };
   // Present only for `check_v1`.

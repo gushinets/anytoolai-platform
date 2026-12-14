@@ -39,6 +39,12 @@
     "rationale": "Por qué preguntar: {text}",
     "document": "Documento resumen"
   },
+  "documentSectionTitles": {
+    "overview": "Resumen del proyecto",
+    "key-details": "Detalles clave",
+    "gaps": "Información faltante y riesgos",
+    "next-steps": "Preguntas para el cliente"
+  },
   "copy": {
     "questions": "Copiar preguntas",
     "questionsCopied": "Preguntas copiadas",

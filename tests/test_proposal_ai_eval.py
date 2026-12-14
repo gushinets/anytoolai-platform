@@ -451,6 +451,30 @@ def make_run(run_id: str, text: str = TEXT, attempt: int = 1, case: str = ORDER[
     }
 
 
+def test_eval_pins_both_language_choices_and_checks_gaps_independently():
+    order = {
+        **ORDER, "language": "en", "profile_language": "es-MX",
+        "freelancer_positioning": "Shopify", "result_contract": proposal_ai_eval.RESULT_CONTRACT,
+    }
+    payload = proposal_ai_eval.case_input(order)
+    schema = REPO_ROOT / proposal_ai_eval.PROMPTS.parent / "schemas/generate_input.schema.json"
+    assert set(payload) == set(json.loads(schema.read_text())["properties"])
+    assert payload["profile_language"] == "es-MX"
+    assert proposal_ai_eval.case_hash(order) != proposal_ai_eval.case_hash(
+        {**order, "profile_language": "en"}
+    )
+    run = make_run("r1", input=payload, output={"text": TEXT, "gaps": SPANISH_GAPS})
+    checks = proposal_ai_eval.formal_checks(run, order)
+    assert not checks["wrong_language"] and not checks["wrong_gaps_language"]
+    run["output"]["gaps"] = [{"description": "The profile does not mention the required skill."}]
+    assert proposal_ai_eval.formal_checks(run, order)["wrong_gaps_language"]
+    run["output"]["gaps"] = [{"description": "Shopify."}]
+    criteria = proposal_ai_eval.criteria_for(order, run)
+    assert any(c["id"] == proposal_ai_eval.LANGUAGE_CONFIRMED
+               and "text in en" in c["question"] and "description in es?" in c["question"]
+               for c in criteria)
+
+
 def decide(run: dict, answers: dict[str, str], order: dict = ORDER) -> list[dict]:
     criteria = {c["id"]: c for c in proposal_ai_eval.criteria_for(order, run)}
     return [
@@ -765,6 +789,57 @@ def test_every_part_of_the_answer_is_checked_for_its_language(tmp_path: Path, ca
     assert code == 1 and "PENDING `r0`: language-confirmed: not confirmed" in out
     code, out = run_accept(tmp_path, runs, confirmed(runs) + decide(runs[0], {"language-confirmed": "yes"}), capsys)
     assert code == 0, out
+
+
+@pytest.mark.parametrize(("setting", "locale", "description"), [
+    ("profile_language", "bg-BG", "Няма данни за опит с платформата за онлайн магазини."),
+    ("expect_gaps_language", "bg", "Няма данни за опит с платформата за онлайн магазини."),
+    ("profile_language", "ca", "No hi ha informació sobre l'experiència en el desenvolupament "
+                                 "de botigues en línia per a les petites empreses."),
+    ("profile_language", "af", "Geen ervaring met die ontwerp van webwerwe vir die maatskappy "
+                                 "word in die profiel genoem."),
+    ("profile_language", "no-NO", "Erfaring med de aktuelle verktøyene for webutvikling er ikke nevnt i profilen."),
+    ("profile_language", "el", 'Δεν δηλώνεται εμπειρία με τις πλατφόρμες "The Graph" και "The Trade Desk".'),
+    ("profile_language", "bg", "The profile does not mention this skill."),
+    ("profile_language", "el", "В профиле не указан опыт работы с этой платформой."),
+])
+def test_unmodeled_gap_language_needs_a_human_verdict(tmp_path, capsys, setting, locale, description):
+    order = {**ORDER, setting: locale}
+    run = make_run("unverified-gap", input=proposal_ai_eval.case_input(order))
+    run["output"]["gaps"] = [{"description": description}]
+    program = [{"series": run["series"], "cases": [order["id"]], "attempts": 1,
+                "min_usable": 1, "reasoning_effort": "medium"}]
+    for answer, expected in [(None, "PENDING"), ("yes", "PASS"), ("no", "FAIL")]:
+        answers = YES if answer is None else {**YES, "language-confirmed": answer}
+        code, report = run_accept(tmp_path, [run], decide(run, answers, order), capsys,
+                                  program=program, orders=[order])
+        assert report.startswith(f"# Suite t: {expected}"), report
+        assert code == (0 if expected == "PASS" else 1)
+
+
+def test_bulgarian_body_and_paragraphs_are_checked_separately_from_english_gaps():
+    order = {**ORDER, "expect_language": "bg-BG"}
+    body = "Можем да направим онлайн магазин за вашия проект и да подготвим план за работа."
+    gaps = [{"description": "The profile does not mention this skill."}]
+    checks = proposal_ai_eval.check_proposal(body, gaps, order, PROFILE_EN)
+    assert checks["language_unverified"] and not checks["wrong_language"]
+    assert not checks["wrong_gaps_language"]
+    mixed = " ".join([body] * 5) + "\n\n" + TEXT
+    checks = proposal_ai_eval.check_proposal(mixed, SPANISH_GAPS, order, PROFILE_EN)
+    assert checks["language_unverified"] and not checks["wrong_language"]
+    assert checks["wrong_gaps_language"]
+
+
+def test_gaps_without_a_target_need_confirmation_against_the_freelancer_positioning():
+    order = {k: v for k, v in ORDER.items() if k != "expect_gaps_language"}
+    order["freelancer_positioning"] = "Έχω εμπειρία στην κατασκευή ιστοσελίδων."
+    run = make_run("implicit-gap-target", input=proposal_ai_eval.case_input(order))
+    run["output"] = {"text": TEXT, "gaps": []}
+    assert not proposal_ai_eval.formal_checks(run, order)["language_unverified"]
+    run["output"]["gaps"] = [{"description": "The profile does not mention this skill."}]
+    criteria = proposal_ai_eval.criteria_for(order, run)
+    assert criteria[-1]["id"] == "language-confirmed"
+    assert "freelancer positioning language" in criteria[-1]["question"]
 
 
 def test_an_api_result_or_a_web_form_error_never_satisfies_a_web_form_group(tmp_path: Path, capsys) -> None:
@@ -1316,3 +1391,248 @@ def test_unreadable_proposal_trace_is_missing_proof(tmp_path, capsys):
         assert proposal_ai_eval.main(["accept", "--suite", str(suite)]) == 1
     out = capsys.readouterr().out
     assert out.startswith("# Suite t: PENDING") and "browser artifact unreadable" in out
+
+_GENERATION = {
+    "provider_policy_ref": "default_text_generation_v1", "gateway_model": "anytoolai.default_text",
+    "model": "gpt-6-luna", "status": "succeeded", "estimated_cost": 0.01,
+    "metadata": {"litellm": {"deployment_reasoning_effort": "high"}},
+}
+_REVIEW = {
+    "provider_policy_ref": "language_literal_review_v1",
+    "gateway_model": "anytoolai.language_review",
+    "model": "gpt-6.1-terra", "status": "succeeded", "estimated_cost": 0.02,
+    "metadata": {"call_purpose": "contextual_language_review",
+                 "litellm": {"deployment_reasoning_effort": "medium"}},
+}
+_REVIEW_CONFIG = {"provider_policy_ref": "language_literal_review_v1",
+                  "gateway_model": "anytoolai.language_review", "model": "openai/gpt-6.1-terra",
+                  "reasoning_effort": "medium", "definition_sha256": "a" * 64}
+
+
+@pytest.mark.parametrize(("calls", "confirmed"), [
+    ([_GENERATION], True),
+    ([_GENERATION, _GENERATION, _REVIEW], True),
+    ([_GENERATION, {**_GENERATION, "call_purpose": None}], True),
+    ([_GENERATION, {**_GENERATION, "gateway_model": "other-policy"}], False),
+    ([_GENERATION, {**_GENERATION, "model": "other-model"}], False),
+    ([_GENERATION, {**_GENERATION, "observed_reasoning_effort": "low"}], False),
+    ([_GENERATION, {**_GENERATION, "call_purpose": "unknown-role"}], False),
+    ([_GENERATION, {**_REVIEW, "call_purpose": "generation"}], False),
+    ([_REVIEW], False),
+    ([], False),
+])
+def test_collector_attributes_only_proven_generation_and_keeps_all_charges(calls, confirmed):
+    args = SimpleNamespace(series="test", api_url="http://local", timeout=1, compose_project="dev")
+    model = "openai/gpt-6-luna"
+    stack = {"prompt_sha256": {}, "models": {
+        "anytoolai.default_text": {"model": model, "reasoning_effort": "high"}
+    }, "reviewer_configuration": _REVIEW_CONFIG}
+    responses = [{"guest_id": "guest"}, {"scenario_session_id": "scenario_session_a"},
+                 {"status": "completed", "result_artifact_id": "out"}, {"output": {"text": TEXT}}]
+    with (
+        patch.object(proposal_ai_eval, "_request", side_effect=responses),
+        patch.object(proposal_ai_eval, "read_provider_calls", return_value=calls),
+        patch.object(proposal_ai_eval, "worker_reviewer_revision", return_value="a" * 64),
+        patch.object(proposal_ai_eval, "_git_state", return_value={}),
+    ):
+        run = proposal_ai_eval.run_once(args, ORDER, 1, stack)
+    assert run["model"] == (model if confirmed else None)
+    assert run["reasoning_effort"] == ("high" if confirmed else None)
+    assert run["provider_calls"] == calls
+    assert run["estimated_cost"] == (sum(row["estimated_cost"] for row in calls) if calls else None)
+    if _REVIEW in calls:
+        assert run["reviewer_configuration"] == _REVIEW_CONFIG
+
+
+def test_legacy_worker_without_live_profile_still_has_generation_snapshot():
+    router = {"model_list": [{"model_name": "gen", "litellm_params": {"model": "selected"}}]}
+    missing = proposal_ai_eval.subprocess.CalledProcessError(1, "cat")
+    with patch.object(proposal_ai_eval, "_docker", side_effect=[
+        "abc prompt.md", json.dumps(router), json.dumps({"provider_policies": []}), missing,
+    ]):
+        stack = proposal_ai_eval.read_stack("dev")
+    assert stack == {
+        "prompt_sha256": {"prompt.md": "abc"},
+        "models": {"gen": {"model": "selected", "reasoning_effort": None}},
+        "reviewer_configuration": None,
+    }
+
+
+def test_proposal_ledger_exports_only_needed_metadata_projections():
+    row = {"created_at": "now", "gateway_model": "review",
+           "call_purpose": "contextual_language_review",
+           "observed_reasoning_effort": "medium", "estimated_cost": 0.01}
+    with patch.object(proposal_ai_eval, "_docker", return_value=json.dumps([row])) as docker:
+        calls = proposal_ai_eval.read_provider_calls("dev", "scenario_session_a")
+    assert calls == [{key: value for key, value in row.items() if key != "created_at"}]
+    query = docker.call_args.args[-1]
+    assert "metadata ->> 'call_purpose' AS call_purpose" in query
+    assert "AS observed_reasoning_effort" in query
+
+
+@pytest.mark.parametrize(("config", "status"), [
+    (None, "PENDING"), ({**_REVIEW_CONFIG, "reasoning_effort": "wrong"}, "PENDING"),
+    ({k: v for k, v in _REVIEW_CONFIG.items() if k != "definition_sha256"}, "PENDING"),
+    (_REVIEW_CONFIG, "PASS"),
+])
+def test_proposal_judgment_requires_frozen_reviewer_proof(config, status):
+    run = make_run("reviewed", provider_calls=[_GENERATION, _REVIEW], reviewer_configuration=config)
+    approved = {c["id"]: "yes" for c in proposal_ai_eval.criteria_for(ORDER, run)}
+    verdicts = proposal_ai_eval.latest_verdicts(decide(run, approved))
+    assert proposal_ai_eval.judge_run(run, ORDER, verdicts)["status"] == status
+
+def test_worker_snapshot_retains_only_unambiguous_model_settings():
+    entries = [
+        {"model_name": "gen", "litellm_params": {"model": "one", "reasoning_effort": "high"}},
+        {"model_name": "gen", "litellm_params": {"model": "another", "reasoning_effort": "low"}},
+        {"model_name": "review", "litellm_params": {
+            "model": "reviewer", "reasoning_effort": "medium", "api_key": "private",
+        }},
+    ]
+    policies = {"provider_policies": [
+        {"provider_policy_ref": "gen-policy",
+         "metadata": {"contextual_review_policy_ref": "check"}},
+        {"provider_policy_ref": "check", "model": "review"},
+    ]}
+    profile = {"enabled_products": {"proposal_ai": {"provider_policy_ref": "gen-policy"}}}
+    with patch.object(proposal_ai_eval, "_docker", side_effect=[
+        "abc prompt.md", json.dumps({"model_list": entries}), json.dumps(policies),
+        json.dumps(profile), "a" * 64,
+    ]):
+        stack = proposal_ai_eval.read_stack("live")
+    assert stack["models"] == {"review": {"model": "reviewer", "reasoning_effort": "medium"}}
+    assert stack["reviewer_configuration"] == {
+        "provider_policy_ref": "check", "gateway_model": "review",
+        "model": "reviewer", "reasoning_effort": "medium", "definition_sha256": "a" * 64,
+    }
+
+
+@pytest.mark.parametrize(("declared", "review_efforts", "status"), [
+    (True, [None, "medium", "medium"], 0),
+    (True, [None, None, None], 0),
+    (True, [None, "high", None], 1),
+    (False, [None, "medium", "medium"], 0),
+    (False, [None, "medium", "high"], 2),
+    (False, ["high", None, "medium"], 2),
+])
+def test_accept_requires_one_reviewer_for_reviewed_runs_in_a_series(
+    tmp_path, capsys, declared, review_efforts, status,
+):
+    runs = attempts(3)
+    for run, effort in zip(runs, review_efforts, strict=True):
+        run["provider_calls"] = [{**_GENERATION, "metadata": {"reasoning_effort": "medium"}}]
+        if effort:
+            run["reviewer_configuration"] = {**_REVIEW_CONFIG, "reasoning_effort": effort}
+            run["provider_calls"].append({**_REVIEW, "metadata": {
+                "call_purpose": "contextual_language_review", "reasoning_effort": effort,
+            }})
+    plan = [{"series": "luna-medium", "cases": [ORDER["id"]], "attempts": 3, "min_usable": 3,
+             "reasoning_effort": "medium", **({"reviewer_configuration": _REVIEW_CONFIG}
+                                              if declared else {})}]
+    code, out = run_accept(tmp_path, runs, confirmed(runs), capsys, program=plan)
+    assert code == status, out
+    if status:
+        assert "reviewer" in out
+
+
+def test_reviewer_is_a_series_setting_across_proposal_program_blocks(tmp_path):
+    case = {**ORDER, "id": "another"}
+    block = {"series": "s", "cases": [ORDER["id"]], "attempts": 1, "min_usable": 1,
+             "reasoning_effort": "medium"}
+    declared = {"reviewer_configuration": _REVIEW_CONFIG}
+    path = write_suite(tmp_path, [], [], orders=[ORDER, case],
+                       program=[block, {**block, **declared, "cases": [case["id"]]}])
+    suite, orders, _, _ = proposal_ai_eval.load_suite(path)
+    groups = proposal_ai_eval.program_groups(suite, orders)
+    assert all(group["reviewer_configuration"] == _REVIEW_CONFIG for group in groups.values())
+    suite["program"][0]["reviewer_configuration"] = {**_REVIEW_CONFIG, "reasoning_effort": "high"}
+    with pytest.raises(proposal_ai_eval.SuiteError, match="two reviewer configurations"):
+        proposal_ai_eval.program_groups(suite, orders)
+    suite["program"][0]["reviewer_configuration"] = {"model": "incomplete"}
+    with pytest.raises(proposal_ai_eval.SuiteError, match="invalid reviewer_configuration"):
+        proposal_ai_eval.program_groups(suite, orders)
+
+
+@pytest.mark.parametrize(("change", "pinned_policy", "counts_as_failure"), [
+    ({}, True, True), ({"status": "timed_out"}, True, True),
+    ({"model": "unexpected_response_model"}, True, False),
+    ({"gateway_model": "alternate", "model": "alternate"}, True, False),
+    ({"provider_policy_ref": "other_policy"}, True, False),
+    ({"call_purpose": "unknown"}, True, False), ({"status": "running"}, True, False),
+    ({"observed_reasoning_effort": "high"}, True, False),
+    ({}, False, False),
+])
+def test_cli_failed_provider_attempt_is_counted_only_for_its_frozen_target(
+    tmp_path, capsys, change, pinned_policy, counts_as_failure,
+):
+    order = {**ORDER, "result_contract": proposal_ai_eval.RESULT_CONTRACT}
+    orders = tmp_path / "orders.json"
+    orders.write_text(json.dumps({"orders": [order]}), encoding="utf-8")
+    target = {"model": "openai/gpt-6-luna", "reasoning_effort": "medium"}
+    scope = {"gateway_model": "gen", "provider_policy_ref": "gen-policy"}
+    stack = {"prompt_sha256": HASHES, "models": {"gen": target, "alternate": target}}
+    if pinned_policy:
+        stack["generation_policy"] = scope
+    call = {**scope, "model": "gen", "status": "failed", "estimated_cost": None, **change}
+    out = tmp_path / "evidence.jsonl"
+    with (
+        patch.object(proposal_ai_eval, "_git_state", return_value={}),
+        patch.object(proposal_ai_eval, "read_stack", return_value=stack),
+        patch.object(proposal_ai_eval, "read_provider_calls", return_value=[call]),
+        patch.object(proposal_ai_eval, "_request", side_effect=[
+            {"guest_id": "guest"}, {"scenario_session_id": "scenario_session_a"},
+            {"status": "failed"},
+        ]),
+    ):
+        assert proposal_ai_eval.main(["run", "--api-url", "http://local", "--orders", str(orders),
+                                      "--series", "s", "--out", str(out),
+                                      "--compose-project", "dev"]) == 0
+    run, = proposal_ai_eval.read_jsonl(out)
+    assert run["runtime_status"] == "error" and run["provider_calls"] == [call]
+    assert run["model"] == (target["model"] if counts_as_failure else None)
+    plan = [{"series": "s", "channel": "api", "cases": [order["id"]], "attempts": 1,
+             "min_usable": 1, **target}]
+    code, result = run_accept(tmp_path, [run], [], capsys, program=plan, orders=[order])
+    assert code == 1
+    assert f"# Suite t: {'FAIL' if counts_as_failure else 'PENDING'}" in result
+
+
+@pytest.mark.parametrize("change", [None, "prompt", "schema"])
+def test_accept_binds_reviewed_series_to_worker_definitions(tmp_path, capsys, change):
+    from tests.support.eval_reviewer_revision import worker_revisions
+
+    before, after = worker_revisions(proposal_ai_eval, tmp_path, change)
+    runs = attempts(3)
+    for run, revision in zip(runs, [before, after, before], strict=True):
+        run["reviewer_configuration"] = {**_REVIEW_CONFIG, "definition_sha256": revision}
+        run["provider_calls"] = [
+            {**_GENERATION, "metadata": {"reasoning_effort": "medium"}}, _REVIEW,
+        ]
+    declared = {k: v for k, v in _REVIEW_CONFIG.items() if k != "definition_sha256"}
+    program = [{"series": "luna-medium", "cases": [ORDER["id"]], "attempts": 3, "min_usable": 3,
+                "reasoning_effort": "medium", "reviewer_configuration": declared}]
+    code, output = run_accept(tmp_path, runs, confirmed(runs), capsys, program=program)
+    assert code == (0 if change is None else 2), output
+
+
+@pytest.mark.parametrize(("review_change", "expected"), [
+    ({}, "PASS"), ({"gateway_model": "other"}, "PENDING"),
+    ({"observed_reasoning_effort": "low"}, "PENDING"), ({"status": "succeeded"}, "PENDING"),
+    ({"metadata": {}}, "PENDING"), ({"metadata": {"call_purpose": "generation"}}, "PENDING"),
+])
+def test_review_transport_timeout_counts_as_an_attributable_failed_attempt(tmp_path, capsys, review_change, expected):
+    runs = attempts(3)
+    failed = runs[-1]
+    failed.update(runtime_status="error", output=None, reviewer_configuration=_REVIEW_CONFIG)
+    failed["origin"]["ui_outcome"] = "error"
+    failed["provider_calls"] = [_GENERATION, {
+        **_REVIEW, "status": "timed_out", "model": _REVIEW_CONFIG["gateway_model"],
+        "metadata": {"call_purpose": "contextual_language_review",
+                     "reasoning_effort": None, "litellm": {"model_group": _REVIEW_CONFIG["gateway_model"]}},
+        **review_change,
+    }]
+    judged = proposal_ai_eval.judge_run(failed, ORDER, {})
+    assert judged["quality_failed"] == (expected == "PASS")
+    code, report = run_accept(tmp_path, runs, confirmed(runs[:2]), capsys)
+    assert code == (0 if expected == "PASS" else 1), report
+    assert f"# Suite t: {expected}" in report

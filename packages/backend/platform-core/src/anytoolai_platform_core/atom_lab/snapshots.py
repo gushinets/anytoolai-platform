@@ -11,7 +11,12 @@ from anytoolai_platform_core.atom_lab.models import (
     AtomLabRunRecord,
     is_addressable_atom_lab_model,
 )
-from anytoolai_platform_core.config.registry import ConfigRegistry
+from anytoolai_platform_core.config.contextual_review import contextual_review_definitions
+from anytoolai_platform_core.config.registry import (
+    ConfigRegistry,
+    PromptDefinition,
+    SchemaDefinition,
+)
 from anytoolai_platform_core.providers.models import (
     ProviderPolicy,
     ProviderRetryHardLimits,
@@ -77,6 +82,14 @@ def build_atom_lab_run_record(
         output_schema=output_schema,
     )
     policy_snapshot = provider_policy_to_snapshot(policy)
+    constraints = request.input_payload.get("constraints")
+    if action_config.metadata.get("contextual_language_review") is True and (
+        request.input_payload.get("description_language")
+        or request.input_payload.get("description_language_from_context")
+        or (isinstance(constraints, Mapping) and "language_source_field" in constraints)
+    ):
+        review = contextual_review_definitions(registry.prompts, registry.schemas)
+        policy_snapshot["contextual_review_definition_hash"] = _review_definition_hash(*review)
     return AtomLabRunRecord(
         tenant_id=scenario.tenant_id,
         region=scenario.region,
@@ -164,6 +177,19 @@ def load_run_local_action_settings(
         input_schema=input_schema,
         output_schema=output_schema,
     )
+    review = None
+    review_hash = record.provider_policy.get("contextual_review_definition_hash")
+    if review_hash is not None:
+        try:
+            review = contextual_review_definitions(registry.prompts, registry.schemas)
+            if _review_definition_hash(*review) != review_hash:
+                raise AtomLabSnapshotCompatibilityError()
+        except ValueError as exc:
+            raise AtomLabSnapshotCompatibilityError() from exc
+    elif "contextual_language_review" not in record.action_config_definition["metadata"]:
+        # Queued snapshots admitted before the optional adjudication step keep
+        # their original definition hash and single-generation execution path.
+        current_bundle["action_config"]["metadata"].pop("contextual_language_review", None)
     if _definition_hash(current_bundle) != record.execution_definition_hash:
         raise AtomLabSnapshotCompatibilityError()
     try:
@@ -180,7 +206,16 @@ def load_run_local_action_settings(
         provider_policy=replace(policy, model=record.model_id, fallback_policy=None),
         model_id=record.model_id,
         reasoning_effort=record.reasoning_effort,
+        contextual_review=review,
     )
+
+
+def _review_definition_hash(prompt: PromptDefinition, schema: SchemaDefinition) -> str:
+    return _definition_hash({
+        "prompt_ref": prompt.prompt_ref, "prompt_version": prompt.version, "prompt": prompt.content,
+        "schema_ref": schema.schema_ref, "schema_version": schema.version,
+        "schema": _mutable_json(schema.schema),
+    })
 
 
 def provider_policy_to_snapshot(policy: ProviderPolicy) -> dict[str, Any]:

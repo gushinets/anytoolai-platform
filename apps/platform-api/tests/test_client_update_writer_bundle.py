@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import unicodedata
 from dataclasses import replace
 from http import HTTPStatus
 from pathlib import Path
@@ -31,8 +32,18 @@ import jsonschema
 import pytest
 import sqlalchemy as sa
 from anytoolai_platform_api.bootstrap import build_runtime
+from anytoolai_platform_actions.structured_llm.contextual_review import (
+    ContextualReviewRequired,
+    require_affirmative_review,
+)
+from anytoolai_platform_actions.structured_llm.cross_validation import PersuasiveTextCrossValidator
+from anytoolai_platform_core.actions.input_validation import LanguageSourceUnresolvedError
 from anytoolai_platform_core.providers.adapters.fake import FakeProviderAdapter
-from anytoolai_platform_core.providers.models import ProviderResponse, ResolvedProviderRequest
+from anytoolai_platform_core.providers.models import (
+    CONTEXTUAL_REVIEW_PURPOSE,
+    ProviderResponse,
+    ResolvedProviderRequest,
+)
 from anytoolai_platform_core.scenarios.checkpoints import RESULT_READY_CHECKPOINT_ID
 from anytoolai_platform_core.storage.db import (
     event_log_table,
@@ -41,6 +52,7 @@ from anytoolai_platform_core.storage.db import (
     scenario_sessions_table,
 )
 from anytoolai_platform_core.storage.transactions import SessionFactory, transaction_boundary
+from anytoolai_platform_core.structured_output.errors import StructuredOutputValidationError
 from anytoolai_platform_core.structured_output.schemas import normalize_schema_mapping
 from anytoolai_platform_core.workflows.mappings import resolve_step_input
 from anytoolai_platform_core.workflows.models import JobStatus
@@ -493,7 +505,7 @@ _MODE_WEAK_INPUT_CASES = {
     "prepaid_request": (
         {
             "billing_context": {"notes": "Work is ongoing.", "amount": "the agreed amount"},
-            "tone": "neutral",
+            "tone": "neutral", "constraints": {"language": "en"},
         },
         "client_update_writer.prepaid_request_compose_persuasive_text_v1",
     ),
@@ -690,3 +702,933 @@ def test_prepaid_request_start_rejects_schema_invalid_input_before_any_job_or_qu
     with transaction_boundary(session_factory) as session:
         for table in (scenario_sessions_table, jobs_table, guest_quota_usage_table):
             assert session.execute(sa.select(sa.func.count()).select_from(table)).scalar_one() == 0
+
+
+
+@pytest.mark.parametrize(
+    ("notes", "locale", "explicit", "expected", "wrong"),
+    [
+        ("Please request the agreed deposit before starting the project.", "ru", None,
+         "Please confirm the payment currency.", "Por favor, confirme la moneda del pago."),
+        ("Please request the deposit.", "ru", "en",
+         "Please confirm the payment currency.", "Уточните валюту платежа."),
+        ("Пожалуйста, пришлите счёт.", "en", "ru",
+         "Уточните валюту платежа.", "Please confirm the payment currency."),
+        ("Por favor, envía la factura.", "en", "es",
+         "¿En qué moneda debo solicitar el pago?", "Please confirm the payment currency."),
+        ("Necesito un anticipo para empezar el proyecto de diseño.", "en", None,
+         "¿En qué moneda debo solicitar el pago?", "Please confirm the payment currency."),
+        ("asdf ;;;; 12345 !!!", "ru", None,
+         "Уточните валюту платежа.", "Please confirm the payment currency."),
+        ("15 000 eur", "ru", None,
+         "Пожалуйста, внесите предоплату в размере 15 000 EUR.",
+         "Veuillez verser un acompte de 15 000 EUR."),
+        ("15 000 rub", "ru", None,
+         "Пожалуйста, внесите предоплату в размере 15 000 RUB.",
+         "Please pay the deposit of 15 000 RUB."),
+        *[
+            (f"15 000 {code}", "ru", None,
+             f"Пожалуйста, внесите предоплату в размере 15 000 {code}.",
+             f"Please pay the deposit of 15 000 {code}.")
+            for code in ("NZD", "HKD", "TRY", "SGD", "ZAR", "IDR", "ILS", "SAR")
+        ],
+        *[
+            (f"{label} François. Please request the agreed deposit before starting the project.", "ru", None,
+             ("Please confirm the payment currency." if label == "Name:"
+              else greeting + "\n\nPlease confirm the payment currency."),
+             (greeting + "\n\nPlease confirm the payment currency." if label == "Name:"
+              else "Bonjour François,\n\nPlease confirm the payment currency."))
+            for label in ("Name:", "Client name:")
+            for greeting in ("Hello François,", "Hello, François,")
+        ],
+        ("Client: Muchas Gracias. Please confirm the payment currency.", "ru", "en",
+         "Please confirm the payment currency.", "Muchas Gracias. Please confirm the payment currency."),
+        ("Please request the deposit.", "ru", "es-MX",
+         "¿En qué moneda debo solicitar el pago?", "Please confirm the payment currency."),
+        ("asdf", None, None, "Please confirm the payment currency.", "Уточните валюту платежа."),
+    ],
+)
+def test_prepaid_real_mapping_enforces_language(notes, locale, explicit, expected, wrong) -> None:
+    registry = build_runtime(config_root=CONFIG_ROOT).config_registry
+    workflow = registry.get_workflow("client_update_writer.prepaid_request_v1")
+    assert workflow is not None
+    scenario_input = {"billing_context": {"notes": notes, "amount": "10"}, "tone": "neutral"}
+    if locale is not None:
+        scenario_input["ui_locale"] = locale
+    if explicit is not None:
+        scenario_input["constraints"] = {"language": explicit}
+    payload = resolve_step_input(
+        input_mapping=workflow.steps[0].input_mapping, scenario_input=scenario_input,
+        step_outputs={}, context={},
+    )
+    assert payload["context"] == scenario_input["billing_context"]
+    assert payload["constraints"].get("language") == explicit
+    validator = PersuasiveTextCrossValidator()
+    validator.validate(input_payload=payload, output={"text": expected})
+    with pytest.raises(StructuredOutputValidationError):
+        validator.validate(input_payload=payload, output={"text": wrong})
+
+
+def test_prepaid_historical_spanish_outputs_are_rejected() -> None:
+    suite = json.loads(
+        (REPO_ROOT / "tests/fixtures/client_update_writer_eval/dev_771_language.json").read_text(
+            encoding="utf-8",
+        )
+    )
+    case = suite["cases"][0]
+    registry = build_runtime(config_root=CONFIG_ROOT).config_registry
+    workflow = registry.get_workflow("client_update_writer.prepaid_request_v1")
+    assert workflow is not None
+    payload = resolve_step_input(
+        input_mapping=workflow.steps[0].input_mapping,
+        scenario_input={"billing_context": case["billing_context"], "tone": case["tone"]},
+        step_outputs={}, context={},
+    )
+    for text in case["historical_wrong_outputs"]:
+        with pytest.raises(StructuredOutputValidationError) as exc:
+            PersuasiveTextCrossValidator().validate(input_payload=payload, output={"text": text})
+        assert "language_mismatch:text:expected_en" in exc.value.reason
+
+
+
+@pytest.mark.parametrize("notes", [
+    "Client: Necesito un anticipo para empezar el proyecto. Amount: 100 EUR.",
+    "Total agreed payment amount: 100 EUR; Client: Necesito un anticipo para empezar el proyecto.",
+    "Client: Necesito un anticipo para empezar el proyecto de diseño, por favor: 100 EUR. Deadline: Friday.",
+])
+def test_prepaid_real_mapping_preserves_speaker_language_with_metadata(notes: str) -> None:
+    registry = build_runtime(config_root=CONFIG_ROOT).config_registry
+    workflow = registry.get_workflow("client_update_writer.prepaid_request_v1")
+    assert workflow is not None
+    payload = resolve_step_input(
+        input_mapping=workflow.steps[0].input_mapping,
+        scenario_input={
+            "billing_context": {"notes": notes, "amount": "100 EUR"},
+            "tone": "neutral", "ui_locale": "ru",
+        },
+        step_outputs={}, context={},
+    )
+    validator = PersuasiveTextCrossValidator()
+    validator.validate(
+        input_payload=payload,
+        output={"text": "Por favor, abona el anticipo para empezar el proyecto."},
+    )
+    with pytest.raises(StructuredOutputValidationError) as exc:
+        validator.validate(
+            input_payload=payload,
+            output={"text": "Please pay the deposit before the project starts."},
+        )
+    assert "language_mismatch:text:expected_es" in exc.value.reason
+
+
+
+@pytest.mark.parametrize("locale", ["km-KH", "kn-IN", "zz"])
+def test_prepaid_rejects_unsupported_locale_before_job_or_quota(
+    app: Any, request_platform_api, session_factory: SessionFactory, locale: str,
+) -> None:
+    response = asyncio.run(request_platform_api(
+        app, "POST", "/v1/products/client_update_writer/scenarios/client_update_writer.prepaid_request_v1/start",
+        json={"frontend_id": "web_mirror", "guest_id": GUEST_ID,
+              "input": {"billing_context": {"notes": "Please request the deposit.", "amount": "100 EUR"},
+                        "tone": "neutral", "constraints": {"language": locale}}},
+        request_id=REQUEST_ID,
+    ))
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert response.json()["error"]["code"] == "scenario_input_invalid"
+    with transaction_boundary(session_factory) as session:
+        for table in (scenario_sessions_table, jobs_table, guest_quota_usage_table):
+            assert session.execute(sa.select(sa.func.count()).select_from(table)).scalar_one() == 0
+
+
+
+def test_product_locale_contract_matches_installed_primary_detector() -> None:
+    from itertools import product
+    from string import ascii_lowercase
+
+    from jsonschema import Draft202012Validator
+    from lingua import Language
+
+    from anytoolai_platform_actions.structured_llm.cross_validation._language import (
+        is_supported_language,
+    )
+
+    registry = build_runtime(config_root=CONFIG_ROOT).config_registry
+    proposal = normalize_schema_mapping(registry.get_schema("proposal_ai.generate_input_v1").schema)
+    prepaid = normalize_schema_mapping(registry.get_schema("client_update_writer.prepaid_request_input_v1").schema)
+    issue = normalize_schema_mapping(
+        registry.get_schema("kernel.schemas.issue_detection_input_v1").schema
+    )
+    validators = [
+        Draft202012Validator(proposal["properties"]["language"]),
+        Draft202012Validator(proposal["properties"]["profile_language"]),
+        Draft202012Validator(prepaid["properties"]["constraints"]["properties"]["language"]),
+        Draft202012Validator(issue["properties"]["description_language"]),
+    ]
+    supported = {lang.iso_code_639_1.name.lower() for lang in Language.all()} | {"no"}
+    assert set(prepaid["properties"]["ui_locale"]["enum"]) <= supported
+    for letters in product(ascii_lowercase, repeat=2):
+        code = "".join(letters)
+        for locale in (code, code + "-US"):
+            expected = code in supported
+            assert is_supported_language(locale) == expected
+            for validator in validators:
+                assert validator.is_valid(locale) == expected, locale
+        for validator in validators:
+            assert not validator.is_valid(code + "\n")
+
+
+
+@pytest.mark.parametrize("separator", [". ", ", ", "; "])
+def test_prepaid_mapped_speaker_conflict_never_selects_longest_language(separator):
+    registry = build_runtime(config_root=CONFIG_ROOT).config_registry
+    workflow = registry.get_workflow("client_update_writer.prepaid_request_v1")
+    assert workflow is not None
+    notes = ("Client: Necesito un anticipo para empezar el proyecto de diseño" + separator
+             + "Client: Please request the agreed deposit before starting the project.")
+    payload = resolve_step_input(
+        input_mapping=workflow.steps[0].input_mapping,
+        scenario_input={"billing_context": {"notes": notes, "amount": "100 EUR"},
+                        "tone": "neutral", "ui_locale": "ru"},
+        step_outputs={}, context={},
+    )
+    validator = PersuasiveTextCrossValidator()
+    for text in ("Please confirm the payment currency.", "Por favor, confirma la moneda del pago."):
+        with pytest.raises(LanguageSourceUnresolvedError) as exc:
+            validator.validate(input_payload=payload, output={"text": text})
+        assert "language_source_unresolved:notes" in exc.value.reason
+    # An explicit user-selected output language resolves ambiguity as before.
+    payload["constraints"]["language"] = "es"
+    validator.validate(input_payload=payload,
+                       output={"text": "Por favor, confirma la moneda del pago."})
+
+
+
+@pytest.mark.parametrize(("notes", "locale", "override", "expected", "wrong"), [
+    ("Client name: Elena. Amount: 100 EUR.", "ru", None,
+     "Пожалуйста, внесите предоплату в размере 100 EUR.", "Please pay the deposit of 100 EUR."),
+    ("Amount: 100 EUR.", "ru", None,
+     "Пожалуйста, внесите предоплату в размере 100 EUR.", "Please pay the deposit of 100 EUR."),
+    ("Client name: Elena. 100 EUR.", None, None,
+     "Please pay the deposit of 100 EUR.", "Пожалуйста, внесите предоплату в размере 100 EUR."),
+    ("Client name: Elena. Amount: 100 EUR.", "ru", "es-MX",
+     "Por favor, abona el anticipo de 100 EUR.", "Please pay the deposit of 100 EUR."),
+    ("Client: Necesito un anticipo para empezar el proyecto de diseño. Amount: 100 EUR.", "ru", None,
+     "Por favor, abona el anticipo de 100 EUR.", "Please pay the deposit of 100 EUR."),
+    ("Client: Elena. Amount: 100 EUR.", "ru", "es",
+     "Por favor, abona el anticipo de 100 EUR.", "Please pay the deposit of 100 EUR."),
+])
+def test_prepaid_mapped_metadata_source_and_override(notes, locale, override, expected, wrong):
+    registry = build_runtime(config_root=CONFIG_ROOT).config_registry
+    workflow = registry.get_workflow("client_update_writer.prepaid_request_v1")
+    assert workflow is not None
+    inputs = {"billing_context": {"notes": notes, "amount": "100 EUR"}, "tone": "neutral"}
+    if locale is not None:
+        inputs["ui_locale"] = locale
+    if override:
+        inputs["constraints"] = {"language": override}
+    payload = resolve_step_input(input_mapping=workflow.steps[0].input_mapping,
+                                 scenario_input=inputs, step_outputs={}, context={})
+    validator = PersuasiveTextCrossValidator()
+    if expected == "Por favor, abona el anticipo de 100 EUR.":
+        with pytest.raises(ContextualReviewRequired) as pending:
+            validator.validate(input_payload=payload, output={"text": expected})
+        item, = pending.value.literals
+        assert (item.expected, item.fragment) == ("es", "abona el anticipo de 100 EUR")
+    else:
+        validator.validate(input_payload=payload, output={"text": expected})
+    with pytest.raises(StructuredOutputValidationError):
+        validator.validate(input_payload=payload, output={"text": wrong})
+
+
+@pytest.mark.parametrize("notes", [
+    "Client: Elena. Amount: 100 EUR.",
+    "Client: website. Amount: 100 EUR.",
+    "Client name: Elena. Amount: 100 EUR. website",
+])
+def test_prepaid_mapped_ambiguous_source_does_not_use_fallback(notes):
+    registry = build_runtime(config_root=CONFIG_ROOT).config_registry
+    workflow = registry.get_workflow("client_update_writer.prepaid_request_v1")
+    assert workflow is not None
+    payload = resolve_step_input(
+        input_mapping=workflow.steps[0].input_mapping,
+        scenario_input={"billing_context": {"notes": notes, "amount": "100 EUR"},
+                        "tone": "neutral", "ui_locale": "ru"},
+        step_outputs={}, context={},
+    )
+    with pytest.raises(LanguageSourceUnresolvedError) as exc:
+        PersuasiveTextCrossValidator().validate(
+            input_payload=payload, output={"text": "Пожалуйста, внесите предоплату."},
+        )
+    assert "language_source_unresolved:notes" in exc.value.reason
+
+
+
+@pytest.mark.parametrize(("notes", "locale", "text"), [
+    ("Client name: Elena. Amount: 100 EUR.", "ru",
+     "Здравствуйте, Elena!\n\nПожалуйста, внесите предоплату в размере 100 EUR."),
+    ("Please request payment for the agreed presentation in PDF/PPTX.", "en",
+     "Please confirm the payment for the agreed presentation: PDF/PPTX."),
+    ("Please request the agreed deposit and include this payment link: https://paypal.me/Anna.",
+     "en",
+     "Please make your payment using this link: https://paypal.me/Anna."),
+])
+def test_prepaid_neutral_language_evidence_reaches_result(
+    app: Any, request_platform_api, session_factory: SessionFactory, tmp_path: Path,
+    notes: str, locale: str, text: str,
+) -> None:
+    expected = {"text": text}
+    (tmp_path / "client_update_writer.prepaid_request_compose_persuasive_text_v1.json").write_text(
+        json.dumps({"response_json": expected, "input_tokens": 20, "output_tokens": 20,
+                    "latency_ms": 1, "estimated_cost": 0}), encoding="utf-8",
+    )
+    response = asyncio.run(request_platform_api(
+        app, "POST", "/v1/products/client_update_writer/scenarios/client_update_writer.prepaid_request_v1/start",
+        json={"frontend_id": "web_mirror", "guest_id": GUEST_ID,
+              "input": {"billing_context": {"notes": notes,
+                                            "amount": "100 EUR"},
+                        "tone": "neutral", "ui_locale": locale}},
+        request_id=REQUEST_ID,
+    ))
+    assert response.status_code == HTTPStatus.OK, response.text
+    worker = build_worker(session_factory=session_factory, config_root=CONFIG_ROOT,
+                          provider_adapters={"fake": FakeProviderAdapter(tmp_path)})
+    try:
+        processed = asyncio.run(worker.process_next_job())
+    finally:
+        worker.dispose()
+    assert processed is not None
+    assert processed.status is JobStatus.succeeded, processed.error_code
+    result = asyncio.run(request_platform_api(
+        app, "GET", f"/v1/results/{processed.result_artifact_id}", request_id=REQUEST_ID,
+    ))
+    assert result.status_code == HTTPStatus.OK
+    assert result.json()["output"] == expected
+
+
+
+@pytest.mark.parametrize(("notes", "amount", "language", "correct", "wrong"), [
+    ("Предоплата за презентацию, клиент Елена.", "15 000 RUB", "ru",
+     "Елена, пожалуйста, внесите предоплату за презентацию в размере 15 000 RUB.",
+     "Елена, ве молам платете аванс за презентацијата во износ од 15 000 RUB."),
+    ("Предоплата за презентацию.", "15 000 RUB", "ru",
+     "Пожалуйста, внесите предоплату за презентацию в размере 15 000 RUB.",
+     "Ве молам платете аванс за презентацијата во износ од 15 000 RUB."),
+    ("Предоплата за дизайн сайта.", "15 000 RUB", "ru",
+     "Пожалуйста, внесите предоплату в размере 15 000 RUB.",
+     "Моля, платете авансово сумата от 15 000 RUB."),
+    ("Request deposit.", "500 USD", "en",
+     "Please pay the 500 USD deposit.", "Per favore, versa il deposito di 500 USD."),
+    ("Перенесите сайт на Shopify", "100 EUR", "ru",
+     "Пожалуйста, внесите предоплату в размере 100 EUR.",
+     "Моля, внесете авансово плащане за прехвърлянето на сайта."),
+    ("Crea sitio en Shopify", "100 EUR", "es",
+     "Por favor, abona el anticipo para empezar el proyecto.",
+     "Please pay the deposit before we create the site."),
+    ("Design store for mobile", "100 EUR", "en",
+     "Please pay the deposit before we design the mobile store.",
+     "Betal venligst et depositum, inden vi designer butikken."),
+])
+def test_prepaid_uncertain_short_source_never_publishes_wrong_language(
+    notes, amount, language, correct, wrong,
+):
+    registry = build_runtime(config_root=CONFIG_ROOT).config_registry
+    workflow = registry.get_workflow("client_update_writer.prepaid_request_v1")
+    assert workflow is not None
+    payload = resolve_step_input(
+        input_mapping=workflow.steps[0].input_mapping,
+        scenario_input={"billing_context": {"notes": notes, "amount": amount},
+                        "tone": "warm", "ui_locale": language},
+        step_outputs={}, context={},
+    )
+    validator = PersuasiveTextCrossValidator()
+    for text in (correct, wrong):
+        with pytest.raises(LanguageSourceUnresolvedError) as exc:
+            validator.validate(input_payload=payload, output={"text": text})
+        assert "language_source_unresolved:notes" in exc.value.reason
+    payload["constraints"]["language"] = language
+    if correct.startswith("Елена,"):
+        with pytest.raises(ContextualReviewRequired) as exc:
+            validator.validate(input_payload=payload, output={"text": correct})
+        (name,) = exc.value.literals
+        assert name.fragment == "Елена" and name.source_spans
+        require_affirmative_review('{"decisions":[{"id":0,"role":"neutral_data"}]}', [name])
+    else:
+        validator.validate(input_payload=payload, output={"text": correct})
+    with pytest.raises(StructuredOutputValidationError):
+        validator.validate(input_payload=payload, output={"text": wrong})
+
+
+@pytest.mark.parametrize(("notes", "valid", "invalid"), [
+    ("Client: Muchas Gracias. Please confirm the payment currency before issuing the invoice.",
+     "Please confirm the payment currency.", "Hello Muchas Gracias,\n\nPlease confirm the payment currency."),
+    ("François, we are starting the design of your presentation.",
+     "Hello François,\n\nPlease confirm the payment currency.",
+     "Bonjour François,\n\nPlease confirm the payment currency."),
+])
+def test_prepaid_mapped_source_identity_not_generated_greeting(notes, valid, invalid):
+    registry = build_runtime(config_root=CONFIG_ROOT).config_registry
+    workflow = registry.get_workflow("client_update_writer.prepaid_request_v1")
+    assert workflow is not None
+    payload = resolve_step_input(
+        input_mapping=workflow.steps[0].input_mapping,
+        scenario_input={"billing_context": {"notes": notes, "amount": "100 EUR"}, "tone": "warm"},
+        step_outputs={}, context={},
+    )
+    validator = PersuasiveTextCrossValidator()
+    validator.validate(input_payload=payload, output={"text": valid})
+    with pytest.raises(StructuredOutputValidationError):
+        validator.validate(input_payload=payload, output={"text": invalid})
+
+
+@pytest.mark.parametrize("notes_form", ["NFC", "NFD"])
+@pytest.mark.parametrize("fact_form", ["NFC", "NFD"])
+def test_prepaid_metadata_mapping_preserves_canonical_duplicate_and_raw_context(
+    notes_form, fact_form,
+):
+    registry = build_runtime(config_root=CONFIG_ROOT).config_registry
+    workflow = registry.get_workflow("client_update_writer.prepaid_request_v1")
+    assert workflow is not None
+    billing = {
+        "notes": unicodedata.normalize(notes_form, "Due date: miércoles. Amount: 100 EUR."),
+        "due_date": unicodedata.normalize(fact_form, "miércoles"),
+        "amount": "100 EUR",
+    }
+    payload = resolve_step_input(
+        input_mapping=workflow.steps[0].input_mapping,
+        scenario_input={"billing_context": billing, "ui_locale": "ru", "tone": "neutral"},
+        step_outputs={}, context={},
+    )
+    assert payload["context"] == billing
+    assert payload["constraints"]["language_source_metadata_fields"] == ["amount", "due_date"]
+    PersuasiveTextCrossValidator().validate(
+        input_payload=payload, output={"text": "Пожалуйста, уточните условия предоплаты."},
+    )
+
+
+@pytest.mark.parametrize(
+    ("language", "format", "text", "expected"),
+    [
+        ("ru", "html", "Пожалуйста подтвердите условия оплаты.",
+         "<p>Пожалуйста подтвердите условия оплаты.</p>"),
+        ("es", "markdown", "Por favor confirme las condiciones de pago.",
+         "Por favor confirme las condiciones de pago."),
+        ("en", "html",
+         "Please confirm the payment terms.\n\n- Deposit of 100 EUR\n- Balance due Friday",
+         "<p>Please confirm the payment terms.</p>\n<ul>\n<li>Deposit of 100 EUR</li>\n"
+         "<li>Balance due Friday</li>\n</ul>"),
+        ("es", "plain_text", "Por favor, abona el anticipo de 100 EUR.",
+         "Por favor, abona el anticipo de 100 EUR."),
+        ("es", "html", "Please confirm the agreed deposit before starting the project.", None),
+        ("en", "html", "<p>Please confirm the payment currency.</p>", None),
+        (
+            "en", "html",
+            '<p lang="en" class="message primary" id="payment-request">'
+            "Please confirm the payment terms agreed for the project.</p>",
+            None,
+        ),
+        (
+            "ru", "html",
+            '<p lang="ru" style="font-weight: bold; color: red;" data-testid="payment-message">'
+            "<strong>Пожалуйста подтвердите согласованные условия оплаты.</strong></p>",
+            None,
+        ),
+        (
+            "es", "html",
+            '<p class="message">Por favor confirme las condiciones acordadas del pago.</p>',
+            None,
+        ),
+        (
+            "es", "html",
+            '<p style="color: red; content: &quot;Por favor confirme el pago.&quot;;">'
+            "Por favor confirme las condiciones acordadas del pago.</p>",
+            None,
+        ),
+        (
+            "es", "markdown",
+            '<p lang="es" class="message">'
+            "Por favor confirme las condiciones acordadas del pago.</p>",
+            None,
+        ),
+        ("es", "markdown", "**Por favor confirme las condiciones acordadas del pago.**", None),
+        (
+            "en", "html",
+            '<p title="Please confirm the agreed payment terms.">'
+            "Please confirm the payment currency.</p>"
+            "<!-- Please confirm the agreed terms before we begin. -->",
+            None,
+        ),
+        (
+            "ru", "markdown",
+            "Пожалуйста подтвердите согласованные условия оплаты.\n\n"
+            '[ref]: https://example.com "Пожалуйста подтвердите условия оплаты."',
+            None,
+        ),
+        (
+            "ru", "markdown",
+            "Пожалуйста подтвердите согласованные условия оплаты.\n\n"
+            "![`Пожалуйста подтвердите условия оплаты.`](https://example.com/icon.png)",
+            None,
+        ),
+        (
+            "en", "html",
+            "<p>Please confirm the payment currency.</p>"
+            "<!-- Por favor, confirme la moneda del pago. -->",
+            None,
+        ),
+        (
+            "en", "html",
+            '<p title="Por favor confirme la moneda del pago.">'
+            "Please confirm the payment currency.</p>",
+            None,
+        ),
+        (
+            "en", "html",
+            '<p aria-label="Por favor confirme la moneda del pago.">'
+            "Please confirm the payment currency.</p>",
+            None,
+        ),
+        (
+            "en", "html",
+            '<p data-note="Por favor confirme la moneda del pago.">'
+            "Please confirm the payment currency.</p>",
+            None,
+        ),
+        (
+            "en", "html",
+            '<p style="content: &quot;Por favor confirme la moneda del pago.&quot;;">'
+            "Please confirm the payment currency.</p>",
+            None,
+        ),
+        (
+            "en", "html",
+            '<p lang="Por favor confirme la moneda del pago.">'
+            "Please confirm the payment currency.</p>",
+            None,
+        ),
+        (
+            "en", "html",
+            '<p>Please confirm the payment currency.</p>'
+            '<img src="https://example.com/icon.png" alt="Por favor confirme la moneda del pago.">',
+            None,
+        ),
+        (
+            "en", "html",
+            "<p>Please confirm the payment currency.</p>"
+            "<template>Por favor, confirme la moneda del pago.</template>",
+            None,
+        ),
+        (
+            "en", "markdown",
+            "Please confirm the payment currency.\n\n"
+            '[ref]: https://example.com "Por favor confirme la moneda del pago."',
+            None,
+        ),
+        (
+            "en", "markdown",
+            "Please confirm the payment currency.\n\n"
+            '[ref]: https://example.com "Please confirm the currency."\n'
+            '[ref]: https://example.com "Por favor confirme la moneda del pago."',
+            None,
+        ),
+        (
+            "en", "markdown",
+            "Please confirm the payment currency.\n\n"
+            '<p lang="en" title="Por favor confirme la moneda del pago.">'
+            "Please confirm the agreed payment terms.</p>",
+            None,
+        ),
+        (
+            "en", "markdown",
+            "Please confirm the payment currency.\n\n"
+            "```text Por favor confirme la moneda del pago.\n100 EUR\n```",
+            None,
+        ),
+        (
+            "en", "markdown",
+            "Please confirm the payment currency.\n\n"
+            "[Please confirm the agreed terms](https://example.com "
+            '"Por favor confirme la moneda del pago.")',
+            None,
+        ),
+        (
+            "en", "markdown",
+            "Please confirm the payment currency.\n\n"
+            "![`Por favor confirme la moneda del pago.`](https://example.com/icon.png)",
+            None,
+        ),
+        (
+            "en", "markdown",
+            "Please confirm the payment currency.\n\n"
+            "![Please confirm the "
+            '[terms](https://example.com "Por favor confirme la moneda del pago.")]'
+            "(https://example.com/icon.png)",
+            None,
+        ),
+        (
+            "en", "html",
+            "<p>Please confirm the payment currency.</p><!-- "
+            + "".join(f"&#{ord(char)};" if char.isalpha() else char
+                      for char in "Por favor confirme la moneda del pago.")
+            + " -->",
+            None,
+        ),
+        (
+            "en", "html",
+            "<p>Please confirm the payment currency.</p><p>"
+            + "".join(f"&#{ord(char)};" if char.isalpha() else char
+                      for char in "Por favor confirme la moneda del pago.")
+            + "</p>",
+            None,
+        ),
+        (
+            "en", "html",
+            '<p style="color: rgb(0, 0, 0);">'
+            "Please confirm the payment terms agreed for the project.</p>",
+            None,
+        ),
+        (
+            "ru", "html",
+            '<p style="font-family: Arial, sans-serif; margin:0 auto; padding:12px 24px;">'
+            "Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            None,
+        ),
+        (
+            "ru", "html",
+            "<p style=\"font-family: 'Times New Roman';\">"
+            "Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            None,
+        ),
+        (
+            "es", "html",
+            "<p style=\"margin: 0 0 10px; font-family: 'Times New Roman', serif;\">"
+            "Por favor confirme las condiciones acordadas del pago.</p>",
+            None,
+        ),
+        (
+            "ru", "html",
+            "<style>p { font-family: 'Times New Roman', Arial, sans-serif; "
+            "color: rgb(0, 0, 0); }</style>"
+            "<p>Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            None,
+        ),
+        (
+            "ru", "html",
+            "<p style=\"font-family: 'Times New Roman'; content: 'Please confirm the payment';\">"
+            "Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            None,
+        ),
+        (
+            "es", "html",
+            "<p style=\"content: 'Please confirm the payment';\">"
+            "Por favor confirme las condiciones acordadas del pago.</p>",
+            None,
+        ),
+        (
+            "ru", "html",
+            '<style>p::after { content: "Please confirm the payment"; }</style>'
+            "<p>Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            None,
+        ),
+        (
+            "en", "html",
+            '<p style="/* Por favor confirme la moneda del pago. */ color: rgb(0, 0, 0);">'
+            "Please confirm the payment terms agreed for the project.</p>",
+            None,
+        ),
+        (
+            "en", "html",
+            r'''<p style="content: '\50 or favor confirme la moneda del pago.';">'''
+            "Please confirm the payment terms agreed for the project.</p>",
+            None,
+        ),
+        (
+            "ru", "html",
+            '<p style="--note: Please confirm the payment;">'
+            "Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            None,
+        ),
+        (
+            "ru", "markdown",
+            '<p style="note: Please confirm the payment;">'
+            "Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            None,
+        ),
+        (
+            "en", "html",
+            r"<style>@counter-style note { system: cyclic; symbols: x; "
+            r"suffix: Por\ favor\ confirme\ el\ pago; }</style>"
+            "<p>Please confirm the payment terms agreed for the project.</p>",
+            None,
+        ),
+        (
+            "en", "markdown",
+            '<style>@counter-style note { system: cyclic; symbols: x; '
+            'suffix: "Por favor confirme el pago"; }</style>'
+            "Please confirm the payment terms agreed for the project.",
+            None,
+        ),
+        (
+            "ru", "html",
+            "<style>@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } } "
+            "p { animation: fadeIn 1s ease-in-out; }</style>"
+            "<p>Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            None,
+        ),
+        (
+            "ru", "html",
+            "<style>@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }</style>"
+            '<p style="animation: fadeIn 1s ease-in-out;">'
+            "Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            None,
+        ),
+        (
+            "ru", "markdown",
+            "<style>@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } } "
+            "p { animation: fadeIn 1s ease-in-out; }</style>\n\n"
+            "Пожалуйста подтвердите согласованные условия оплаты.",
+            None,
+        ),
+        (
+            "ru", "html",
+            '<style>@font-face { font-family: "Brand Sans"; '
+            'src: url("https://example.com/font.woff2"); } '
+            'p { font-family: "Brand Sans", sans-serif; }</style>'
+            "<p>Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            None,
+        ),
+        (
+            "en", "html",
+            '<style>@font-face { font-family: "Brand Sans"; '
+            'src: url("https://example.com/font.woff2"); } '
+            'p { font-family: "Brand Sans", sans-serif; }</style>'
+            "<p>Please confirm the payment terms agreed for the project.</p>",
+            None,
+        ),
+        (
+            "ru", "html",
+            "<style>@font-face { font-family: Brand Sans; "
+            'src: url("https://example.com/font.woff2"); }</style>'
+            "<p style=\"font-family: 'Brand Sans', sans-serif;\">"
+            "Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            None,
+        ),
+        (
+            "ru", "html",
+            '<style>@font-face { font-family: "Please confirm the payment"; }</style>'
+            "<p>Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            None,
+        ),
+        (
+            "ru", "html",
+            "<style>p { animation: Please confirm the payment; }</style>"
+            "<p>Пожалуйста подтвердите согласованные условия оплаты.</p>",
+            None,
+        ),
+        (
+            "en", "plain_text",
+            "Hola. Please send the agreed deposit before work begins.",
+            None,
+        ),
+        (
+            "en", "plain_text",
+            "Hoi:\n\nPlease send the agreed deposit before work begins.",
+            None,
+        ),
+        (
+            "en", "plain_text",
+            "Hej. Please send the agreed deposit before work begins.",
+            None,
+        ),
+        (
+            "en", "plain_text",
+            "Merhaba:\n\nPlease send the agreed deposit before work begins.",
+            None,
+        ),
+        (
+            "en", "plain_text",
+            "Please confirm the payment currency; merci.",
+            None,
+        ),
+        (
+            "en", "plain_text",
+            "Please confirm the payment currency, Danke, before Friday.",
+            None,
+        ),
+        (
+            "en", "plain_text",
+            "Please confirm the payment currency — Danke.",
+            None,
+        ),
+    ],
+)
+def test_prepaid_publishes_only_backend_formatted_paragraphs_and_lists(
+    app, request_platform_api, session_factory, tmp_path, language, format, text, expected,
+):
+    payload = {
+        "billing_context": {
+            "notes": "Please request the agreed deposit before starting the project.",
+            "amount": "100 EUR",
+        },
+        "tone": "neutral",
+        "constraints": {"language": language, "output_format": format},
+    }
+    _assert_prepaid_workflow_delivery(app, request_platform_api, session_factory, tmp_path,
+                                      payload, text, expected)
+
+
+@pytest.mark.parametrize("below_limit", [False, True], ids=["exact-fit", "one-over"])
+def test_prepaid_html_preserves_clause_numbers_within_delivery_limit(
+    app, request_platform_api, session_factory, tmp_path, below_limit,
+):
+    intro = "Please follow agreement clauses 1 and 3."
+    deposit = "Please pay the 15 000 RUB deposit before work starts."
+    balance = "Please pay the balance after we deliver the final PDF and PPTX."
+    text = f"{intro}\n\n1. {deposit}\n3. {balance}"
+    html = f'<p>{intro}</p>\n<ol>\n<li>{deposit}</li>\n<li value="3">{balance}</li>\n</ol>'
+    limit = len(html) - 1 if below_limit else len(html)
+    assert len(html.replace(' value="3"', "")) < limit
+    payload = {
+        "billing_context": {"notes": text, "amount": "15 000 RUB"},
+        "tone": "neutral",
+        "constraints": {"language": "en", "output_format": "html", "max_length": limit},
+    }
+    _assert_prepaid_workflow_delivery(app, request_platform_api, session_factory, tmp_path,
+                                      payload, text, None if below_limit else html)
+
+
+def _assert_prepaid_workflow_delivery(
+    app, request_platform_api, session_factory, tmp_path, payload, text, expected,
+):
+    response = asyncio.run(request_platform_api(
+        app, "POST",
+        "/v1/products/client_update_writer/scenarios/client_update_writer.prepaid_request_v1/start",
+        json={"frontend_id": "web_mirror", "guest_id": GUEST_ID, "input": payload},
+        request_id=REQUEST_ID,
+    ))
+    assert response.status_code == HTTPStatus.OK, response.text
+    fixture = tmp_path / "client_update_writer.prepaid_request_compose_persuasive_text_v1.json"
+    fixture.write_text(json.dumps({
+        "response_json": {"text": text}, "input_tokens": 20, "output_tokens": 20,
+        "latency_ms": 1, "estimated_cost": 0,
+    }, ensure_ascii=False), encoding="utf-8")
+    class DeliveryAdapter(FakeProviderAdapter):
+        async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:
+            if request.call_purpose != CONTEXTUAL_REVIEW_PURPOSE:
+                return await super().complete(request)
+            items = json.loads(request.prompt.split("Evidence JSON:\n", 1)[1])["items"]
+            confirmed = {("en", "Deposit of 100 EUR"), ("es", "abona el anticipo de 100 EUR")}
+            decisions = [
+                {"id": item["id"], "role": "expected_language"
+                 if (item["expected"], item["fragment"]) in confirmed else "uncertain"}
+                for item in items
+            ]
+            return ProviderResponse(
+                provider_policy_ref=request.provider_policy_ref, provider=request.provider,
+                model=request.model, output_text=json.dumps({"decisions": decisions}),
+            )
+
+    worker = build_worker(
+        session_factory=session_factory, config_registry=app.state.runtime.config_registry,
+        provider_adapters={"fake": DeliveryAdapter(tmp_path)},
+    )
+    try:
+        processed = asyncio.run(worker.process_next_job())
+    finally:
+        worker.dispose()
+    assert processed is not None and processed.id == response.json()["job_id"]
+    if expected is None:
+        assert processed.status is JobStatus.failed
+        assert processed.error_code == "structured_output_validation_failed"
+        assert processed.result_artifact_id is None
+        return
+    assert processed.status is JobStatus.succeeded, processed.error_code
+    result = asyncio.run(request_platform_api(
+        app, "GET", f"/v1/results/{processed.result_artifact_id}", request_id=REQUEST_ID,
+    ))
+    assert result.status_code == HTTPStatus.OK
+    assert result.json()["output"]["text"] == expected
+
+
+@pytest.mark.parametrize("corrected", [True, False])
+@pytest.mark.parametrize("delivery_format", ["html", "markdown"])
+def test_prepaid_retries_length_after_backend_formatting(
+    app, request_platform_api, session_factory, corrected, delivery_format,
+):
+    if delivery_format == "html":
+        short = "Please confirm the agreed payment terms for research & development."
+        long = f"{short} {short} Research & development."
+        serialized = "<p>" + short.replace("&", "&amp;") + "</p>"
+        serialized_long = "<p>" + long.replace("&", "&amp;") + "</p>"
+    else:
+        short = r"Please check C:\work\billing and confirm the agreed deposit before work starts."
+        long = f"{short} {short}"
+        serialized = short.replace("\\", "\\\\")
+        serialized_long = long.replace("\\", "\\\\")
+    limit = 160
+    assert len(long) <= limit < len(serialized_long)
+    response = asyncio.run(request_platform_api(
+        app, "POST",
+        "/v1/products/client_update_writer/scenarios/client_update_writer.prepaid_request_v1/start",
+        json={"frontend_id": "web_mirror", "guest_id": GUEST_ID, "input": {
+            "billing_context": {"notes": short, "amount": "100 EUR"}, "tone": "neutral",
+            "constraints": {"language": "en", "output_format": delivery_format, "max_length": limit},
+        }}, request_id=REQUEST_ID,
+    ))
+    assert response.status_code == HTTPStatus.OK, response.text
+    started = response.json()
+
+    final_attempt = 2
+
+    class LengthAdapter(FakeProviderAdapter):
+        async def complete(self, request: ResolvedProviderRequest) -> ProviderResponse:
+            prompt_input = json.loads(request.prompt.rsplit("\n\nInput payload:\n", 1)[1])
+            assert prompt_input["constraints"]["format"] == "plain_text"
+            body = long
+            if request.semantic_attempt_index == final_attempt:
+                assert "text_exceeds_constraints_length" in str(request.messages)
+                if corrected:
+                    body = short
+            return ProviderResponse(
+                provider_policy_ref=request.provider_policy_ref, provider=request.provider,
+                model=request.model, output_text=json.dumps({"text": body}),
+            )
+
+    registry = app.state.runtime.config_registry
+    policy = registry.get_provider_policy("default_fake_provider_v1")
+    retry = policy.retry_policy
+    worker = build_worker(
+        session_factory=session_factory,
+        config_registry=replace(registry, provider_policies={
+            **registry.provider_policies,
+            policy.provider_policy_ref: replace(policy, retry_policy=replace(
+                retry, validation=replace(retry.validation, max_attempts=2),
+                hard_limits=replace(retry.hard_limits, max_physical_provider_calls_per_action=2),
+            )),
+        }),
+        provider_adapters={"fake": LengthAdapter(FIXTURE_ROOT)},
+    )
+    try:
+        job = asyncio.run(worker.process_next_job())
+    finally:
+        worker.dispose()
+    assert job.id == started["job_id"]
+    with transaction_boundary(session_factory) as session:
+        _, calls, artifacts, _ = read_execution_rows(
+            session, job_id=job.id, scenario_session_id=started["scenario_session_id"],
+        )
+    assert sorted(call["semantic_attempt_index"] for call in calls) == [1, 2]
+    if not corrected:
+        assert job.status is JobStatus.failed
+        assert job.result_artifact_id is None
+        return
+    assert job.status is JobStatus.succeeded
+    expected = {"text": serialized}
+    assert [a["content_json"] for a in artifacts if a["artifact_type"] == "structured_output"] == [
+        expected, expected,
+    ]
+    for _ in range(2):
+        result = asyncio.run(request_platform_api(
+            app, "GET", f"/v1/results/{job.result_artifact_id}", request_id=REQUEST_ID,
+        ))
+        assert result.status_code == HTTPStatus.OK
+        assert result.json()["output"] == expected

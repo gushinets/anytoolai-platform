@@ -152,3 +152,102 @@ test.describe("Client Update Writer web product (Update mode)", () => {
     await expect(page.getByText(weakInputText)).toBeVisible();
   });
 });
+
+
+test.describe("Prepaid Request language contract", () => {
+  test.beforeEach(async ({ page, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.goto(PRODUCT_URL);
+    await page.locator("#ui-language").selectOption("ru");
+    await page.locator('label:has(input[name="client-update-writer-mode"][value="prepaid_request"])').click();
+  });
+
+  test("Russian UI forwards locale but English notes and validated Copy stay English", async ({ page }) => {
+    const notes = "The approved design phase wraps up this week; phase 2 starts next.";
+    await page.locator("#client-update-writer-billing-notes").fill(notes);
+    await page.locator("#client-update-writer-billing-amount").fill("$500");
+    await page.locator("#client-update-writer-billing-due-date").fill("Friday");
+    const post = page.waitForRequest(request => request.method() === "POST" && START_ROUTE_PATTERN.test(request.url()));
+    await page.getByRole("button", { name: "Написать запрос" }).click();
+    expect(((await post).postDataJSON() as { input: unknown }).input).toEqual({
+      billing_context: { notes, amount: "$500", due_date: "Friday" },
+      tone: "neutral",
+      ui_locale: "ru",
+    });
+    const fixture = JSON.parse(readFileSync(join(
+      import.meta.dirname,
+      "../../../../tests/fixtures/provider/fake_provider_outputs/client_update_writer.prepaid_request_compose_persuasive_text_v1.json",
+    ), "utf8")) as { response_json: { text: string } };
+    const expected = fixture.response_json.text;
+    await expect(page.getByText(expected, { exact: true })).toBeVisible({ timeout: 30_000 });
+    await page.getByRole("button", { name: "Скопировать" }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(expected);
+  });
+
+  test("short billing notes fail in Auto and recover with an explicit request language", async ({ page }) => {
+    const notes = "Request deposit.";
+    const starts = trackScenarioStarts(page, START_ROUTE_PATTERN);
+    const submit = page.getByRole("button", { name: "Написать запрос" });
+    await page.locator("#client-update-writer-billing-notes").fill(notes);
+    await page.locator("#client-update-writer-billing-amount").fill("$500");
+    await submit.click();
+    await expect(page.getByText("Не удалось определить язык. Выберите язык результата или добавьте больше контекста, затем отправьте запрос снова.")).toBeVisible({ timeout: 30_000 });
+    await expect(submit).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Скопировать" })).toHaveCount(0);
+    await expect(page.locator("#client-update-writer-billing-notes")).toHaveValue(notes);
+    const language = page.getByLabel("Язык запроса");
+    await expect(language).toHaveAttribute("aria-invalid", "true");
+    await page.locator('label[for="client-update-writer-tone-warm"]').click();
+    await expect(submit).toBeDisabled();
+    await page.locator('label[for="client-update-writer-tone-neutral"]').click();
+    await page.locator("#client-update-writer-billing-amount").fill("$600");
+    await expect(submit).toBeEnabled();
+    await page.locator("#client-update-writer-billing-amount").fill("$500");
+    await expect(submit).toBeDisabled();
+    await page.locator("#client-update-writer-billing-due-date").fill("Friday");
+    await expect(submit).toBeEnabled();
+    await page.locator("#client-update-writer-billing-due-date").fill("");
+    await expect(submit).toBeDisabled();
+    await page.locator('label:has(input[name="client-update-writer-mode"][value="update"])').click();
+    await page.locator('label:has(input[name="client-update-writer-mode"][value="prepaid_request"])').click();
+    await expect(language).toHaveAttribute("aria-invalid", "true");
+    await expect(submit).toBeDisabled();
+    expect(starts).toHaveLength(1);
+    await language.selectOption("en");
+    const post = page.waitForRequest(request => request.method() === "POST" && START_ROUTE_PATTERN.test(request.url()));
+    await submit.click();
+    expect(((await post).postDataJSON() as { input: unknown }).input).toEqual({
+      billing_context: { notes, amount: "$500" },
+      tone: "neutral", ui_locale: "ru", constraints: { language: "en" },
+    });
+    await expect(page.getByRole("button", { name: "Скопировать" })).toBeVisible({ timeout: 30_000 });
+  });
+
+  test("required field controls and wrong-language S8 fake result never become copyable", async ({ page }) => {
+    const starts = trackScenarioStarts(page, START_ROUTE_PATTERN);
+    const submit = page.getByRole("button", { name: "Написать запрос" });
+    const notes = page.locator("#client-update-writer-billing-notes");
+    const amount = page.locator("#client-update-writer-billing-amount");
+    await amount.fill("10");
+    await submit.click();
+    await expect(page.getByText("Заметки по оплате: обязательное поле.")).toBeVisible();
+    await notes.fill("asdf ;;;; 12345 !!!");
+    await amount.fill("");
+    await submit.click();
+    await expect(page.getByText("Сумма: обязательное поле.")).toBeVisible();
+    expect(starts).toHaveLength(0);
+
+    await amount.fill("10");
+    const post = page.waitForRequest(request => request.method() === "POST" && START_ROUTE_PATTERN.test(request.url()));
+    await submit.click();
+    expect(((await post).postDataJSON() as { input: unknown }).input).toEqual({
+      billing_context: { notes: "asdf ;;;; 12345 !!!", amount: "10" },
+      tone: "neutral",
+      ui_locale: "ru",
+    });
+    // The fixture always returns English. The worker must reject it rather than render/copy it.
+    await expect(page.getByText("При написании запроса что-то пошло не так. Пожалуйста, попробуйте ещё раз.")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("button", { name: "Скопировать" })).toHaveCount(0);
+    expect(starts).toHaveLength(1);
+  });
+});

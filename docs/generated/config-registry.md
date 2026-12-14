@@ -17,6 +17,8 @@ Canonical source: configs/kernel via ConfigLoader.
 |---|---|---|---|---|---|---|---|---|
 | default_fake_provider_v1 | fake | fake-json-v1 | 0.0 | 30 | hard_limits.max_physical_provider_calls_per_action=1, transport.litellm_num_retries_per_attempt=0, transport.max_attempts=1, transport.owner=fake_adapter, validation.max_attempts=1, validation.owner=pydanticai | none | json_schema | 1 |
 | default_text_generation_v1 | litellm | anytoolai.default_text | 1.0 | 60 | hard_limits.max_physical_provider_calls_per_action=4, transport.litellm_num_retries_per_attempt=0, transport.max_attempts=2, transport.owner=litellm, validation.max_attempts=2, validation.owner=pydanticai | none | json_schema | 1 |
+| language_literal_review_fake_v1 | fake | fake-json-v1 | 0.0 | 30 | hard_limits.max_physical_provider_calls_per_action=2, transport.litellm_num_retries_per_attempt=0, transport.max_attempts=1, transport.owner=fake_adapter, validation.max_attempts=1, validation.owner=pydanticai | none | json_schema | 1 |
+| language_literal_review_v1 | litellm | anytoolai.language_review | 1.0 | 60 | hard_limits.max_physical_provider_calls_per_action=5, transport.litellm_num_retries_per_attempt=0, transport.max_attempts=1, transport.owner=litellm, validation.max_attempts=1, validation.owner=pydanticai | none | json_schema | 1 |
 | sol_text_generation_v1 | litellm | anytoolai.sol_text | 1.0 | 60 | hard_limits.max_physical_provider_calls_per_action=4, transport.litellm_num_retries_per_attempt=0, transport.max_attempts=2, transport.owner=litellm, validation.max_attempts=2, validation.owner=pydanticai | none | json_schema | 1 |
 
 ## Action definitions
@@ -168,6 +170,7 @@ Canonical source: configs/kernel via ConfigLoader.
 - kernel_demo.generate_clarifying_questions.v1
 - kernel_demo.generate_gap_rewrites.v1
 - kernel_demo.generate_report.v1
+- kernel_demo.language_literal_review.v1
 - kernel_demo.score_match_by_rubric.v1
 - kernel_demo.score_multidimensional_axes.v1
 - kernel_demo.synthesize_angle.v1
@@ -190,6 +193,7 @@ Canonical source: configs/kernel via ConfigLoader.
 - kernel.schemas.generate_questions_output_v1
 - kernel.schemas.issue_detection_input_v1
 - kernel.schemas.issue_detection_output_v1
+- kernel.schemas.language_literal_review_output_v1
 - kernel.schemas.score_match_input_v1
 - kernel.schemas.score_match_output_v1
 - kernel.schemas.score_multidim_input_v1

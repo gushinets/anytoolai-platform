@@ -3,10 +3,10 @@
 import type { ChangeEvent } from "react";
 import type { PlatformApiClient } from "@anytoolai/ce-kit";
 import type { AttachProps } from "../runtime/attachSession";
-import { Select, TextArea as CanonicalTextArea } from "@anytoolai/shared-ui";
+import { TextArea as CanonicalTextArea } from "@anytoolai/shared-ui";
 import { FieldErrorMessage } from "../../components/FieldErrorMessage";
 import { ResultView } from "../../components/ResultView";
-import { LOCALES, LOCALE_NAMES, useProductT, type Locale } from "../../i18n";
+import { useProductT } from "../../i18n";
 import { ProductRunPage } from "../runtime/ProductRunPage";
 import { isOneOf, isRecord } from "../shared/resultGuards";
 import {
@@ -18,6 +18,7 @@ import {
 } from "../runtime/fieldValidation";
 import type { ProductDefinition, ProductFieldsProps, ProductResultProps, ProductRunEvent } from "../runtime/productDefinition";
 import { ExampleDisclosure } from "../shared/ExampleDisclosure";
+import { AUTO_LANGUAGE, isOutputLanguage, OutputLanguageField, type OutputLanguage } from "../shared/OutputLanguageField";
 import styles from "./ProposalAIProduct.module.css";
 
 // Product-owned tone UI with three visible radio choices. Values stay the untranslated wire
@@ -33,24 +34,21 @@ const COUNTER_THRESHOLD = 3500;
 
 // "auto" = the language of the task (nothing is sent); any other value is a locale code the
 // backend takes as `language`. It is the language of the proposal, not of the interface.
-const AUTO_LANGUAGE = "auto";
-type ProposalLanguage = typeof AUTO_LANGUAGE | Locale;
-
 export type ProposalAIValues = {
   taskText: string;
   freelancerPositioning: string;
   tone: Tone;
-  language: ProposalLanguage;
+  language: OutputLanguage;
+  profileLanguage: OutputLanguage;
 };
 
-const EMPTY_VALUES: ProposalAIValues = { taskText: "", freelancerPositioning: "", tone: "warm", language: AUTO_LANGUAGE };
+const EMPTY_VALUES: ProposalAIValues = {
+  taskText: "", freelancerPositioning: "", tone: "warm",
+  language: AUTO_LANGUAGE, profileLanguage: AUTO_LANGUAGE,
+};
 
 function isTone(value: unknown): value is Tone {
   return typeof value === "string" && (TONE_VALUES as readonly string[]).includes(value);
-}
-
-function isProposalLanguage(value: unknown): value is ProposalLanguage {
-  return value === AUTO_LANGUAGE || (typeof value === "string" && (LOCALES as readonly string[]).includes(value));
 }
 
 function parseDraftValues(raw: unknown): ProposalAIValues | null {
@@ -60,7 +58,8 @@ function parseDraftValues(raw: unknown): ProposalAIValues | null {
     taskText: typeof value.taskText === "string" ? value.taskText : EMPTY_VALUES.taskText,
     freelancerPositioning: typeof value.freelancerPositioning === "string" ? value.freelancerPositioning : EMPTY_VALUES.freelancerPositioning,
     tone: isTone(value.tone) ? value.tone : EMPTY_VALUES.tone,
-    language: isProposalLanguage(value.language) ? value.language : EMPTY_VALUES.language,
+    language: isOutputLanguage(value.language) ? value.language : EMPTY_VALUES.language,
+    profileLanguage: isOutputLanguage(value.profileLanguage) ? value.profileLanguage : AUTO_LANGUAGE,
   };
 }
 
@@ -92,14 +91,16 @@ function parseInputValues(input: unknown): ProposalAIValues | null {
   if (
     !isRecord(input) || input.result_contract !== RESULT_CONTRACT ||
     typeof input.task_text !== "string" || typeof input.freelancer_positioning !== "string" ||
-    !isTone(input.tone) || (input.language !== undefined && (!isProposalLanguage(input.language) || input.language === AUTO_LANGUAGE)) ||
-    Object.keys(input).some(key => !["result_contract", "task_text", "freelancer_positioning", "tone", "language"].includes(key))
+    !isTone(input.tone) || (input.language !== undefined && (!isOutputLanguage(input.language) || input.language === AUTO_LANGUAGE)) ||
+    (input.profile_language !== undefined && (!isOutputLanguage(input.profile_language) || input.profile_language === AUTO_LANGUAGE)) ||
+    Object.keys(input).some(key => !["result_contract", "task_text", "freelancer_positioning", "tone", "language", "profile_language"].includes(key))
   ) return null;
   const values = normalizeValues({
     taskText: input.task_text,
     freelancerPositioning: input.freelancer_positioning,
     tone: input.tone,
     language: input.language ?? AUTO_LANGUAGE,
+    profileLanguage: input.profile_language ?? AUTO_LANGUAGE,
   });
   return Object.keys(validate(values)).length === 0 ? values : null;
 }
@@ -261,26 +262,14 @@ function ProposalAIFields({ values, errors, disabled, onChange }: ProductFieldsP
         />
       </div>
 
-      <div className={styles.fieldGroup}>
-        <label htmlFor="proposal-ai-language">{t("fields.languageLabel")}</label>
-        <Select
-          id="proposal-ai-language"
-          value={values.language}
-          onChange={(event: ChangeEvent<HTMLSelectElement>) => onChange("language", event.target.value as ProposalLanguage)}
-          disabled={disabled}
-          aria-describedby="proposal-ai-language-help"
-        >
-          <option value={AUTO_LANGUAGE}>{t("fields.languageAuto")}</option>
-          {LOCALES.map((code) => (
-            <option key={code} value={code}>
-              {LOCALE_NAMES[code]}
-            </option>
-          ))}
-        </Select>
-        <p id="proposal-ai-language-help" className={styles.help}>
-          {t("fields.languageHelp")}
-        </p>
-      </div>
+      <OutputLanguageField id="proposal-ai-language" label={t("fields.languageLabel")}
+        autoLabel={t("fields.languageAuto")} help={t("fields.languageHelp")}
+        value={values.language} error={errors.language} errorClassName={styles.error} disabled={disabled} onChange={value => onChange("language", value)}
+        className={styles.fieldGroup} helpClassName={styles.help} />
+      <OutputLanguageField id="proposal-ai-profile-language" label={t("fields.profileLanguageLabel")}
+        autoLabel={t("fields.profileLanguageAuto")} help={t("fields.profileLanguageHelp")}
+        value={values.profileLanguage} error={errors.profileLanguage} errorClassName={styles.error} disabled={disabled} onChange={value => onChange("profileLanguage", value)}
+        className={styles.fieldGroup} helpClassName={styles.help} />
 
       <fieldset className={styles.toneGroup} role="radiogroup">
         <legend className={styles.legend}>{t("fields.toneLegend")}</legend>
@@ -323,6 +312,10 @@ export const proposalAiDefinition: ProductDefinition<ProposalAIValues, ProposalA
   draft: { parseValues: parseDraftValues },
   validate,
   normalizeValues,
+  languageCorrection: {
+    detect_gaps: { field: "profileLanguage", dependsOn: ["taskText", "freelancerPositioning", "profileLanguage"] },
+    compose_persuasive_text: { field: "language", dependsOn: ["taskText", "freelancerPositioning", "language", "profileLanguage"] },
+  },
   parseInputValues,
   recoverLegacyInput,
   toInput: (values) => {
@@ -334,6 +327,7 @@ export const proposalAiDefinition: ProductDefinition<ProposalAIValues, ProposalA
       tone: normalized.tone,
       // Sent only when chosen: without it the backend writes in the language of the task.
       ...(normalized.language === AUTO_LANGUAGE ? {} : { language: normalized.language }),
+      ...(normalized.profileLanguage === AUTO_LANGUAGE ? {} : { profile_language: normalized.profileLanguage }),
     };
   },
   extractResult,

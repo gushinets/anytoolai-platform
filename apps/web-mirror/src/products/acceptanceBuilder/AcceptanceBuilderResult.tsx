@@ -14,12 +14,12 @@ export function AcceptanceBuilderResultView({
   secondaryAction,
 }: ProductResultProps<AcceptanceBuilderResult>) {
   const t = useProductT();
-  const { check, sections, summary } = result.document;
+  const { check, sections, summary, wordingLanguage, summaryLanguage } = result.document;
   return (
     <div className={styles.result}>
       {check ? (
         <>
-          <p className={styles.label} lang={result.analysisLanguage}>{summary}</p>
+          <p className={styles.label} lang={summaryLanguage}>{summary}</p>
           {check.findings.length > 0 ? (
             <ul className={styles.findings} lang={result.analysisLanguage}>
               {check.findings.map((line) => <li key={line}>{line}</li>)}
@@ -35,10 +35,10 @@ export function AcceptanceBuilderResultView({
             {check.evidence.map((line) => <p key={line} className={styles.content}>{line}</p>)}
             {check.rationale ? <p className={styles.content}>{check.rationale}</p> : null}
           </div>
-        ) : <p className={styles.content}>{summary}</p>}
+        ) : <p className={styles.content} lang={summaryLanguage}>{summary}</p>}
         {sections.map((section, index) => (
           <div key={index}>
-            <div className={styles.label}>{section.title}</div>
+            <div className={styles.label} lang={wordingLanguage ?? ""}>{section.title}</div>
             <div className={styles.content}>{section.content}</div>
           </div>
         ))}

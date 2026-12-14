@@ -39,6 +39,12 @@
     "rationale": "Pourquoi la poser : {text}",
     "document": "Document de synthèse"
   },
+  "documentSectionTitles": {
+    "overview": "Vue d’ensemble du projet",
+    "key-details": "Détails clés",
+    "gaps": "Informations manquantes et risques",
+    "next-steps": "Questions à poser"
+  },
   "copy": {
     "questions": "Copier les questions",
     "questionsCopied": "Questions copiées",

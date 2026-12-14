@@ -1,6 +1,31 @@
 from __future__ import annotations
 
-from typing import Any, Mapping, Protocol
+from collections.abc import Mapping
+from typing import Any, Protocol
+
+from anytoolai_platform_core.common.errors import PlatformError
+
+LANGUAGE_SOURCE_UNRESOLVED = "language_source_unresolved"
+
+
+class ActionInputValidationError(PlatformError):
+    """A caller-correctable action input error, not a generation retry."""
+
+    def __init__(
+        self, message: str = "Action input validation failed.", *,
+        code: str = "action_input_validation_failed",
+    ) -> None:
+        super().__init__(code, message)
+
+
+class LanguageSourceUnresolvedError(ActionInputValidationError):
+    """The input needs a language choice or more context, not a provider retry."""
+
+    def __init__(self, field: str) -> None:
+        super().__init__(
+            "Choose a language or provide more context.", code=LANGUAGE_SOURCE_UNRESOLVED,
+        )
+        self.reason = f"{LANGUAGE_SOURCE_UNRESOLVED}:{field}"
 
 
 class ActionInputValidator(Protocol):

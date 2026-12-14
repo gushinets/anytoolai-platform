@@ -2676,6 +2676,29 @@
             ],
             "title": "Current Checkpoint Id"
           },
+          "input_error": {
+            "anyOf": [
+              {
+                "const": "language_source_unresolved",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Error"
+          },
+          "input_error_step_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Error Step Id"
+          },
           "job_id": {
             "anyOf": [
               {

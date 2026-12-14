@@ -538,6 +538,11 @@ class AtomLabRunRepository:
                 provider_calls_table.c.action_run_id,
                 provider_calls_table.c.semantic_attempt_index,
                 provider_calls_table.c.transport_attempt_index,
+                # A contextual review has its own transport attempts inside
+                # the same generation validation attempt. Older rows are generation.
+                sa.func.coalesce(
+                    provider_calls_table.c.metadata["call_purpose"].as_string(), "generation",
+                ),
             )
             .where(*scope)
             .distinct()

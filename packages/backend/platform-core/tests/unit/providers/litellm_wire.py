@@ -14,7 +14,11 @@ from openai import AsyncOpenAI
 
 
 def wire_adapter(
-    config_root: Path, bodies: list[dict[str, object]], *, status_code: int = 200
+    config_root: Path,
+    bodies: list[dict[str, object]],
+    *,
+    status_code: int = 200,
+    usage: dict[str, object] | None = None,
 ) -> LiteLLMProviderAdapter:
     """The real adapter over the real LiteLLM SDK and the shipped router config, with only the HTTP
     transport mocked: every request body LiteLLM puts on the wire is appended to `bodies`, so a
@@ -22,6 +26,7 @@ def wire_adapter(
     The router config's `env/OPENAI_API_KEY` must be set by the caller."""
 
     def handle(request: httpx.Request) -> httpx.Response:
+        assert "____stainless_override_cast_to" not in request.headers
         body = json.loads(request.content)
         bodies.append(body)
         if status_code != 200:
@@ -40,7 +45,11 @@ def wire_adapter(
                         "message": {"role": "assistant", "content": '{"ok":true}'},
                     }
                 ],
-                "usage": {"prompt_tokens": 12, "completion_tokens": 4, "total_tokens": 16},
+                "usage": (
+                    {"prompt_tokens": 12, "completion_tokens": 4, "total_tokens": 16}
+                    if usage is None
+                    else usage
+                ),
             },
         )
 

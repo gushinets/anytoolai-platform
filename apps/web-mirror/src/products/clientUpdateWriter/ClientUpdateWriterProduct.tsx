@@ -1,12 +1,13 @@
 "use client";
 
-import type { ChangeEvent } from "react";
+import { useMemo, type ChangeEvent } from "react";
 import type { PlatformApiClient } from "@anytoolai/ce-kit";
 import type { AttachProps } from "../runtime/attachSession";
 import { Input, TextArea } from "@anytoolai/shared-ui";
 import { FieldErrorMessage } from "../../components/FieldErrorMessage";
 import { ResultView } from "../../components/ResultView";
-import { useProductT } from "../../i18n";
+import { useLocale, useProductT } from "../../i18n";
+import { useLatest } from "../runtime/useLatest";
 import {
   collectFieldErrors,
   optionalBackendTrimmedFieldError,
@@ -19,6 +20,7 @@ import { MultiModeProduct } from "../shared/MultiModeProduct";
 import { isRecord } from "../shared/resultGuards";
 import { isTone, TONE_OPTIONS, type Tone } from "../shared/tone";
 import { ExampleDisclosure } from "../shared/ExampleDisclosure";
+import { AUTO_LANGUAGE, isOutputLanguage, OutputLanguageField, type OutputLanguage } from "../shared/OutputLanguageField";
 import styles from "./ClientUpdateWriterProduct.module.css";
 
 const PRODUCT_ID = "client_update_writer";
@@ -273,7 +275,10 @@ export const replyDraftDefinition: ProductDefinition<ReplyDraftValues, ClientUpd
 
 // ---- Prepaid Request mode: billing_context{notes,amount,due_date?} + tone -> ...prepaid_request_input_v1 ----
 
-type PrepaidRequestValues = { billingNotes: string; billingAmount: string; billingDueDate: string; tone: Tone | "" };
+type PrepaidRequestValues = {
+  billingNotes: string; billingAmount: string; billingDueDate: string;
+  tone: Tone | ""; language: OutputLanguage;
+};
 
 function normalizePrepaidRequest(values: PrepaidRequestValues): PrepaidRequestValues {
   return {
@@ -347,6 +352,10 @@ function PrepaidRequestFields({ values, errors, disabled, onChange }: ProductFie
         />
         <FieldErrorMessage id="client-update-writer-billing-due-date-error" className={styles.error} error={errors.billingDueDate} label={t("fieldNames.billingDueDate")} />
       </div>
+      <OutputLanguageField id="client-update-writer-prepaid-language" label={t("fields.languageLabel")}
+        autoLabel={t("fields.languageAuto")} help={t("fields.languageHelp")}
+        value={values.language} error={errors.language} errorClassName={styles.error} disabled={disabled} onChange={value => onChange("language", value)}
+        className={styles.fieldGroup} helpClassName={styles.help} />
       <ToneField value={values.tone} error={errors.tone} disabled={disabled} onChange={(tone) => onChange("tone", tone)} />
     </>
   );
@@ -357,28 +366,35 @@ export const prepaidRequestDefinition: ProductDefinition<PrepaidRequestValues, C
   scenarioId: "client_update_writer.prepaid_request_v1",
   outputSchema: { schemaRef: "kernel.schemas.compose_reply_output_v1", schemaVersion: 1 },
   messageScope: "prepaid_request",
-  emptyValues: { billingNotes: "", billingAmount: "", billingDueDate: "", tone: "neutral" },
+  emptyValues: { billingNotes: "", billingAmount: "", billingDueDate: "", tone: "neutral", language: AUTO_LANGUAGE },
   draft: {
     parseValues: (raw) => isRecord(raw) ? {
       billingNotes: typeof raw.billingNotes === "string" ? raw.billingNotes : "",
       billingAmount: typeof raw.billingAmount === "string" ? raw.billingAmount : "",
       billingDueDate: typeof raw.billingDueDate === "string" ? raw.billingDueDate : "",
       tone: typeof raw.tone === "string" && isTone(raw.tone) ? raw.tone : "neutral",
+      language: isOutputLanguage(raw.language) ? raw.language : AUTO_LANGUAGE,
     } : null,
   },
   validate: validatePrepaidRequest,
   normalizeValues: normalizePrepaidRequest,
+  languageCorrection: {
+    compose_persuasive_text: { field: "language", dependsOn: ["billingNotes", "language", "billingAmount", "billingDueDate"] },
+  },
   parseInputValues: (input) => {
     if (!isRecord(input) || !isRecord(input.billing_context) ||
         typeof input.tone !== "string" || !isTone(input.tone)) return null;
     const { notes, amount, due_date: dueDate } = input.billing_context;
     if (typeof notes !== "string" || typeof amount !== "string" ||
         (dueDate !== undefined && typeof dueDate !== "string")) return null;
-    const values = { billingNotes: notes, billingAmount: amount, billingDueDate: dueDate ?? "", tone: input.tone };
+    const language = isRecord(input.constraints) ? input.constraints.language : undefined;
+    if (language !== undefined && (!isOutputLanguage(language) || language === AUTO_LANGUAGE)) return null;
+    const values: PrepaidRequestValues = { billingNotes: notes, billingAmount: amount, billingDueDate: dueDate ?? "",
+      tone: input.tone, language: language ?? AUTO_LANGUAGE };
     return Object.keys(validatePrepaidRequest(values)).length === 0 ? values : null;
   },
   toInput: (values) => {
-    const { billingNotes, billingAmount, billingDueDate, tone } = normalizePrepaidRequest(values);
+    const { billingNotes, billingAmount, billingDueDate, tone, language } = normalizePrepaidRequest(values);
     return {
       billing_context: {
         notes: billingNotes,
@@ -386,6 +402,7 @@ export const prepaidRequestDefinition: ProductDefinition<PrepaidRequestValues, C
         ...(billingDueDate ? { due_date: billingDueDate } : {}),
       },
       tone,
+      ...(language === AUTO_LANGUAGE ? {} : { constraints: { language } }),
     };
   },
   extractResult: extractComposeReplyResult,
@@ -402,6 +419,16 @@ export type ClientUpdateWriterProductProps = AttachProps & {
 /** One `ProductDefinition` per mode; the mode selector and its run-safety rules are `MultiModeProduct`. */
 export function ClientUpdateWriterProduct({ client, onEvent, visitId, ...attach }: ClientUpdateWriterProductProps) {
   const t = useProductT();
+  const { locale } = useLocale();
+  const localeRef = useLatest(locale);
+  // Keep definition identity stable so a locale switch does not restart the form runtime.
+  const localizedPrepaidDefinition = useMemo(() => ({
+    ...prepaidRequestDefinition,
+    toInput: (values: PrepaidRequestValues) => ({
+      ...prepaidRequestDefinition.toInput(values),
+      ui_locale: localeRef.current,
+    }),
+  }), [localeRef]);
   return (
     <MultiModeProduct
       client={client}
@@ -414,7 +441,7 @@ export function ClientUpdateWriterProduct({ client, onEvent, visitId, ...attach 
       modes={[
         { id: "update", label: t("modes.update"), definition: updateDefinition },
         { id: "reply_draft", label: t("modes.reply_draft"), definition: replyDraftDefinition },
-        { id: "prepaid_request", label: t("modes.prepaid_request"), definition: prepaidRequestDefinition },
+        { id: "prepaid_request", label: t("modes.prepaid_request"), definition: localizedPrepaidDefinition },
       ]}
     />
   );

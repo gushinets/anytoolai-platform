@@ -21,7 +21,10 @@
     "billingDueDate": "Data de vencimento (opcional)",
     "tone": "Tom",
     "tonePlaceholder": "Selecione um tom",
-    "billingAmountHelp": "Seja breve, por exemplo “adiantamento de 50%, $900”. Coloque o motivo, o valor base e o saldo nas notas de cobrança."
+    "billingAmountHelp": "Seja breve, por exemplo “adiantamento de 50%, $900”. Coloque o motivo, o valor base e o saldo nas notas de cobrança.",
+    "languageLabel": "Idioma do pedido",
+    "languageAuto": "Como nas notas",
+    "languageHelp": "Escolha um idioma se as notas forem curtas ou misturarem idiomas. A opção automática usa o idioma identificável das notas."
   },
   "fieldNames": {
     "progressNotes": "Notas de progresso",
