@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { countEvents, expectCorrelatedRun, overrideFailedSession, overrideResult, trackScenarioStarts, withDb } from "@anytoolai/smoke-support";
+import { countEvents, expectCorrelatedRun, overrideResult, trackScenarioStarts, withDb } from "@anytoolai/smoke-support";
 
 const BASE = process.env.WEB_MIRROR_BASE_URL ?? "http://localhost:3600";
 const PRODUCT = `${BASE}/products/send_ready`;
@@ -9,6 +9,7 @@ const API = `${BASE}/v1/products/send_ready`;
 const DIAGNOSE = "send_ready.diagnose_v1";
 const REWRITE = "send_ready.rewrite_v1";
 const DRAFT = "You ignored my message.\nPlease confirm.";
+const DIAGNOSIS_TIMEOUT_MS = 30_000;
 const TWO_RUN_TIMEOUT_MS = 150_000;
 const WEAK_DRAFT = "Can you help?";
 const GAP = "Specify what the recipient should confirm.";
@@ -136,16 +137,27 @@ test("real two-run journey: canonical artifacts, checkpoint, explicit rewrite, c
   await expect(page.getByLabel("Your draft")).toBeFocused();
   expect(starts).toHaveLength(2);
 });
-test("short draft reaches the diagnosis POST (intercepted start)", async ({ page }) => {
-  // The default fake provider quotes the long draft. Do not enqueue an incompatible job.
-  const path = `/scenarios/${DIAGNOSE}/start`;
-  await page.route(`**${path}`, (route) => route.fulfill({
-    status: 422, json: { error: { code: "scenario_input_invalid", message: "Controlled rejection", request_id: "weak_input" } },
-  }));
+test("real weak draft retains the input when the worker rejects unrelated evidence", async ({ page }) => {
+  // The default fake provider quotes DRAFT. The worker must reject those quotes for WEAK_DRAFT.
+  const starts = trackScenarioStarts(page);
   await page.goto(PRODUCT);
-  const started = page.waitForRequest((req) => req.method() === "POST" && req.url().endsWith(path));
+  const started = page.waitForResponse((r) => r.url().endsWith(`/scenarios/${DIAGNOSE}/start`) && r.request().method() === "POST");
   await fillAndCheck(page, WEAK_DRAFT);
-  expect((await started).postDataJSON()).toMatchObject({ input: { source_text: WEAK_DRAFT } });
+  const start = await started;
+  expect(start.ok()).toBe(true);
+  expect(start.request().postDataJSON()).toMatchObject({ input: { source_text: WEAK_DRAFT } });
+  const { scenario_session_id, job_id } = await start.json() as { scenario_session_id: string; job_id: string };
+  await expect(page.getByText("Could not check the draft. Please try again.")).toBeVisible({ timeout: DIAGNOSIS_TIMEOUT_MS });
+  await expect(page.getByLabel("Your draft")).toHaveValue(WEAK_DRAFT);
+  await expect(page.getByRole("radio")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Confirm improvement" })).toHaveCount(0);
+  expect(starts).toHaveLength(1);
+  const jobs = await withDb(async (db) => (await db.query<{ status: string; error_code: string | null; result_artifact_id: string | null }>(
+    "SELECT status, error_code, result_artifact_id FROM platform.jobs WHERE scenario_session_id = $1 AND id = $2",
+    [scenario_session_id, job_id],
+  )).rows);
+  expect(jobs).toEqual([{ status: "failed", error_code: "structured_output_validation_failed", result_artifact_id: null }]);
+  expect(await countEvents("web.result_viewed", scenario_session_id)).toBe(0);
 });
 test("weak canonical fixture rendering (intercepted result only)", async ({ page }) => {
   const starts = trackScenarioStarts(page);
@@ -177,15 +189,6 @@ test("invalid draft is rejected locally and by real API", async ({ page }) => {
   expect(rejected.status()).toBe(422);
   expect(await rejected.json()).toMatchObject({ error: { code: "scenario_input_invalid" } });
 });
-test("terminal failure (intercepted session) retains draft and suppresses selection", async ({ page }) => {
-  await overrideFailedSession(page);
-  await page.goto(PRODUCT);
-  await fillAndCheck(page);
-  await expect(page.getByText("Could not check the draft. Please try again.")).toBeVisible();
-  await expect(page.getByLabel("Your draft")).toHaveValue(DRAFT);
-  await expect(page.getByRole("radio")).toHaveCount(0);
-});
-
 test("Back before rewrite restores the canonical draft and keyboard focus without another start", async ({ page }) => {
   const starts = trackScenarioStarts(page);
   await page.goto(PRODUCT);

@@ -1115,34 +1115,18 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     ) {
       return;
     }
-    if (!resultResult.ok) {
-      if (isResultNotFound(resultResult.error) || isResultUnavailable(resultResult.error)) {
-        // Permanently unavailable, not transient: the backend has definitively rejected this
-        // artifact id (e.g. it failed canonical/schema validation) or doesn't recognize it at
-        // all. Repeating the same GET can never succeed, so this must not land on
-        // "result-fetch-error" -- that state hides the form and offers only a same-artifact
-        // retry, which would strand the user in a permanent dead end while still claiming "Your
-        // result is ready". This session's own start is as dead as its result: only a fresh run
-        // (a new Idempotency-Key) has any chance of a usable result.
-        resultFetchSettledRef.current = true;
-        enterUnknownError(scenarioSessionId);
-        return;
-      }
-      // Transient/ambiguous: the scenario itself already completed, only this GET failed (network
-      // blip, transient 5xx). Landing on "unknown-error" here would let its retry clear
-      // pendingStart and mint a fresh Idempotency-Key, starting a whole new (quota-consuming) run
-      // for a result that already exists -- so this gets its own retry path instead. Only shown if
-      // no newer retry has since started, so a stale failure can't replace a more recent outcome.
-      if (generation !== resultFetchGenerationRef.current) {
-        return;
-      }
-      setPhase({ kind: "result-fetch-error", target });
-      return;
-    }
-    const artifact = resultResult.value;
-    if (artifact.scenarioSessionId !== scenarioSessionId || artifact.resultArtifactId !== resultArtifactId) {
+    if (!resultResult.ok && (isResultNotFound(resultResult.error) || isResultUnavailable(resultResult.error))) {
+      // The backend definitively rejected the requested artifact. Retrying this GET cannot recover it.
       resultFetchSettledRef.current = true;
       enterUnknownError(scenarioSessionId);
+      return;
+    }
+    const artifact = resultResult.ok ? resultResult.value : null;
+    if (!artifact || artifact.scenarioSessionId !== scenarioSessionId || artifact.resultArtifactId !== resultArtifactId) {
+      // A foreign response says nothing about this target. Keep it retryable and let a concurrent valid GET win.
+      if (generation === resultFetchGenerationRef.current) {
+        setPhase({ kind: "result-fetch-error", target });
+      }
       return;
     }
     // An attached id comes from an editable URL, so the backend-owned identity of what it yields must
@@ -1152,14 +1136,14 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     if (
       (attachActiveRef.current || resumedRunRef.current === scenarioSessionId || boot.kind === "recovery") &&
       (boot.kind === "ready" || boot.kind === "recovery") &&
-      (resultResult.value.schemaRef !== boot.outputSchemaRef ||
-        (boot.outputSchemaVersion !== null && resultResult.value.schemaVersion !== boot.outputSchemaVersion))
+      (artifact.schemaRef !== boot.outputSchemaRef ||
+        (boot.outputSchemaVersion !== null && artifact.schemaVersion !== boot.outputSchemaVersion))
     ) {
       resultFetchSettledRef.current = true;
       enterUnknownError(scenarioSessionId);
       return;
     }
-    const { output, presentation } = resultResult.value;
+    const { output, presentation } = artifact;
     const extracted = definition.extractResult(output, presentation);
     if (extracted === null) {
       // The backend returned a genuinely unusable/malformed result -- an unexpected terminal

@@ -1944,6 +1944,26 @@ describe("ProductRunPage", () => {
     expect(screen.getByText(RESULT_TEXT)).toBeTruthy();
   });
 
+  it.each([1, 2])("accepts a concurrent valid result after retry %i returns another artifact", async (foreign) => {
+    const { client, calls, resolveCall } = makeClientWithDeferredCalls(happyPathRoutes(), { [ROUTES.RESULT]: 3 });
+    renderPage({ client });
+    await waitForForm();
+    fillValidForm();
+    submit();
+    await waitFor(() => expect(calls.some((call) => call.key === ROUTES.RESULT)).toBe(true));
+    resolveCall(ROUTES.RESULT, 0, errorResponse(503, "unavailable"));
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    await waitFor(() => expect(calls.filter((call) => call.key === ROUTES.RESULT)).toHaveLength(3));
+    await act(async () => resolveCall(ROUTES.RESULT, foreign, resultResponse(TEST_PRODUCT_IDS, { result_artifact_id: "other" })));
+    expect(screen.queryByText(RESULT_TEXT)).toBeNull();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    resolveCall(ROUTES.RESULT, foreign === 1 ? 2 : 1, resultResponse(TEST_PRODUCT_IDS));
+    await waitForResult();
+    expect(calls.filter((call) => call.key === ROUTES.START)).toHaveLength(1);
+  });
+
   it("keeps an already-successful result-fetch retry even when an even-newer overlapping retry later fails", async () => {
     const { client, calls, resolveCall } = makeClientWithDeferredCalls(
       {

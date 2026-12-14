@@ -349,14 +349,16 @@ describe("artifact and visit lifetimes", () => {
     await waitFor(() => expect(made.calls.filter((c) => c.key === COPY)).toHaveLength(1));
     await act(async () => made.resolveCall(r.START, 1, failure === "422" ? errorResponse(422, "scenario_input_invalid")
       : failure === "quota" ? errorResponse(429, "quota_exhausted") : startResponse({ scenario_session_id: "session_3" })));
-    await waitFor(() => expect(back.disabled).toBe(false));
-    expect(screen.getAllByRole("button", { name: /^(Copy|Copied)$/ })).toHaveLength(3);
-    expect(screen.queryByText("Unrelated gap")).toBeNull();
     if (failure.startsWith("wrong")) {
-      await screen.findByText(SEND_READY_MESSAGES.en.rewrite.runFailed);
+      await screen.findByRole("button", { name: "Try again" });
+      expect(back.disabled).toBe(true);
       fireEvent.click(screen.getAllByRole("button", { name: "Copy" })[0]);
       await waitFor(() => expect(made.calls.filter((c) => c.key === COPY)).toHaveLength(2));
+    } else {
+      await waitFor(() => expect(back.disabled).toBe(false));
     }
+    expect(screen.getAllByRole("button", { name: /^(Copy|Copied)$/ })).toHaveLength(3);
+    expect(screen.queryByText("Unrelated gap")).toBeNull();
   });
   it("focuses the new empty diagnosis after New task switches runtime", async () => {
     const made = makeClientCapturingRequests(routes());
@@ -539,16 +541,21 @@ describe("restored rewrite is read-only, but existing execution recovery remains
 describe("completed result identity", () => {
   it.each(["scenario_session_id", "result_artifact_id"])("rejects a foreign %s before display or tracking", async (field) => {
     const route = routes();
-    route[RESULT2] = [resultResponse(rewriteDefinition, {
+    route[RESULT2].unshift(resultResponse(rewriteDefinition, {
       scenario_session_id: "session_2", result_artifact_id: "result_2", output: rewriteOutput, [field]: "foreign",
-    })];
+    }));
     const made = makeClientCapturingRequests(route);
     const events: ProductRunEvent[] = [];
     render(<SendReadyProduct client={made.client} onEvent={(event) => events.push(event)} />);
     await submitDiagnosis(); await choose(); await submitRewrite();
-    await screen.findByText(SEND_READY_MESSAGES.en.rewrite.runFailed);
+    const retry = await screen.findByRole("button", { name: "Try again" });
     expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
     expect(events.filter((event) => event.type === "scenario_completed")).toHaveLength(1);
+    fireEvent.click(retry);
+    await screen.findByRole("heading", { name: "Variant 2 — Recommended" });
+    expect(made.calls.filter((call) => call.key === RESULT2)).toHaveLength(2);
+    expect(made.calls.filter((call) => call.key === r.START)).toHaveLength(1);
+    expect(events.filter((event) => event.type === "scenario_completed")).toHaveLength(2);
   });
 
   it.each([
@@ -590,23 +597,28 @@ it("reports a local continuation failure without resending the verified selectio
   } finally { vi.unstubAllGlobals(); }
 });
 
-it.each(["scenario_session_id", "result_artifact_id"])("keeps the attached session after a foreign poll and rejects a foreign %s on GET retry", async (field) => {
+it.each(["scenario_session_id", "result_artifact_id"])("keeps the attachment and retries the same artifact after a foreign %s", async (field) => {
   const route = routes();
   route[SESSION2] = [rewritten(), rewritten({ scenario_session_id: "other", status: "failed" }), rewritten()];
-  route[RESULT2] = [errorResponse(503, "unavailable"), resultResponse(rewriteDefinition, {
+  route[RESULT2].unshift(resultResponse(rewriteDefinition, {
     schema_ref: rewriteDefinition.outputSchema.schemaRef, scenario_session_id: "session_2",
     result_artifact_id: "result_2", output: rewriteOutput, [field]: "other",
-  })];
+  }));
   const made = makeClientCapturingRequests(route);
   const onEvent = vi.fn();
-  render(<SendReadyProduct client={made.client} onEvent={onEvent} attachSessionId="session_2" attachFromUrl />);
+  const onAttachEnd = vi.fn();
+  render(<SendReadyProduct client={made.client} onEvent={onEvent} onAttachEnd={onAttachEnd} attachSessionId="session_2" attachFromUrl />);
   fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
   await waitFor(() => expect(made.calls.filter((call) => call.key === RESULT2)).toHaveLength(1));
+  expect(onAttachEnd).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
+  expect(onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: "scenario_completed" }));
   fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
-  await screen.findByText(SEND_READY_MESSAGES.en.rewrite.runFailed);
+  await screen.findByRole("heading", { name: "Variant 2 — Recommended" });
+  expect(onAttachEnd).not.toHaveBeenCalled();
   expect(made.calls.filter((call) => call.key === SESSION2)).toHaveLength(3);
   expect(made.calls.filter((call) => call.key === RESULT2)).toHaveLength(2);
   expect(made.calls.some((call) => call.key.endsWith("/start"))).toBe(false);
-  expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
-  expect(onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: "scenario_completed" }));
+  fireEvent.click(screen.getAllByRole("button", { name: "Copy" })[0]);
+  await waitFor(() => expect(made.calls.filter((call) => call.key === COPY)).toHaveLength(1));
 });

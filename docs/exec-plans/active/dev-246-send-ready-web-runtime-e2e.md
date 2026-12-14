@@ -248,3 +248,26 @@ workflow, quota and storage contracts.
   All three reproduced at `ab9ab292`. An ambient production environment file causes
   two mocked Compose tests to fail even with an empty file. Both passed without it.
   The remaining permission test requires passwordless sudo to switch users.
+
+## Review round 5 — recoverable artifact reads and real weak input
+
+Treat a response for another session or artifact as an inconclusive read. Keep
+the requested target and attachment available for retry, and let an overlapping
+valid response complete the read. Verify initial, restored and replacement runs
+alongside the existing terminal-error cases. Submit the short draft through the
+real browser, API and worker, then check the visible outcome and retained input.
+
+- This supersedes round 4's terminal handling of mismatched IDs. Only a response
+  for the requested artifact and session can reach schema and output validation.
+  Definitive missing or unavailable responses still retire the run.
+- Eight regressions failed before the change and passed afterwards. The full
+  web-mirror suite passed 1,551 tests in 45 files, including paid recovery with
+  and without configuration. Both affected packages passed type checks and
+  changed-file lint. The Python Send-Ready bundle passed 19 tests.
+- Production build and all six Chromium cases passed. One real weak-input run
+  replaces the intercepted start and separate simulated terminal failure. The
+  browser submitted “Can you help?” once. The default fixture quoted another
+  draft, so the job failed with `structured_output_validation_failed`. The UI
+  preserved the text and showed a safe error without offering gap selection.
+  The job had no result artifact and the session had no view event. The separate
+  weak diagnosis rendering test still intercepts the result explicitly.

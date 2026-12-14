@@ -614,7 +614,9 @@ it.each(["pending", "historical"])("Send-Ready uses the selected operation lock,
   expect(field.value).toBe("");
 });
 
-it.each([false, true])("accepted rewrite recovery retries the existing session and artifact without a new submit (config unavailable=%s)", async (unavailable) => {
+it.each([
+  [false, "503"], [true, "503"], [false, "foreign artifact"], [true, "foreign artifact"],
+] as const)("accepted rewrite retries the same session and artifact (config unavailable=%s, first GET=%s)", async (unavailable, failure) => {
   const client = createPlatformApiClient();
   const persistence = getPaidPersistence(client)!;
   const { productId, scenarioId } = rewriteDefinition;
@@ -635,8 +637,8 @@ it.each([false, true])("accepted rewrite recovery retries the existing session a
     }
     if (path.endsWith(`/${artifactId}`)) {
       results++;
-      if (results === 1) return errorResponse(503, "unavailable");
-      return resultResponse({ productId, scenarioId }, { scenario_session_id: sessionId, result_artifact_id: artifactId,
+      if (results === 1 && failure === "503") return errorResponse(503, "unavailable");
+      return resultResponse({ productId, scenarioId }, { scenario_session_id: sessionId, result_artifact_id: results === 1 ? "foreign" : artifactId,
         schema_ref: rewriteDefinition.outputSchema.schemaRef, output: { selected_gap: "Confirmed gap", ...rewriteFixture.response_json } });
     }
     throw new Error("unexpected request");
@@ -649,6 +651,7 @@ it.each([false, true])("accepted rewrite recovery retries the existing session a
   fireEvent.click(retryPoll);
   await waitFor(() => expect(results).toBe(1));
   const retryArtifact = await screen.findByRole("button", { name: "Try again" });
+  expect(readPaidStartRecovery(persistence, productId)).toMatchObject({ kind: "accepted", scenarioSessionId: sessionId });
   expect(back.disabled).toBe(true);
   fireEvent.click(retryArtifact);
   await screen.findByRole("heading", { name: "Variant 2 — Recommended" });
