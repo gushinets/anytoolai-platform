@@ -64,6 +64,7 @@ from tests.db_support import provision_database
 pytestmark = [pytest.mark.postgresql, pytest.mark.slow]
 runtime = runtime_fixture
 DUPLICATE_DELIVERIES = 2
+EXPECTED_EXHAUSTION_PATH = "/internal/v1/allowance-exhaustions"
 SERVICE = "synthetic-portal-usage-" + "s" * 32
 
 
@@ -270,8 +271,8 @@ def candidate_from_success(
 @pytest.fixture
 def receiver() -> Iterator[tuple[str, list, list[int], Event]]:
     seen = []
-    status = [204]
-    delivered = Event()
+    status: list[int] = [HTTPStatus.NO_CONTENT]
+    responded = Event()
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
@@ -280,11 +281,14 @@ def receiver() -> Iterator[tuple[str, list, list[int], Event]]:
                     self.path,
                     self.headers["Authorization"],
                     json.loads(self.rfile.read(int(self.headers["Content-Length"]))),
+                    self.command,
                 )
             )
-            self.send_response(status[0])
+            self.send_response(
+                status[0] if self.path == EXPECTED_EXHAUSTION_PATH else HTTPStatus.NOT_FOUND
+            )
             self.end_headers()
-            delivered.set()
+            responded.set()
 
         def log_message(self, *args: Any) -> None:
             pass
@@ -293,7 +297,7 @@ def receiver() -> Iterator[tuple[str, list, list[int], Event]]:
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield f"http://127.0.0.1:{server.server_port}", seen, status, delivered
+        yield f"http://127.0.0.1:{server.server_port}", seen, status, responded
     finally:
         server.shutdown()
         server.server_close()
@@ -405,17 +409,22 @@ def test_retry_and_permanent_parking(
 
 
 def test_worker_delivers_while_workflow_is_waiting(
-    runtime: tuple[SessionFactory, FastAPI, ConfigRegistry], receiver: tuple
+    runtime: tuple[SessionFactory, FastAPI, ConfigRegistry], request: pytest.FixtureRequest
 ) -> None:
 
     factory = runtime[0]
     exhausted(runtime)
-    origin, seen, _, delivered = receiver
+    # Keep captured authorization headers out of pytest's test-argument display.
+    origin, seen, _, responded = request.getfixturevalue("receiver")
+    received_while_waiting = False
 
     class Handler:
         async def handle(self, job_id: str) -> None:
-            assert await asyncio.to_thread(delivered.wait, 5)
-            worker.request_shutdown()
+            nonlocal received_while_waiting
+            try:
+                received_while_waiting = await asyncio.to_thread(responded.wait, 5)
+            finally:
+                worker.request_shutdown()
 
         def dispose(self) -> None:
             pass
@@ -434,7 +443,13 @@ def test_worker_delivers_while_workflow_is_waiting(
         asyncio.run(worker.run_forever())
     finally:
         worker.dispose()
-    assert len(seen) == 1 and rows(factory, outbox)[0]["state"] == "delivered"
+    requests = [(method, path) for path, _auth, _body, method in seen]
+    outcomes = [(row["state"], row["last_error"]) for row in rows(factory, outbox)]
+    assert (requests, outcomes) == (
+        [("POST", EXPECTED_EXHAUSTION_PATH)],
+        [("delivered", None)],
+    ), f"Observed requests {requests!r} and outbox outcomes {outcomes!r}"
+    assert received_while_waiting, "Portal receiver did not respond within the workflow wait"
 
 
 def test_forward_outbox_migration_keeps_existing_usage_without_inventing_events() -> None:
