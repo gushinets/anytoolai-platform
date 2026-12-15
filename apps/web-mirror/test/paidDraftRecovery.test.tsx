@@ -145,6 +145,27 @@ it("clears a paid form and accepted recovery on New task without affecting guest
   expect(window.sessionStorage.getItem(guestKey)).toContain("Guest draft survives");
 });
 
+it("keeps a later paid binding and its execution recovery when editing an older page", async () => {
+  const key = productDraftKey(TEST_PRODUCT_IDS.productId, definition.messageScope, owner);
+  const persistence = getPaidPersistence(createPlatformApiClient())!;
+  open();
+  fireEvent.change(await screen.findByLabelText("Text"), { target: { value: "Original paid task" } });
+  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  await screen.findByText("Generated result text.");
+  expect(readProductDraft(key)?.run?.scenarioSessionId).toBe("session_1");
+
+  const run = { scenarioSessionId: "session_2", input: { text: "Later paid task" }, startedAtMs: Date.now() };
+  const accepted = { version: 1, kind: "accepted", owner, ...TEST_PRODUCT_IDS, scenarioSessionId: run.scenarioSessionId } as const;
+  persistPaidStartRecovery(persistence, accepted);
+  saveDraftRun(key, run);
+  const values = { text: "Edited on the earlier page" };
+  fireEvent.change(textField(), { target: { value: values.text } });
+  expect(readProductDraft(key)).toEqual({ values, run });
+  expect(readPaidStartRecovery(persistence, TEST_PRODUCT_IDS.productId)).toEqual(accepted);
+  expect(starts).toHaveLength(1);
+  expect(paths).not.toContain("/v1/scenario-sessions/session_2");
+});
+
 it.each(["edit", "submit"])("drops a stale paid run on the next successful %s after New task", async firstSave => {
   const { productId } = TEST_PRODUCT_IDS;
   const key = productDraftKey(productId, definition.messageScope, owner);

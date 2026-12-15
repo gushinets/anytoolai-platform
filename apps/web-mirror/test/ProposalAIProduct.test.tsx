@@ -1291,7 +1291,7 @@ describe("ProposalAI missing source information (ANY-843)", () => {
         selection={selection} initialVisitForm={snapshot} onVisitFormChange={change} />);
       await screen.findByText(PROPOSAL_AI_MESSAGES.en.validation.missing_task_description);
       expect(first.calls.filter((call) => call.key === ROUTES.SESSION)).toHaveLength(1);
-      expect(snapshot?.runRecovery).toEqual({ kind: "selected", sessionId: null });
+      expect(snapshot.retiredRunIds).toEqual(new Set(["session_1"]));
       expect(JSON.parse(window.sessionStorage.getItem(draftKey)!)).toMatchObject({ run: { scenarioSessionId: "session_1" } });
       page.unmount();
       const second = makeClient(responses());

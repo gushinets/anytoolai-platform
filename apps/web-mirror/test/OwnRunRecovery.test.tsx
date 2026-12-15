@@ -8,8 +8,8 @@ import { PROPOSAL_AI_MESSAGES } from "../src/products/proposalAi/messages";
 import { ClientUpdateWriterProduct } from "../src/products/clientUpdateWriter/ClientUpdateWriterProduct";
 import { CLIENT_UPDATE_WRITER_MESSAGES } from "../src/products/clientUpdateWriter/messages";
 import { useAttachSession, readAttachSessionId, type AttachProps } from "../src/products/runtime/attachSession";
-import { productDraftKey, readProductDraft } from "../src/products/runtime/draftStorage";
-import { blockDraftRemoval, expectNoRunRequests } from "./support/draftRecovery";
+import { productDraftKey, readProductDraft, saveDraftRun } from "../src/products/runtime/draftStorage";
+import { blockDraftRemoval, blockDraftWrites, expectNoRunRequests } from "./support/draftRecovery";
 import { makeRender } from "./support/renderWithI18n";
 import { errorResponse, guestIdentityResponse, idempotencyKeyOf, makeClient, makeClientWithDeferredCalls, quotaResponse,
   resultResponse, routesFor, runtimeConfigResponse, sessionResponse, startResponse } from "./fixtures/platformResponses";
@@ -84,6 +84,95 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     };
   }
 
+  const nextIds = { scenario_session_id: "session_2", result_artifact_id: "result_2" };
+  const nextSession = "GET /v1/scenario-sessions/session_2";
+  const nextResult = "GET /v1/results/result_2";
+  function replacementClient() {
+    return makeClient({
+      ...queues(),
+      [r.START]: [startResponse({ scenario_session_id: nextIds.scenario_session_id })],
+      [nextSession]: [sessionResponse({ ...nextIds, scenario_id: ids.scenarioId })],
+      [nextResult]: [resultResponse(ids, { ...nextIds, output: { text: "Replacement result." } })],
+    });
+  }
+
+  async function completeFirstRun() {
+    const first = makeClient(queues());
+    const original = render(<Page client={first.client} />);
+    if (scenario.radio) {
+      await screen.findByLabelText("Progress notes");
+      fireEvent.click(screen.getByRole("radio", { name: scenario.radio }));
+    }
+    const label = scenario.fields[0]![0];
+    for (const [field, value] of scenario.fields) fireEvent.change(await screen.findByLabelText(field), { target: { value } });
+    fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
+    await screen.findByText("New own result.");
+    expect(readProductDraft(draftKey)?.run?.scenarioSessionId).toBe("session_1");
+    return { first, original, label };
+  }
+
+  it("keeps a second document's accepted run when editing the first page after Back", async () => {
+    const { first, original, label } = await completeFirstRun();
+    // Same tab storage, independent visit state. The original component stays mounted in BFCache.
+    original.container.remove();
+    const newer = render(<Page client={replacementClient().client} />);
+    await screen.findByText("New own result.");
+    fireEvent.change(screen.getByLabelText(label), { target: { value: scenario.replacement } });
+    fireEvent.submit(screen.getByRole("form"));
+    await screen.findByText("Replacement result.");
+    const saved = readProductDraft(draftKey)?.run;
+    expect(saved?.scenarioSessionId).toBe("session_2");
+    newer.unmount();
+    document.body.append(original.container);
+
+    fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+    const edited = `  ${scenario.fields[0]![1]} Revised.  `;
+    fireEvent.change(screen.getByLabelText(label), { target: { value: edited } });
+    expect(readProductDraft(draftKey)?.run).toEqual(saved);
+    expect(first.calls.some(call => call.key === nextSession || call.key === nextResult)).toBe(false);
+    original.unmount();
+
+    const fresh = replacementClient();
+    render(<Page client={fresh.client} />);
+    await screen.findByText("Replacement result.");
+    expect(screen.getByLabelText<HTMLTextAreaElement>(label).value).toBe(edited);
+    expect(screen.getByText("Created from previous details")).toBeTruthy();
+    expect(fresh.calls.filter(call => call.key === nextSession || call.key === nextResult).map(call => call.key))
+      .toEqual([nextSession, nextResult]);
+    expect(fresh.calls.some(call => call.key === r.SESSION || call.key === r.RESULT || call.key.endsWith("/start"))).toBe(false);
+  });
+
+  it.each(["session_1", "other_document"])("excludes %s after a failed replacement write and pageshow", async storedId => {
+    const { original, label } = await completeFirstRun();
+    original.unmount();
+    render(<Page client={replacementClient().client} />);
+    await screen.findByText("New own result.");
+    if (storedId !== "session_1") {
+      // The next acceptance also supersedes a run saved since this page last polled.
+      saveDraftRun(draftKey, { scenarioSessionId: storedId, input: readProductDraft(draftKey)?.values });
+    }
+    fireEvent.change(screen.getByLabelText(label), { target: { value: scenario.replacement } });
+    expect(readProductDraft(draftKey)?.run?.scenarioSessionId).toBe(storedId);
+    const writes = blockDraftWrites(draftKey, "all");
+    try {
+      fireEvent.submit(screen.getByRole("form"));
+      await screen.findByText("Replacement result.");
+      expect(writes.mock.calls.some(([key]) => key === draftKey)).toBe(true);
+      expect(readProductDraft(draftKey)?.run?.scenarioSessionId).toBe(storedId);
+    } finally {
+      writes.mockRestore();
+    }
+
+    fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+    fireEvent.change(screen.getByLabelText(label), { target: { value: "Edited after replacement" } });
+    expect(readProductDraft(draftKey)?.run).toBeUndefined();
+    cleanup();
+    const fresh = replacementClient();
+    render(<Page client={fresh.client} />);
+    expect((await screen.findByLabelText<HTMLTextAreaElement>(label)).value).toBe("Edited after replacement");
+    expectNoRunRequests(fresh.calls);
+  });
+
   function expectCleanForm(text: string) {
     for (const [index, [label]] of scenario.fields.entries()) {
       expect(screen.getByLabelText<HTMLInputElement>(label).value).toBe(index === 0 ? text : "");
@@ -103,20 +192,8 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
   }
 
   it.each(["healthy", "failed"])("guest New task followed by an edit and reload with %s removal", async failure => {
-    const first = makeClient(queues());
-    render(<Page client={first.client} />);
-    if (scenario.radio) {
-      await screen.findByLabelText("Progress notes");
-      fireEvent.click(screen.getByRole("radio", { name: scenario.radio }));
-    }
-    const label = scenario.fields[0]![0];
-    await screen.findByLabelText(label);
-    for (const [field, value] of scenario.fields) fireEvent.change(screen.getByLabelText(field), { target: { value } });
-    fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
-    await screen.findByText("New own result.");
+    const { label } = await completeFirstRun();
     const saved = readProductDraft(draftKey);
-    expect(saved?.run?.scenarioSessionId).toBe("session_1");
-
     const removal = failure === "failed" ? blockDraftRemoval(draftKey) : undefined;
     try {
       fireEvent.click(screen.getByRole("button", { name: "New task" }));
@@ -132,17 +209,6 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     expect(JSON.parse(window.sessionStorage.getItem(draftKey)!)).toEqual({ v: 1, values: scenario.expectedValues(text) });
     cleanup();
 
-    const nextIds = { scenario_session_id: "session_2", result_artifact_id: "result_2" };
-    const nextSession = "GET /v1/scenario-sessions/session_2";
-    const nextResult = "GET /v1/results/result_2";
-    function replacementClient() {
-      return makeClient({
-        ...queues(),
-        [r.START]: [startResponse({ scenario_session_id: nextIds.scenario_session_id })],
-        [nextSession]: [sessionResponse({ ...nextIds, scenario_id: ids.scenarioId })],
-        [nextResult]: [resultResponse(ids, { ...nextIds, output: { text: "Replacement result." } })],
-      });
-    }
     const second = replacementClient();
     render(<Page client={second.client} />);
     await screen.findByLabelText(label);

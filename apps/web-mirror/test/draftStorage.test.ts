@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  clearProductDraft, productDraftKey, readProductDraft, readProductDraftScenario, saveDraftRun,
-  saveDraftValues, saveProductDraftScenario, selectRecoverableRun, type VisitRunRecovery,
+  clearProductDraft, productDraftKey, readProductDraft, readProductDraftScenario, removeDraftRun, saveDraftRun,
+  saveDraftValues, saveProductDraftScenario, selectRecoverableRun,
 } from "../src/products/runtime/draftStorage";
 
 const key = productDraftKey("proposal_ai", "generate");
@@ -13,15 +13,12 @@ afterEach(() => {
 });
 
 describe("tab draft storage", () => {
-  const selected: VisitRunRecovery = { kind: "selected", sessionId: "A" };
-  const retired: VisitRunRecovery = { kind: "unselected", retiredIds: ["A", "B"] };
+  const retired = new Set(["A", "B"]);
   it.each([
-    { id: undefined, recovery: selected, keep: false },
+    { id: undefined, recovery: retired, keep: false },
     { id: "", recovery: undefined, keep: false },
     { id: "A", recovery: undefined, keep: true },
-    { id: "A", recovery: { kind: "selected", sessionId: null }, keep: false },
-    { id: "A", recovery: selected, keep: true },
-    { id: "B", recovery: selected, keep: false },
+    { id: "A", recovery: new Set<string>(), keep: true },
     { id: "A", recovery: retired, keep: false },
     { id: "B", recovery: retired, keep: false },
     { id: "C", recovery: retired, keep: true },
@@ -42,10 +39,21 @@ describe("tab draft storage", () => {
   it("does not copy an older run after the accepted replacement failed to save", () => {
     saveDraftRun(key, run);
     vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => { throw new Error("Write blocked"); });
-    saveDraftRun(key, { scenarioSessionId: "A", input: { text: "Replacement" } });
+    const displaced = saveDraftRun(key, { scenarioSessionId: "A", input: { text: "Replacement" } });
+    expect(displaced).toBe(run.scenarioSessionId);
     expect(readProductDraft(key)?.run).toEqual(run);
-    saveDraftValues(key, { text: "Edited" }, selected);
+    saveDraftValues(key, { text: "Edited" }, new Set([run.scenarioSessionId]));
     expect(readProductDraft(key)).toEqual({ values: { text: "Edited" } });
+  });
+
+  it("leaves a later binding intact when a different session fails", () => {
+    saveDraftRun(key, run);
+    const set = vi.spyOn(Storage.prototype, "setItem");
+    const remove = vi.spyOn(Storage.prototype, "removeItem");
+    removeDraftRun(key, "other_session");
+    expect(readProductDraft(key)?.run).toEqual(run);
+    expect(set).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
   });
 
   it("round trips the start time and keeps it when values change", () => {
@@ -92,12 +100,12 @@ describe("tab draft storage", () => {
     expect(readProductDraft(key)).toEqual({ values: { text: "draft" }, run });
     saveDraftValues(key, { text: "edited" });
     expect(readProductDraft(key)).toEqual({ values: { text: "edited" }, run });
-    saveDraftRun(key, null);
+    removeDraftRun(key, run.scenarioSessionId);
     expect(readProductDraft(key)).toEqual({ values: { text: "edited" } });
     clearProductDraft(key);
     expect(readProductDraft(key)).toBeUndefined();
     saveDraftRun(key, run);
-    saveDraftRun(key, null);
+    removeDraftRun(key, run.scenarioSessionId);
     expect(window.sessionStorage.getItem(key)).toBeNull();
   });
 

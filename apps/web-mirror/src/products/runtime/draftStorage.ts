@@ -5,15 +5,10 @@ const MAX_CLOCK_SKEW_MS = 60_000;
 
 export type StoredRun = { scenarioSessionId: string; input: unknown; startedAtMs?: number };
 export type StoredDraft = { values?: unknown; run?: StoredRun };
-export type VisitRunRecovery =
-  | { kind: "unselected"; retiredIds: readonly string[] }
-  | { kind: "selected"; sessionId: string | null };
 
-/** A failed cleanup can leave a retired run on disk. Apply the visit decision on both save and resume. */
-export function selectRecoverableRun(run: StoredRun | undefined, recovery?: VisitRunRecovery): StoredRun | undefined {
-  if (!run || !recovery) return run;
-  if (recovery.kind === "selected") return recovery.sessionId === run.scenarioSessionId ? run : undefined;
-  return recovery.retiredIds.includes(run.scenarioSessionId) ? undefined : run;
+/** A page restored from BFCache may see another document's run. Only exclude known retired IDs. */
+export function selectRecoverableRun(run: StoredRun | undefined, retiredIds?: ReadonlySet<string>): StoredRun | undefined {
+  return run && retiredIds?.has(run.scenarioSessionId) ? undefined : run;
 }
 
 function paidDraftScope(owner: PortalOwner): string {
@@ -84,21 +79,25 @@ function write(key: string, draft: StoredDraft): void {
   }
 }
 
-export function saveDraftValues(key: string, values: unknown, recovery?: VisitRunRecovery): void {
-  const run = selectRecoverableRun(readProductDraft(key)?.run, recovery);
+export function saveDraftValues(key: string, values: unknown, retiredIds?: ReadonlySet<string>): void {
+  const run = selectRecoverableRun(readProductDraft(key)?.run, retiredIds);
   write(key, run ? { values, run } : { values });
 }
 
-/** Replaces `run` (null removes it), keeps `values`. */
-export function saveDraftRun(key: string, run: StoredRun | null): void {
+/** Return the displaced ID even if the storage write fails and leaves that run behind. */
+export function saveDraftRun(key: string, run: StoredRun): string | undefined {
   const current = readProductDraft(key);
-  write(key, { ...(current?.values === undefined ? {} : { values: current.values }), ...(run ? { run } : {}) });
+  write(key, { values: current?.values, run });
+  return current?.run?.scenarioSessionId;
 }
 
-export function clearProductDraft(key: string): void {
-  try {
-    window.sessionStorage.removeItem(key);
-  } catch {
-    // ignore
-  }
+export function removeDraftRun(key: string, sessionId: string): void {
+  const current = readProductDraft(key);
+  if (current?.run?.scenarioSessionId === sessionId) write(key, { values: current.values });
+}
+
+export function clearProductDraft(key: string): string | undefined {
+  const current = readProductDraft(key);
+  write(key, {});
+  return current?.run?.scenarioSessionId;
 }

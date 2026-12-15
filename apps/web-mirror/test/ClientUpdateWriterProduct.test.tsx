@@ -9,7 +9,7 @@ import type { PlatformApiClient } from "@anytoolai/ce-kit";
 import { useAttachSession, readAttachSessionId } from "../src/products/runtime/attachSession";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { productDraftKey, readProductDraft, readProductDraftScenario, saveProductDraftScenario } from "../src/products/runtime/draftStorage";
+import { productDraftKey, readProductDraft, readProductDraftScenario, saveDraftRun, saveProductDraftScenario } from "../src/products/runtime/draftStorage";
 import { ProductRunPage } from "../src/products/runtime/ProductRunPage";
 import type { ProductDefinition, ProductRunEvent } from "../src/products/runtime/productDefinition";
 import {
@@ -1529,6 +1529,36 @@ async function editAndReloadUpdate(tone: string) {
   expect(screen.queryByText("Created from previous details")).toBeNull();
   expectNoRunRequests(next.calls);
 }
+
+it("resumes a later run saved while a reset mode is unmounted", async () => {
+  const ids = MODE_IDS.update;
+  const r = routesFor(ids);
+  const next = { scenario_session_id: "session_2", scenario_id: ids.scenarioId, result_artifact_id: "result_2" };
+  const made = makeClient({
+    ...bootAndHappyPathRoutes(ids, { text: "Former update." }).queues,
+    [r.RUNTIME_CONFIG]: [fullRuntimeConfigResponse(ids)],
+    [r.QUOTA]: Array.from({ length: 8 }, () => quotaResponse(ids)),
+    "GET /v1/scenario-sessions/session_2": [sessionResponse(next)],
+    "GET /v1/results/result_2": [resultResponse(ids, { ...next, output: { text: "Later update." } })],
+  });
+  render(<ClientUpdateWriterProduct client={made.client} />);
+  fireEvent.change(await screen.findByLabelText("Progress notes"), { target: { value: "Former note" } });
+  fireEvent.click(screen.getByRole("button", { name: "Write update" }));
+  await screen.findByText("Former update.");
+  fireEvent.click(screen.getByRole("button", { name: "New task" }));
+  fireEvent.click(screen.getByRole("radio", { name: "Reply Draft" }));
+  await screen.findByLabelText("Client message");
+
+  const run = { scenarioSessionId: "session_2", input: { progressNotes: "Later note", tone: "neutral" } };
+  saveDraftRun(updateKey, run);
+  fireEvent.click(screen.getByRole("radio", { name: "Update" }));
+  await screen.findByText("Later update.");
+  expect(screen.getByLabelText<HTMLTextAreaElement>("Progress notes").value).toBe("");
+  fireEvent.change(screen.getByLabelText("Progress notes"), { target: { value: "Edited note" } });
+  expect(readProductDraft(updateKey)?.run).toEqual(run);
+  expect(made.calls.filter(call => call.key === r.SESSION)).toHaveLength(1);
+  expect(made.calls.filter(call => call.key === r.START)).toHaveLength(1);
+});
 
 it("keeps a sibling run through a failed reset, mode round trip, edit and reload", async () => {
   const ids = MODE_IDS.update;

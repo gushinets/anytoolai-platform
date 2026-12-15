@@ -184,10 +184,13 @@ The shared runtime, not a product, owns the web side of a handoff:
   scenario session in the tab's `sessionStorage`
   (`anytoolai.product_draft.<productId>.<messageScope>`). Reload resumes polling without a new start.
   "New task" clears both. Terminal failure clears only the matching saved run and keeps the draft.
-  A failed attachment preserves a different saved own run. Each mode remembers its recovery
-  decision for the visit. If cleanup fails, the next successful field save writes the exact
-  editable values and drops the retired run in the same write. An eligible run keeps its
-  original submitted input and start time, even when the fields have changed since completion.
+  A failed attachment preserves a different saved own run. Each mode remembers the session IDs
+  retired by this visit through replacement, reset or terminal failure. A page restored from
+  the browser back/forward cache can still show an earlier result. Editing it preserves a
+  later session saved by another document in the same tab. If cleanup fails, the next
+  successful field save writes the exact editable values and drops the retired run in the same
+  write. An eligible run keeps its original submitted input and start time, even when the
+  fields have changed since completion.
   If cleanup and all later saves fail before reload, old data can return and newer edits can be lost.
   User text stays in tab storage, never events, URLs or logs. ProposalAI and all three
   Client Update Writer modes opt in. Handoff attachment takes precedence.
@@ -227,6 +230,7 @@ The shared runtime, not a product, owns the web side of a handoff:
   original execution input. If cleanup fails, the next successful draft save on edit or
   submit drops the retired binding for that owner and mode, even before a new start is accepted.
   If storage stays unavailable through reload, the old draft can remain and edits may be lost.
+  Edits preserve later bindings for the same owner and mode after history navigation.
   The separate paid request recovery and idempotency checks still apply.
   Unbound/older drafts offer an explicit Restore saved
   draft action when editing is allowed. This only fills fields: no replay, key

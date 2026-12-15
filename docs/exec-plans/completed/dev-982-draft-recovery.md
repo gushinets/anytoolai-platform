@@ -5,8 +5,8 @@
 - State: completed
 - Owner: agent
 - Created: 2026-12-14
-- Last updated: 2026-12-14
-- Review date: 2026-12-14
+- Last updated: 2026-12-15
+- Review date: 2026-12-15
 - Next action: none
 - Blocker: none
 
@@ -69,7 +69,8 @@ used component tests with deferred API responses.
 
 | Date | Decision | Why |
 |---|---|---|
-| 2026-12-14 | Select the validated stored run during the value write. | A separate cleanup may fail. The visit already knows which run is eligible. |
+| 2026-12-14 | Select the validated stored run during the value write. | A separate cleanup may fail. |
+| 2026-12-15 | Retain only the IDs this visit superseded or retired per mode. | Another document can save a valid binding while the page is cached. An ID mismatch alone says nothing about which session is newer. |
 
 ## Progress log
 
@@ -80,3 +81,45 @@ used component tests with deferred API responses.
 | 2026-12-14 | Applied the selector to guest resume, edits and paid submit. Preserved original run input and time, and documented the limit when storage remains unavailable. | Verify browser reloads and the full frontend. |
 | 2026-12-14 | All 450 focused tests and 11 production browser cases passed. The frontend check requires local Chromium access and the default API URL for its Next.js configuration test. | Run the complete check with those settings. |
 | 2026-12-14 | Full frontend-check passed, including 349 Atom Lab browser tests, 1,478 web host tests, generated API type checks and production builds. Documentation and whitespace checks passed. | None. |
+| 2026-12-15 | Reproduced the history navigation failure in all four component cases and in Chrome for ProposalAI and Update. | Check both fresh and stale bindings. |
+| 2026-12-15 | Confirmed all four forms preserve a later run after Back. Verified failed replacement and reset across Back for each form. | Complete repository checks. |
+| 2026-12-15 | Passed 484 focused tests and the full frontend check with 349 Atom Lab browser tests, 1,491 web host tests, generated API type checks and production builds. Architecture, documentation and whitespace checks passed. | None. |
+
+## Review follow-up – history navigation
+
+An older page restored from the browser back/forward cache can still show A after
+a second document in the same tab has saved B. Editing A must preserve B's session,
+original input and start time. A failed replacement write must still exclude its
+predecessor. These cases are indistinguishable from the selected ID alone.
+
+- [x] Reproduce the two-document edit and reload, including Writer mode switches.
+- [x] Scope invalidation to the identities displaced by acceptance, reset or terminal failure.
+- [x] Check guest and paid recovery, storage failures, and production browser navigation.
+
+A replacement or explicit reset retires the active session and the binding read
+from the same draft key during the change. A targeted failure retires only its
+session. The visit remembers these IDs across mode switches even if saving fails.
+The v1 storage format stays unchanged. No timestamp comparison or history event
+handler is needed.
+
+### Browser verification after the review
+
+Chrome 156.0.8078.73 ran the production build on base `33754385` with
+`draftStorage.ts` at Git blob `c078d2a5` and `ProductRunPage.tsx` at `d1eb9ec2`.
+The local API, worker, PostgreSQL 18 and deterministic provider served guest runs.
+A direct load of ProposalAI sometimes reloaded on Back due to the response cache
+policy. Opening the form from the tool directory allowed Chrome to cache it.
+Every case below verified `pageshow.persisted` before editing the restored page.
+
+| Guest form | Later run from a second document | Failed replacement write | Failed New task removal |
+|---|---|---|---|
+| ProposalAI | Pass | Pass | Pass |
+| Update | Pass | Pass | Pass |
+| Reply Draft | Pass | Pass | Pass |
+| Prepaid Request | Pass | Pass | Pass |
+
+A fresh load after editing restored the revised fields. In the first column it
+requested only the later session and its artifact, once each, and indicated that
+the result used earlier details. In the fault cases the previous binding remained
+in storage until the edit. Reload then made zero session or result requests.
+None of the 12 reloads issued a new start. Paid recovery used component tests.
