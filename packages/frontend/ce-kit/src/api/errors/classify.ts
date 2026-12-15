@@ -30,6 +30,7 @@ export const BACKEND_ERROR_CODE = {
 } as const;
 
 const HTTP_FORBIDDEN = 403;
+const HTTP_CONFLICT = 409;
 const HTTP_SERVICE_UNAVAILABLE = 503;
 
 function _isBackendErrorWithCode(
@@ -69,6 +70,11 @@ export function isScenarioActionConflict(error: PlatformApiError): boolean {
     BACKEND_ERROR_CODE.scenarioCheckpointNotActionable,
     BACKEND_ERROR_CODE.scenarioNextActionNotAllowed,
   ]);
+}
+
+/** A checkpoint mismatch is distinct from a disabled checkpoint or a forbidden action. */
+export function isScenarioCheckpointConflict(error: PlatformApiError): boolean {
+  return _isBackendErrorWithCodeAndStatus(error, BACKEND_ERROR_CODE.scenarioCheckpointConflict, HTTP_CONFLICT);
 }
 
 /** True only for the 429 that means the guest has no quota left; no session/job was created. */

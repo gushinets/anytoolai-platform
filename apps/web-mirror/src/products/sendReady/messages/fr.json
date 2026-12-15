@@ -38,6 +38,7 @@
     "weakest": "Points faibles",
     "chooseGap": "Choisir une amélioration",
     "confirm": "Confirmer l’amélioration",
+    "discardDraft": "Votre brouillon a changé. Abandonner vos modifications et utiliser le texte analysé pour les variantes ?",
     "continuationFailed": "Impossible d’ouvrir les variantes. Vérifiez à nouveau le brouillon pour continuer.",
     "variant": "Variante {number}",
     "recommended": "Recommandée",

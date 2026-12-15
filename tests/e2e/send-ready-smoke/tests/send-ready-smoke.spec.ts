@@ -169,6 +169,8 @@ test("weak canonical fixture rendering (intercepted result only)", async ({ page
   await expect(page.getByText("Weakest axes: Clarity, Actionability")).toBeVisible();
   await expect(page.getByRole("radio", { name: "Clarify what help is needed." })).toHaveCount(1);
   await page.getByRole("radio", { name: "Clarify what help is needed." }).check();
+  // The intercepted diagnosis echoes a different draft from the one sent to the worker.
+  page.once("dialog", dialog => dialog.accept());
   await page.getByRole("button", { name: "Confirm improvement" }).click();
   await expect(page.getByRole("button", { name: "Generate rewrites" })).toBeEnabled();
   expect(starts).toHaveLength(1);
@@ -196,6 +198,7 @@ test("Back before rewrite restores the canonical draft and keyboard focus withou
   await expect(page.getByRole("radio", { name: GAP })).toBeVisible();
   await page.getByLabel("Your draft").fill("Edited after diagnosis");
   await page.getByRole("radio", { name: GAP }).press("Space");
+  page.once("dialog", dialog => dialog.accept());
   await page.getByRole("button", { name: "Confirm improvement" }).press("Enter");
   await expect(page.getByRole("button", { name: "Generate rewrites" })).toBeFocused();
   await page.getByRole("button", { name: "Back to diagnosis" }).press("Enter");
@@ -203,6 +206,83 @@ test("Back before rewrite restores the canonical draft and keyboard focus withou
   await expect(page.getByLabel("Your draft")).toBeFocused();
   await expect(page.getByRole("radio")).toHaveCount(0);
   expect(starts).toHaveLength(1);
+});
+
+test("a linked diagnosis protects a new draft before recording a selection", async ({ page }) => {
+  const starts = trackScenarioStarts(page);
+  const posts: string[] = [];
+  page.on("request", request => {
+    if (request.url().endsWith("/next-actions/select_gap")) posts.push(request.url());
+  });
+  await page.goto(PRODUCT);
+  const { scenario_session_id: session } = await startAndResult(page, DIAGNOSE, () => fillAndCheck(page));
+  await page.goto(`${PRODUCT}?session=${session}`);
+  const draft = page.getByLabel("Your draft");
+  const choice = page.getByRole("radio", { name: GAP });
+  const confirm = page.getByRole("button", { name: "Confirm improvement" });
+  const notice = page.getByText("Created from previous details");
+  await expect(choice).toBeVisible();
+  await expect(draft).toHaveValue("");
+  await expect(notice).toHaveCount(0);
+  await draft.fill("A new unsent draft");
+  await expect(notice).toBeVisible();
+  await choice.press("Space");
+  const dialogs: string[] = [];
+  page.on("dialog", async dialog => {
+    dialogs.push(dialog.message());
+    if (dialogs.length === 1) await dialog.dismiss();
+    else await dialog.accept();
+  });
+  await confirm.press("Enter");
+  await expect(confirm).toBeFocused();
+  await expect(choice).toBeChecked();
+  await expect(draft).toHaveValue("A new unsent draft");
+  await expect(draft).toBeEditable();
+  expect(dialogs).toEqual([expect.stringContaining("Discard your edits")]);
+  expect(posts).toHaveLength(0);
+  expect(await actionEvents(session)).toEqual([]);
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Generate rewrites" })).toBeFocused();
+  expect(dialogs).toHaveLength(2);
+  expect(posts).toHaveLength(1);
+  expect(await actionEvents(session)).toEqual([{ checkpoint_id: "result_ready", next_action_id: "select_gap" }]);
+  await page.getByRole("button", { name: "Back to diagnosis" }).click();
+  await expect(draft).toHaveValue(DRAFT);
+  expect(starts).toHaveLength(1);
+});
+
+test("a missing session retires its confirmation and allows a fresh check (intercepted 404)", async ({ page }) => {
+  const starts = trackScenarioStarts(page);
+  await page.goto(PRODUCT);
+  const { scenario_session_id: session } = await startAndResult(page, DIAGNOSE, () => fillAndCheck(page));
+  let attempts = 0;
+  await page.route(`**/scenario-sessions/${session}/next-actions/select_gap`, async route => {
+    attempts++;
+    await route.fulfill({ status: 404, json: { error: {
+      code: "scenario_session_not_found", message: "Scenario session not found.", request_id: "missing_session",
+    } } });
+  });
+  const choice = page.getByRole("radio", { name: GAP });
+  const confirm = page.getByRole("button", { name: "Confirm improvement" });
+  await choice.check();
+  await confirm.press("Enter");
+  await expect(page.getByRole("alert").filter({ hasText: "Check the draft again" })).toBeVisible();
+  await expect(page.getByText("Review before sending")).toBeVisible();
+  await expect(page.getByLabel("Your draft")).toHaveValue(DRAFT);
+  await expect(page.getByLabel("Your draft")).toBeEditable();
+  await expect(confirm).toHaveCount(0);
+  await expect(choice).toHaveCount(0);
+  await page.keyboard.press("Enter");
+  expect(starts).toHaveLength(1);
+  const replacement = await startAndResult(page, DIAGNOSE, () => page.getByRole("button", { name: "Check again" }).click());
+  expect(replacement.scenario_session_id).not.toBe(session);
+  await choice.check();
+  await confirm.click();
+  await expect(page.getByRole("button", { name: "Generate rewrites" })).toBeEnabled();
+  expect(attempts).toBe(1);
+  expect(await actionEvents(session)).toEqual([]);
+  expect(await actionEvents(replacement.scenario_session_id)).toEqual([{ checkpoint_id: "result_ready", next_action_id: "select_gap" }]);
+  expect(starts).toHaveLength(2);
 });
 
 test("an attached diagnosis survives a guest identity outage (intercepted 503)", async ({ page }) => {
@@ -221,6 +301,8 @@ test("an attached diagnosis survives a guest identity outage (intercepted 503)",
 
   await page.reload();
   await page.getByRole("radio", { name: GAP }).press("Space");
+  await expect(page.getByLabel("Your draft")).toHaveValue("");
+  await expect(page.getByText("Created from previous details")).toHaveCount(0);
   await page.getByRole("button", { name: "Confirm improvement" }).press("Enter");
   await expect(page.getByRole("button", { name: "Generate rewrites" })).toBeEnabled();
   expect(await actionEvents(session)).toEqual([{ checkpoint_id: "result_ready", next_action_id: "select_gap" }]);

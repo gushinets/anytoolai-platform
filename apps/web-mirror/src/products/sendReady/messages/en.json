@@ -38,6 +38,7 @@
     "weakest": "Weakest axes",
     "chooseGap": "Choose an improvement",
     "confirm": "Confirm improvement",
+    "discardDraft": "Your draft has changed. Discard your edits and use the text from the diagnosis for rewrites?",
     "continuationFailed": "Could not open rewrites. Check the draft again to continue.",
     "variant": "Variant {number}",
     "recommended": "Recommended",

@@ -71,6 +71,7 @@ beforeEach(() => Object.defineProperty(navigator, "clipboard", { configurable: t
 
 describe("Send-Ready journey", () => {
   it("acknowledges the diagnosis then explicitly submits canonical input, copies distinct variants and resets", async () => {
+    const discard = vi.spyOn(window, "confirm").mockReturnValue(true);
     const made = makeClientCapturingRequests(routes());
     const events: ProductRunEvent[] = [];
     render(<SendReadyProduct client={made.client} onEvent={(e) => { events.push(e); if (e.type === "result_action_acknowledged") throw Error("analytics down"); }} />);
@@ -78,6 +79,7 @@ describe("Send-Ready journey", () => {
     await screen.findByText("Review before sending");
     fireEvent.change(screen.getByLabelText("Your draft"), { target: { value: "Edited draft" } });
     await choose();
+    expect(discard).toHaveBeenCalledTimes(1);
     await screen.findByRole("button", { name: "Generate rewrites" });
     expect(made.calls.filter((c) => c.key === r.START)).toHaveLength(0);
     expect(JSON.parse(made.calls.find((c) => c.key === ACK)!.init.body as string)).toEqual({ checkpoint_id: "checkpoint_1" });
@@ -113,7 +115,38 @@ describe("Send-Ready journey", () => {
     expect(screen.getAllByRole("alert").length).toBeGreaterThan(0);
     expect(made.calls.some((c) => c.key === d.START)).toBe(false);
   });
+  it.each([
+    ["fresh", "New draft"], ["attached", "New draft"], ["attached", ` ${SOURCE} `],
+  ])("keeps a different draft and selected gap if the user cancels (%s, case %#)", async (mode, draftText) => {
+    const discard = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const onEvent = vi.fn();
+    const onAttachEnd = vi.fn();
+    const made = makeClientCapturingRequests({ ...routes(), [d.SESSION]: [completed(), completed()] });
+    const attach = mode === "attached" ? { attachSessionId: "session_1", attachFromUrl: true } : {};
+    render(<SendReadyProduct client={made.client} onEvent={onEvent} onAttachEnd={onAttachEnd} {...attach} />);
+    if (mode === "fresh") await submitDiagnosis();
+    const radio = await screen.findByRole<HTMLInputElement>("radio", { name: GAP });
+    const draft = screen.getByLabelText<HTMLTextAreaElement>("Your draft");
+    fireEvent.change(draft, { target: { value: draftText } });
+    await choose();
+    expect(discard).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Created from previous details")).toBeTruthy();
+    expect(draft.value).toBe(draftText);
+    expect(draft.disabled).toBe(false);
+    expect(radio.checked).toBe(true);
+    expect(made.calls.some(call => call.key === ACK)).toBe(false);
+    expect(onAttachEnd).not.toHaveBeenCalled();
+    expect(onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: "result_action_acknowledged" }));
+    fireEvent.change(draft, { target: { value: SOURCE } });
+    expect(screen.queryByText("Created from previous details")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm improvement" }));
+    await screen.findByRole("button", { name: "Generate rewrites" });
+    expect(discard).toHaveBeenCalledTimes(1);
+    expect(made.calls.filter(call => call.key === ACK)).toHaveLength(1);
+    expect(made.calls.filter(call => call.key === r.START)).toHaveLength(0);
+  });
   it("protects the draft until a delayed confirmation switches to the canonical source", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
     const made = makeClientWithDeferredCalls(routes(), { [ACK]: 1 });
     render(<SendReadyProduct client={made.client} />);
     await submitDiagnosis();
@@ -159,7 +192,7 @@ describe("Send-Ready journey", () => {
       document.body.removeAttribute("tabindex");
       expect(document.activeElement).toBe(document.body);
     }
-    await act(async () => rejectConfirmation(errorResponse(409, "checkpoint_stale")));
+    await act(async () => rejectConfirmation(errorResponse(409, "scenario_checkpoint_conflict")));
     await screen.findByRole("alert");
     await waitFor(() => expect(document.activeElement).toBe(moved ? outside : confirm));
     expect(draft.disabled).toBe(false);
@@ -167,9 +200,14 @@ describe("Send-Ready journey", () => {
     expect(draft.value).toBe("Editable again");
     expect((screen.getByRole("radio", { name: GAP }) as HTMLInputElement).checked).toBe(true);
     expect(screen.queryByRole("button", { name: "Generate rewrites" })).toBeNull();
+    const discard = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
     confirm.focus();
     fireEvent.click(confirm);
+    expect(made.calls.filter(call => call.key === ACK)).toHaveLength(1);
+    expect(draft.value).toBe("Editable again");
+    fireEvent.click(confirm);
     const generate = await screen.findByRole("button", { name: "Generate rewrites" });
+    expect(discard).toHaveBeenCalledTimes(2);
     await waitFor(() => expect(document.activeElement).toBe(generate));
   });
   it("ignores duplicate confirmations and a response arriving after reset", async () => {
@@ -256,6 +294,7 @@ describe("Send-Ready result and recovery edges", () => {
     } finally { Reflect.deleteProperty(document, "execCommand"); }
   });
   it.each([false, true])("retains a guest diagnosis across identity failure and reload (storage blocked=%s)", async (blocked) => {
+    const discard = vi.spyOn(window, "confirm").mockReturnValue(false);
     const url = window.location.href;
     window.history.replaceState(null, "", "/products/send_ready?session=session_1");
     const write = Storage.prototype.setItem;
@@ -285,6 +324,7 @@ describe("Send-Ready result and recovery edges", () => {
       const generate = await screen.findByRole<HTMLButtonElement>("button", { name: "Generate rewrites" });
       expect(generate.disabled).toBe(false);
       expect(restored.calls.filter(call => call.key === ACK)).toHaveLength(1);
+      expect(discard).not.toHaveBeenCalled();
       expect(restored.calls.some(call => call.key.endsWith("/start"))).toBe(false);
     } finally { window.history.replaceState(null, "", url); }
   });
@@ -347,6 +387,7 @@ it("retries the same prepared rewrite input and idempotency key after an ambiguo
 
 describe("artifact and visit lifetimes", () => {
   it("returns the exact diagnosed source before rewrite submit, with destination focus and no starts", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
     const source = "  Draft 😀\nPlease confirm.  ";
     const route = routes({ ...diagnosis, source_text: source });
     route[d.START].push(startResponse({ scenario_session_id: "second_diagnosis" }));
@@ -632,18 +673,26 @@ describe("completed result identity", () => {
   });
 
   it.each([
+    ["missing session", () => errorResponse(404, "scenario_session_not_found")],
+    ["inactive checkpoint", () => errorResponse(409, "scenario_checkpoint_not_actionable")],
+    ["disallowed action", () => errorResponse(409, "scenario_next_action_not_allowed")],
+    ["unrecognized conflict", () => errorResponse(409, "other_conflict")],
+    ["timeout", () => errorResponse(408, "timeout")],
+    ["malformed rejection", () => new Response(null, { status: 409 })],
     ["different artifact", () => completed({ result_artifact_id: "other" })],
     ["missing artifact", () => completed({ result_artifact_id: null })],
     ["unfinished session", () => completed({ status: "running" })],
     ["different session", () => completed({ scenario_session_id: "other" })],
     ["malformed success", () => Response.json({})],
     ["server failure", () => errorResponse(503, "unavailable")],
-  ] as const)("does not advance, record or retry an unverified acknowledgement (%s)", async (_, response) => {
+  ] as const)("keeps the diagnosis readable without retrying an unavailable or uncertain action (%s)", async (_, response) => {
     const made = makeClientCapturingRequests({ ...routes(), [ACK]: [response()] });
     const onEvent = vi.fn();
     render(<SendReadyProduct client={made.client} onEvent={onEvent} />);
     await submitDiagnosis(); await choose();
-    await screen.findByRole("alert");
+    await screen.findByText(SEND_READY_MESSAGES.en.result.continuationFailed);
+    expect(screen.getByText("Review before sending")).toBeTruthy();
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Your draft").value).toBe(SOURCE);
     expect(screen.getByLabelText<HTMLTextAreaElement>("Your draft").disabled).toBe(false);
     expect(screen.queryByRole("button", { name: "Generate rewrites" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Confirm improvement" })).toBeNull();

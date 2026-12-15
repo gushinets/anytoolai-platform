@@ -353,3 +353,47 @@ and repeat the checks in Chromium.
   announcements. ProposalAI passed 12, Brief Decoder 13, Client Update Writer 7,
   Acceptance Builder 13 and Task Finder 7. The guest outage case recorded zero
   checkpoint events before reload and one afterwards, with a single diagnosis.
+
+## Review round 9 — preserve edits and retire unavailable actions
+
+1. Reproduce the loss of edits before confirmation on new, linked and recovered
+   diagnoses. Cover empty, unchanged and different text, including whitespace.
+   Verify cancellation preserves the form, selection and recovery handle.
+2. Compare the editable draft with the canonical diagnosis before sending
+   `select_gap`. Use the same comparison for the previous-details notice.
+   Require explicit consent to discard a different draft and keep the original
+   source for rewrites and Back. Keep the pending edit lock from round 8.
+3. Give the runtime a positive rule for retrying a rejected checkpoint action.
+   Retire unavailable and uncertain actions while preserving the readable result,
+   editor, copy and fresh diagnosis. Check missing sessions, disallowed actions,
+   retryable conflicts, malformed responses, late replies and resets.
+4. Run the shared client and web suites, type checks, lint, production build,
+   six browser smoke suites and focused recovery checks. Verify documentation.
+
+- Fifteen focused cases failed before the fix. Send-Ready now compares the
+  current editor value with the diagnosed source even when the session has no
+  local input. A native confirmation protects every different nonempty string,
+  including edits to spacing. Cancellation leaves the draft and choice intact
+  and sends no request. Empty and identical drafts need no confirmation.
+- The runtime permits a manual retry only for a parsed HTTP 409 with
+  `scenario_checkpoint_conflict`. The client distinguishes this response from
+  a forbidden action or an inactive checkpoint. The runtime retires the action
+  for all other responses, including a missing session, and invalidates retained
+  callbacks. A fresh diagnosis has its own actions.
+- All 1,595 web-mirror tests across 45 files, 429 ce-kit tests and 55 shared-ui
+  tests passed. The first web run exposed a race in a paid denial focus test.
+  The assertion now waits for React to focus the expected heading. All 37
+  Send-Ready bundle and scenario runtime API tests passed with PostgreSQL.
+  TypeScript, ESLint, production build, generated API type, configuration and
+  architecture checks passed.
+- All 27 additional Chromium cases with intercepted paid responses passed.
+  They covered linked, accepted and pending diagnoses, unchanged and different
+  drafts, cancellation, confirmation, 404, 409, 503 and all seven languages.
+  Six more checks delayed successful responses from the local API, with and
+  without prior edits, through normal confirmation, reset and replacement.
+- All 61 Chromium smoke cases passed on the isolated API, worker and PostgreSQL
+  stack with the fake provider and targeted interceptions. Send-Ready passed 9,
+  ProposalAI 12, Brief Decoder 13, Client Update Writer 7, Acceptance Builder 13
+  and Task Finder 7. Cancelling on a linked diagnosis sent no selection request.
+  Accepting recorded one action. An intercepted 404 left the old diagnosis
+  readable and only a fresh check enabled another selection.

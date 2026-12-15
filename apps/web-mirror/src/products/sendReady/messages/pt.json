@@ -38,6 +38,7 @@
     "weakest": "Pontos mais fracos",
     "chooseGap": "Escolha uma melhoria",
     "confirm": "Confirmar melhoria",
+    "discardDraft": "O rascunho mudou. Deseja descartar as alterações e usar o texto analisado para as versões?",
     "continuationFailed": "Não foi possível abrir as versões. Verifique o rascunho novamente para continuar.",
     "variant": "Versão {number}",
     "recommended": "Recomendada",

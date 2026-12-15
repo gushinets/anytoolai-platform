@@ -38,6 +38,7 @@
     "weakest": "Schwächste Bereiche",
     "chooseGap": "Verbesserung wählen",
     "confirm": "Verbesserung bestätigen",
+    "discardDraft": "Dein Entwurf hat sich geändert. Änderungen verwerfen und den geprüften Text für die Varianten verwenden?",
     "continuationFailed": "Die Varianten konnten nicht geöffnet werden. Prüfe den Entwurf erneut, um fortzufahren.",
     "variant": "Variante {number}",
     "recommended": "Empfohlen",

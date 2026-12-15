@@ -824,6 +824,47 @@ it.each(["offline", "no rewrite", "disabled web", "storage blocked"])("keeps a p
   } finally { storage.mockRestore(); }
 });
 
+it.each(["pending", "accepted", "attached"])("protects edits before posting select_gap for paid diagnosis recovery (%s)", async (kind) => {
+  const { productId, scenarioId } = diagnoseDefinition;
+  const client = createPlatformApiClient();
+  const discard = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+  vi.stubGlobal("confirm", discard);
+  const source = "You ignored my message.\nPlease confirm.";
+  if (kind === "pending") {
+    persistPaidStartRecovery(getPaidPersistence(client)!, { version: 1, kind, owner, productId, scenarioId,
+      idempotencyKey: "pending_diagnosis", request: { productId, scenarioId, frontendId: "web_mirror", input: { source_text: source } } });
+  } else if (kind === "accepted") {
+    persistPaidStartRecovery(getPaidPersistence(client)!, { version: 1, kind, owner, productId, scenarioId, scenarioSessionId: "session_1" });
+  }
+  fetcher.mockImplementation(async url => {
+    const path = fetchUrl(url).pathname;
+    fetched.push(path);
+    if (path.endsWith("runtime-config")) return sendReadyConfig();
+    if (path.endsWith("/start")) return startResponse();
+    if (path.endsWith("/session_1") || path.endsWith("/select_gap")) return diagnosisSession();
+    if (path.endsWith("/result_1")) return diagnosisResult();
+    throw new Error("unexpected request");
+  });
+  const attach = kind === "attached" ? { attachSessionId: "session_1", attachFromUrl: true } : {};
+  makeRender(SEND_READY_MESSAGES)(<SendReadyProduct client={client} {...attach} />);
+  fireEvent.click(await screen.findByRole("radio", { name: detectFixture.response_json.issues[0].description }));
+  const draft = screen.getByLabelText<HTMLTextAreaElement>("Your draft");
+  expect(draft.value).toBe("");
+  expect(screen.queryByText("Created from previous details")).toBeNull();
+  fireEvent.change(draft, { target: { value: "A new draft" } });
+  const confirm = screen.getByRole("button", { name: "Confirm improvement" });
+  fireEvent.click(confirm);
+  expect(discard).toHaveBeenCalledTimes(1);
+  expect(fetched.some(path => path.endsWith("/select_gap"))).toBe(false);
+  expect(draft.value).toBe("A new draft");
+  fireEvent.click(confirm);
+  await screen.findByRole("button", { name: "Generate rewrites" });
+  fireEvent.click(screen.getByRole("button", { name: "Back to diagnosis" }));
+  expect((await screen.findByLabelText<HTMLTextAreaElement>("Your draft")).value).toBe(source);
+  expect(fetched.filter(path => path.endsWith("/select_gap"))).toHaveLength(1);
+  expect(fetched.filter(path => path.endsWith("/start"))).toHaveLength(kind === "pending" ? 1 : 0);
+});
+
 it("ignores an acknowledgement that arrives after sign-out", async () => {
   let finish: ((response: Response) => void) | undefined;
   fetcher.mockImplementation(async (url) => {

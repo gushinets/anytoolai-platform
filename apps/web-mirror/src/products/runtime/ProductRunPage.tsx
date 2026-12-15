@@ -19,6 +19,8 @@ import {
   isQuotaCapacityReserved,
   isResultNotFound,
   isResultUnavailable,
+  isScenarioActionConflict,
+  isScenarioCheckpointConflict,
   openHandoffConsent,
   nextAction,
   pollScenarioSession,
@@ -52,7 +54,7 @@ import type { FieldError } from "./fieldValidation";
 import { ProductQuotaStore, UNKNOWN_QUOTA, type QuotaAdmission } from "./quotaAdmission";
 import { ProductShellContext } from "./ProductShellContext";
 import { RunProgress } from "./RunProgress";
-import { assertNever, type ProductDefinition, type ProductRunEvent } from "./productDefinition";
+import { assertNever, type CheckpointOutcome, type ProductDefinition, type ProductRunEvent } from "./productDefinition";
 import styles from "./ProductRunPage.module.css";
 
 export type ProductRunPageProps<V extends Record<string, unknown>, R> = AttachProps & {
@@ -1418,14 +1420,14 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     void fetchResult(phase.target);
   }
 
-  async function acknowledgeResultAction(nextActionId: string, onAcknowledged: () => void): Promise<boolean | "unverified"> {
+  async function acknowledgeResultAction(nextActionId: string, onAcknowledged: () => void): Promise<CheckpointOutcome> {
     const target = checkpointTarget;
     const controller = controllerRef.current;
     const current = () => target !== null && actionableResultRef.current === target &&
       !controller?.signal.aborted && (!client.portalIdentity || client.portalIdentity.isCurrent());
     if (!target?.checkpointId || !current() || nextActionId === COPY_RESULT_NEXT_ACTION_ID ||
       !target.allowedNextActions.includes(nextActionId) ||
-      acknowledgementInFlight.current === target) return false;
+      acknowledgementInFlight.current === target) return "ignored";
     acknowledgementInFlight.current = target;
     setAcknowledgingResult(target);
     try {
@@ -1434,11 +1436,18 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
         checkpointId: target.checkpointId,
         nextActionId,
       }, { signal: controller?.signal });
-      if (!current()) return false;
+      if (!current()) return "ignored";
+      if (!response.ok && isScenarioCheckpointConflict(response.error)) return "retryable";
+
+      // The POST has no idempotency key. Retire this action even for a retained callback.
+      actionableResultRef.current = null;
+      setDisplayedResult(previous => previous === target
+        ? { ...target, allowedNextActions: target.allowedNextActions.filter(id => id !== nextActionId) }
+        : previous);
       if (!response.ok) {
-        // Only a definite rejection is safe to submit again. The POST has no idempotency key.
-        return response.error.type === "backend_error" && response.error.status >= 400 && response.error.status < 500
-          ? false : "unverified";
+        const { error } = response;
+        return error.type === "backend_error" && (error.status === 404 || (error.status === 409 && isScenarioActionConflict(error)))
+          ? "unavailable" : "unverified";
       }
       const snapshot = response.value;
       if (snapshot.status !== "completed" || snapshot.scenarioSessionId !== target.scenarioSessionId ||
@@ -1448,7 +1457,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
         guestId: target.attached || target.resumed ? undefined : guestId,
       });
       onAcknowledged();
-      return true;
+      return "acknowledged";
     } finally {
       if (acknowledgementInFlight.current === target) {
         acknowledgementInFlight.current = null;
@@ -1705,8 +1714,9 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
 
   // Exhausts Phase["kind"]: a new variant must be handled here.
   // An empty read-only form has no current input to compare with the replayed request.
-  const oldResult = canStartFromValues && displayedResult?.input &&
-    !shallowEqualValues(normalizeValues(displayedResult.input), normalizeValues(values));
+  const oldResult = canStartFromValues && displayedResult !== null &&
+    (definition.draftDiffersFromResult?.(values, displayedResult.result) ??
+      (displayedResult.input !== null && !shallowEqualValues(normalizeValues(displayedResult.input), normalizeValues(values))));
   let placeholderMessage: string | null = null;
   let placeholderNode: ReactNode = null;
   let progress: ReactNode = null;
@@ -1835,6 +1845,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
                   checkpointActions={checkpointTarget ? {
                     allowed: checkpointTarget.allowedNextActions.filter((id) => id !== COPY_RESULT_NEXT_ACTION_ID),
                     pending: confirmationPending,
+                    draftChanged: oldResult,
                     acknowledge: acknowledgeResultAction,
                   } : undefined}
                   secondaryAction={showNewTask ? (

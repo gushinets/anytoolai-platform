@@ -53,6 +53,7 @@ export const diagnoseDefinition: ProductDefinition<DiagnosisValues, Diagnosis> =
   toInput: (values) => ({ source_text: values.sourceText }),
   parseInputValues: (raw) => isRecord(raw) && Object.keys(raw).length === 1 && validSource(raw.source_text) ? { sourceText: raw.source_text } : null,
   extractResult: parseDiagnosis,
+  draftDiffersFromResult: ({ sourceText }, result) => sourceText !== "" && sourceText !== result.source,
   Fields: DiagnosisFields,
   Result: DiagnosisResult,
 };

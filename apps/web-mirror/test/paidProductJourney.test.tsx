@@ -143,7 +143,7 @@ it.each([
   const client = await submitPaidStart(scenarioId);
 
   await screen.findByText(message);
-  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Test result" }));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Test result" })));
   expect(screen.getByRole("link", { name: action }).getAttribute("href"))
     .toBe(`https://portal.invalid:8443/${portalLocale}/products/${productId}?from=paid-start-denied`);
   const sectionLabel = screen.getByText(section, { selector: "[lang]" });

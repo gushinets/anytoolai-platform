@@ -60,6 +60,8 @@ export type ProductHandoff = {
   targetProductId: string;
 };
 
+export type CheckpointOutcome = "acknowledged" | "retryable" | "unavailable" | "unverified" | "ignored";
+
 export type ProductResultProps<R> = {
   result: R;
   /**
@@ -75,7 +77,8 @@ export type ProductResultProps<R> = {
   checkpointActions?: {
     allowed: readonly string[];
     pending: boolean;
-    acknowledge: (nextActionId: string, onAcknowledged: () => void) => Promise<boolean | "unverified">;
+    draftChanged: boolean;
+    acknowledge: (nextActionId: string, onAcknowledged: () => void) => Promise<CheckpointOutcome>;
   };
 };
 
@@ -148,6 +151,8 @@ export type ProductDefinition<V extends Record<string, unknown>, R> = {
   /** The input echoed by a canonical result. Used as the rejected submission's baseline
    * after the runtime correlates the artifact with the active session. */
   submittedInputFromResult?: (result: R) => V | null;
+  /** Compare the editable draft with the canonical result even when a link supplied no local input. */
+  draftDiffersFromResult?: (values: V, result: R) => boolean;
   /**
    * Whether a completed run's result counts as "viewed" (`web.result_viewed`). Optional, default
    * true. A product whose viewed-activation is narrower than "a result rendered" (Brief Decoder: a

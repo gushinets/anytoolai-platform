@@ -2550,6 +2550,27 @@ describe("completed result acknowledgement", () => {
   };
   const snapshot = () => sessionResponse({ allowed_next_actions: [actionId], current_checkpoint_id: "actual_checkpoint" });
   beforeEach(() => confirmed.mockClear());
+  it("retires an unavailable action even if the renderer retains the acknowledgement callback", async () => {
+    const made = makeClientCapturingRequests({
+      ...happyPathRoutes(), [ROUTES.SESSION]: [snapshot()],
+      [ackRoute]: [errorResponse(404, "scenario_session_not_found"), snapshot()],
+    });
+    let retry!: () => void;
+    const guarded = { ...definition, Result: (props: Parameters<typeof definition.Result>[0]) => {
+      const { checkpointActions } = props;
+      if (checkpointActions?.allowed.includes(actionId)) {
+        retry = () => { void checkpointActions.acknowledge(actionId, confirmed); };
+      }
+      return <definition.Result {...props} />;
+    } };
+    render(<ProductRunPage definition={guarded} client={made.client} />);
+    await waitForForm(); fillValidForm(); submit(); await waitForResult();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm test" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Confirm test" })).toBeNull());
+    await act(async () => retry());
+    expect(confirmed).not.toHaveBeenCalled();
+    expect(made.calls.filter(call => call.key === ackRoute)).toHaveLength(1);
+  });
   it("retains the checkpoint and action after a failed artifact GET, rejects a duplicate in flight", async () => {
     const made = makeClientWithDeferredCalls({
       ...happyPathRoutes(),

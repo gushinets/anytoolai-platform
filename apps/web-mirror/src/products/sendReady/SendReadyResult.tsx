@@ -4,7 +4,7 @@ import { createContext, useContext, useEffect, useRef, useState, type MouseEvent
 import { Button } from "@anytoolai/shared-ui";
 import { ResultView } from "../../components/ResultView";
 import { useHostT, useProductT } from "../../i18n";
-import { SELECT_GAP_NEXT_ACTION_ID, type ProductResultProps } from "../runtime/productDefinition";
+import { assertNever, SELECT_GAP_NEXT_ACTION_ID, type ProductResultProps } from "../runtime/productDefinition";
 import { MAX_SCORE, readyToSend, selectableGaps, type Diagnosis, type Rewrite } from "./parseSendReady";
 import styles from "./SendReadyProduct.module.css";
 
@@ -35,12 +35,26 @@ export function DiagnosisResult({ result, checkpointActions, secondaryAction }: 
 
   async function confirm(event: MouseEvent<HTMLButtonElement>) {
     if (!selected || !actionable || !checkpointActions || pending) return;
+    if (checkpointActions.draftChanged && !window.confirm(t("result.discardDraft"))) return;
     const origin = document.activeElement;
     refocusRef.current = origin === event.currentTarget ? event.currentTarget : null;
     setStatus("idle");
     try {
       const outcome = await checkpointActions.acknowledge(SELECT_GAP_NEXT_ACTION_ID, () => confirmGap(result.source, selected, origin));
-      setStatus(outcome === "unverified" ? "transitionFailed" : outcome ? "idle" : "failed");
+      switch (outcome) {
+        case "acknowledged":
+        case "ignored":
+          return;
+        case "retryable":
+          setStatus("failed");
+          return;
+        case "unavailable":
+        case "unverified":
+          setStatus("transitionFailed");
+          return;
+        default:
+          return assertNever(outcome);
+      }
     } catch (error) {
       // The server may already have recorded the action. Never turn a local exception into another POST.
       setStatus("transitionFailed");
