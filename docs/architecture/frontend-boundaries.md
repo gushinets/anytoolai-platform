@@ -201,8 +201,10 @@ The shared runtime, not a product, owns the web side of a handoff:
   removal throws. If both mutations fail, the visit retries the reset on the next
   successful save or page exit. An unresolved reset can follow the page through
   history only if the visit identified the marker to retire. Ordinary edits leave
-  the marker alone. Cached work may write only while the same marker is readable,
-  even when the new task has identical fields.
+  the marker alone. If a draft or task read throws, the browser retries the read
+  once. A missing or changed marker is definitive. After navigation, a delayed
+  response needs both the same marker and a matching session to update the draft.
+  If either check remains unavailable, the response can display only on that page.
   Returning through browser history also preserves a later mode selection.
 
   A reset or replacement stays pending if reading and changing the key both fail. The
@@ -257,9 +259,15 @@ The shared runtime, not a product, owns the web side of a handoff:
   The same pending-change rule applies per owner and mode. Replaying a frozen paid
   request preserves the latest stored editable fields. If they cannot be read, replay
   leaves the draft untouched and the accepted session remains in `paid_start`.
-  After the pending write returns, retries, replay and acceptance require the same
-  idempotency key, even if the verification read threw. A new paid send requires
-  successful verification. After acceptance, a thrown verification read gets one
+  New task and terminal failures dismiss the corresponding paid result. If removal
+  fails, the product visit retains its identity across mode changes. The next edit,
+  page exit or product unmount retries removal only for the same owner, product,
+  scenario and accepted session. Deferred cleanup always preserves pending requests.
+  A new paid send requires successful verification. If the first write leaves
+  the slot unchanged, the user can retry it. A verified or potentially stored
+  request, including a write whose verification read threw, requires the same
+  idempotency key on retry, replay and acceptance. A confirmed release after
+  definitive rejection frees the slot. After acceptance, a thrown verification read gets one
   more read without rewriting the record or repeating the request. Binding the
   draft requires the current identity and an exact match of the accepted record,
   including owner, product, scenario and session.

@@ -23,7 +23,6 @@ import {
   prepareScenarioStart,
   readPaidStartRecovery,
   restorePaidScenarioStart,
-  clearPaidStartRecovery,
   refreshGuestIdentity,
   type AsyncStorage,
   type PlatformApiClient,
@@ -46,7 +45,6 @@ import { ProductSelectionStatus, useProductSelection, type ProductSelection, typ
 import { isProductEnabled } from "./enabledProducts";
 import { useLatest } from "./useLatest";
 import { portalPaidDenialDestination } from "../../lib/portalUrls";
-import { getPaidPersistence } from "../../lib/portalSession";
 import type { FieldError } from "./fieldValidation";
 import { ProductQuotaStore, UNKNOWN_QUOTA, type QuotaAdmission } from "./quotaAdmission";
 import { ProductShellContext } from "./ProductShellContext";
@@ -302,7 +300,7 @@ type Phase<R, K extends PropertyKey> =
 export function ProductRunPage<V extends Record<string, unknown>, R>(props: ProductRunPageProps<V, R>) {
   const selection = useProductSelection(props.client, [props.definition], props);
   if (selection.state.kind !== "ready") return <ProductSelectionStatus selection={selection} />;
-  return <ResolvedProductRunPage {...props} draft={selection.draft} selection={selection.state.selection} />;
+  return <ResolvedProductRunPage {...props} draft={selection.draft} paidPersistence={selection.paidPersistence} selection={selection.state.selection} />;
 }
 
 type RejectedInput<V> = Partial<Record<keyof V, { input: Partial<V>; error: FieldError }>>;
@@ -321,6 +319,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   onLockedChange,
   visitId,
   draft,
+  paidPersistence,
   selection,
   onAttachBegin,
   onAttachEnd,
@@ -329,6 +328,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
 }: ProductRunPageProps<V, R> & {
   selection: ProductSelection;
   draft: VisitDraft | undefined;
+  paidPersistence?: ReturnType<typeof useProductSelection>["paidPersistence"];
   initialVisitForm?: VisitFormSnapshot<V>;
   /** Merge edits and known-input verdicts; null resets the active form. */
   onVisitFormChange?: (change: VisitFormSnapshot<V> | null) => void;
@@ -337,7 +337,6 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   const { Fields, Result } = definition;
   const paid = client.portalIdentity !== undefined;
   const draftOwner = client.portalIdentity?.owner;
-  const [paidPersistence] = useState(() => getPaidPersistence(client));
   const [recoveryState] = useState(() => {
     try {
       return { recovery: paidPersistence ? readPaidStartRecovery(paidPersistence, definition.productId) : null, failed: false };
@@ -646,19 +645,12 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   const scenarioId = definition.scenarioId;
   const recoverySchemaRef = definition.outputSchema.schemaRef;
   const recoverySchemaVersion = definition.outputSchema.schemaVersion;
-  function forgetPaidRecovery() {
+  function forgetPaidRecovery(sessionId?: string) {
     if (!paidPersistence || !paidPersistence.isCurrent()) return;
-    try {
-      if (activePreparedRef.current) {
-        activePreparedRef.current.forgetRecovery();
-        activePreparedRef.current = null;
-        return;
-      }
-      const saved = readPaidStartRecovery(paidPersistence, productId);
-      // Ending a selected historical result only forgets that result, never another operation.
-      if (!attachActiveRef.current || saved?.kind !== "accepted" || saved.scenarioSessionId !== attachedSessionRef.current) return;
-      clearPaidStartRecovery(paidPersistence.storage, productId);
-    } catch { /* Retain recovery if tab storage cannot safely read or remove it. */ }
+    const prepared = activePreparedRef.current;
+    activePreparedRef.current = null;
+    if (sessionId) paidPersistence.dismiss(scenarioId, sessionId, prepared);
+    else callSafely(() => prepared?.forgetRecovery());
   }
   // See `ProductRunPageProps.visitId`'s own docstring: falls back to `productId` alone (the old
   // behavior) when no route wrapper supplies a per-visit id.
@@ -993,7 +985,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     retireDraftRun(scenarioSessionId);
     resumedRunRef.current = null;
     setPendingStart(null);
-    forgetPaidRecovery();
+    forgetPaidRecovery(scenarioSessionId);
     if (attachActiveRef.current) {
       // A terminal failure of the attached session (failed/expired, unknown id, unusable result): the
       // route must stop restoring it, or every reload would just show the same error again.
@@ -1148,7 +1140,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
         }
       }
       retireDraftRun(scenarioSessionId);
-      forgetPaidRecovery();
+      forgetPaidRecovery(scenarioSessionId);
       if (attachActiveRef.current || displayedResult?.attached) callSafely(onAttachEndRef.current);
       attachActiveRef.current = false;
       resumedRunRef.current = null;
@@ -1475,7 +1467,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     rejectedInputRef.current = null;
     liveValidationFieldsRef.current.clear();
     setPendingStart(null);
-    forgetPaidRecovery();
+    forgetPaidRecovery(phase.scenarioSessionId);
     activeScenarioSessionIdRef.current = null;
     activeInputRef.current = null;
     attachActiveRef.current = false;
@@ -1511,6 +1503,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     const next = { ...values, [field]: value };
     setValues(next);
     onVisitFormChange?.({ values: next });
+    paidPersistence?.flush();
     if (draft) {
       saveDraftValues(draft.key, next, draft);
       saveProductDraftScenario(productId, scenarioId, draftOwner);

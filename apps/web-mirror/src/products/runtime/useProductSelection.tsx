@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { clearPaidStartRecovery, getScenarioSession, readPaidStartRecovery,
-  type PlatformApiClient, type ScenarioSession } from "@anytoolai/ce-kit";
+import { forgetPaidStart, getScenarioSession, readPaidStartRecovery,
+  type PlatformApiClient, type PreparedScenarioStart, type ScenarioSession } from "@anytoolai/ce-kit";
 import { Button, Card } from "@anytoolai/shared-ui";
 import { ErrorState } from "../../components/ErrorState";
 import { useHostT, useProductT } from "../../i18n";
@@ -13,8 +13,33 @@ import styles from "../../components/cardStack.module.css";
 type SelectionScenario = { productId: string; scenarioId: string; messageScope: string; draft?: unknown };
 export type VisitDraft = DraftRecovery & { key: string };
 
+function paidVisit(client: PlatformApiClient, productId: string) {
+  const persistence = getPaidPersistence(client);
+  if (!persistence) return;
+  // There is one paid slot per product. Keep only the dismissed result's identity across modes.
+  let dismissed: { productId: string; scenarioId: string; scenarioSessionId: string } | undefined;
+  function flush(prepared?: PreparedScenarioStart | null) {
+    if (!dismissed || !persistence) return;
+    try {
+      // Only the original handle can release its own pending key if acceptance wasn't persisted.
+      if (prepared) prepared.forgetRecovery();
+      else forgetPaidStart(persistence, dismissed);
+      dismissed = undefined;
+    } catch { /* Retry only the accepted result on edit or exit. */ }
+  }
+  return {
+    ...persistence,
+    flush,
+    dismiss(scenarioId: string, scenarioSessionId: string, prepared: PreparedScenarioStart | null) {
+      dismissed = { productId, scenarioId, scenarioSessionId };
+      flush(prepared);
+    },
+  };
+}
+
 /** A product visit outlives its active form. Inactive modes can have unresolved changes too. */
-function useVisitDrafts(client: PlatformApiClient, scenarios: readonly SelectionScenario[]) {
+function useVisitRecovery(client: PlatformApiClient, scenarios: readonly SelectionScenario[]) {
+  const [paidPersistence] = useState(() => paidVisit(client, scenarios[0].productId));
   const [drafts] = useState(() => {
     const entries = new Map<string, VisitDraft>();
     for (const { productId, scenarioId, messageScope, draft } of scenarios) {
@@ -26,9 +51,10 @@ function useVisitDrafts(client: PlatformApiClient, scenarios: readonly Selection
   });
 
   useEffect(() => {
-    if (!drafts.size) return;
+    if (!drafts.size && !paidPersistence) return;
     function reconcile() {
       if (client.portalIdentity && !client.portalIdentity.isCurrent()) return;
+      paidPersistence?.flush();
       for (const draft of drafts.values()) reconcileDraft(draft.key, draft);
     }
     window.addEventListener("pagehide", reconcile);
@@ -37,8 +63,8 @@ function useVisitDrafts(client: PlatformApiClient, scenarios: readonly Selection
       // The All tools link leaves the product without unloading the document.
       reconcile();
     };
-  }, [client, drafts]);
-  return drafts;
+  }, [client, drafts, paidPersistence]);
+  return { drafts, paidPersistence };
 }
 
 export type ProductSelection =
@@ -53,7 +79,7 @@ const terminal = (session: ScenarioSession) =>
 
 /** Resolve the mode and attachment once, before the runtime restores a form or starts polling. */
 export function useProductSelection(client: PlatformApiClient, scenarios: readonly SelectionScenario[], attach: AttachProps) {
-  const drafts = useVisitDrafts(client, scenarios);
+  const { drafts, paidPersistence } = useVisitRecovery(client, scenarios);
   const [state, setState] = useState<SelectionState>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
   const latest = useRef({ scenarios, attach });
@@ -66,7 +92,7 @@ export function useProductSelection(client: PlatformApiClient, scenarios: readon
     controllerRef.current = controller;
     const { scenarios, attach } = latest.current;
     const productId = scenarios[0].productId;
-    const persistence = getPaidPersistence(client);
+    const persistence = paidPersistence;
     const current = () => !controller.signal.aborted && (!client.portalIdentity || client.portalIdentity.isCurrent());
     if (!current()) return;
     const savedChoice = readProductDraftScenario(productId, client.portalIdentity?.owner);
@@ -175,7 +201,7 @@ export function useProductSelection(client: PlatformApiClient, scenarios: readon
     }
     void resolve();
     return () => controller.abort();
-  }, [client, attachSessionId, attachFromUrl, attempt]);
+  }, [client, attachSessionId, attachFromUrl, attempt, paidPersistence]);
 
   function selectForm(scenarioId: string) {
     if (client.portalIdentity && !client.portalIdentity.isCurrent()) return;
@@ -194,13 +220,13 @@ export function useProductSelection(client: PlatformApiClient, scenarios: readon
   function discard() {
     if (state.kind !== "unavailable" && state.kind !== "identity-missing") return;
     const productId = latest.current.scenarios[0].productId;
-    const persistence = getPaidPersistence(client);
+    const persistence = paidPersistence;
     if (client.portalIdentity && !client.portalIdentity.isCurrent()) return;
     let nextRecovery: ReturnType<typeof readPaidStartRecovery> = null;
     try {
       const recovery = persistence ? readPaidStartRecovery(persistence, productId) : null;
       if (persistence && recovery?.kind === "accepted" && recovery.scenarioSessionId === state.sessionId) {
-        clearPaidStartRecovery(persistence.storage, productId);
+        persistence.dismiss(recovery.scenarioId, state.sessionId, null);
       } else nextRecovery = recovery;
     } catch { setState({ kind: "error" }); return; }
     forgetAttachSession(productId, state.sessionId);
@@ -211,7 +237,7 @@ export function useProductSelection(client: PlatformApiClient, scenarios: readon
     } else setState({ kind: "ready", selection: { kind: "form", scenarioId: latest.current.scenarios[0].scenarioId } });
   }
   function retry() { setState({ kind: "loading" }); setAttempt((value) => value + 1); }
-  return { state, selectForm, discard, retry, draft: state.kind === "ready" ? drafts.get(state.selection.scenarioId) : undefined };
+  return { state, selectForm, discard, retry, paidPersistence, draft: state.kind === "ready" ? drafts.get(state.selection.scenarioId) : undefined };
 }
 
 export function ProductSelectionStatus({ selection }: { selection: ReturnType<typeof useProductSelection> }) {

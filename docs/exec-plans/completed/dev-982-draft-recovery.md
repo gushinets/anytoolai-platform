@@ -342,3 +342,46 @@ frontend check timed out opening Atom Lab. The repeat passed with the original
 timeouts, including 349 Atom Lab tests, 437 shared client tests, 1,646 web tests,
 generated API types and builds. The changed web files also passed lint and type
 checks after the reset retry change.
+
+## Storage outcomes and paid dismissal
+
+- [x] Reproduce a transient read during guest acceptance, failed paid dismissal, and a refused fresh paid write.
+- [x] Distinguish confirmed storage state from unavailable evidence for both guest and paid recovery.
+- [x] Keep an unconfirmed paid dismissal for the product visit. Retry only against the operation it belongs to.
+- [x] Exercise same-key retries, conflicting changes, remounts and actual browser history, then verify the frontend and docs.
+
+At `8887b42d`, 16 form cases and one client case reproduced all three reports.
+The read of a draft or task marker can throw once without changing the saved
+record. A second read now supplies evidence for the existing comparison.
+A missing marker, a changed predecessor or continued failure after navigation
+still prevents a delayed response from taking over.
+
+Paid dismissal and prepared starts now share the same ownership check. A failed
+result dismissal retains only its identity for the visit. Edits and exits can
+retry it across modes without removing someone else's request. Pending writes
+are verified in the same function that writes them. An unchanged slot permits
+another fresh attempt. Inconclusive verification keeps the original key guard.
+
+Testing found that reading again after releasing a definitely rejected request
+could lose the release when the read threw. Verification of removal now applies
+only to accepted results. Chrome confirmed that the same input retries with the
+original key and edited input uses a new one in all four draft-enabled forms.
+
+The expanded web suite passed 720 tests. All 439 shared client tests and 83
+additional component cases across the seven paid forms passed twice.
+Chrome 156 passed 40 guest checks across two runs with the local API, worker,
+PostgreSQL 18 and deterministic provider. Both runs covered transient failures
+on the marker and draft keys in all four forms. Reload fetched only the new
+session and its artifact, preserving the original input and start time.
+
+Chrome also passed 20 focused checks, an 80-case regression run and 44 final
+checks with simulated services. These include repeated cases. Paid checks used
+a test Portal identity without live billing. Persistent storage failure can
+still prevent cleanup through reload. No retry may erase an unrelated operation.
+
+The frontend check passed lint, type checks and 349 Atom Lab browser tests.
+It stopped on a paid-denial test that checked focus before the React effect
+ran. The test now waits for focus on the same heading. All 1,669 web tests
+then passed, including a separate repeat of the 360 cases in the four changed
+web suites. Generated API types, workspace builds and web lint and type checks
+also passed when run separately.

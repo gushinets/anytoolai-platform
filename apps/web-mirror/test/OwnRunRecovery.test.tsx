@@ -245,7 +245,8 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
     first.resolveCall(r.START, 0, startResponse());
     await screen.findByText("New own result.");
-    fireEvent.click(screen.getByRole("button", { name: scenario.rewrite }));
+    const input = readProductDraft(draftKey)!.values;
+    const startedAtMs = submitAt(scenario.rewrite);
     await waitFor(() => expect(first.calls.filter(call => call.key === r.START)).toHaveLength(2));
     const back = openOtherDocument(original, makeClient(queues()).client);
     await screen.findByText("New own result.");
@@ -258,8 +259,63 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
       render(<Page client={fresh.client} />);
       return fresh;
     }
-    return { label, acceptAndReload };
+    return { label, input, startedAtMs, acceptAndReload };
   }
+
+  it.each(["task", "draft"])("recovers a delayed rewrite after one unreadable %s", async target => {
+    const { input, startedAtMs, acceptAndReload } = await openSecondDocumentDuringRewrite();
+    const key = target === "task" ? `${draftKey}.task` : draftKey;
+    const read = blockDraftReads(key, 1);
+    const fresh = await acceptAndReload();
+    expect(read).toHaveBeenCalledWith(key);
+    read.mockRestore();
+    expect(readProductDraft(draftKey)).toEqual({ values: input, run: { scenarioSessionId: "session_2", input, startedAtMs } });
+    await screen.findByText("Replacement result.");
+    expectOnlyReplacement(fresh.calls);
+  });
+
+  async function revisitMode(label: string | RegExp) {
+    if (scenario.radio) {
+      const other = mode === "update" ? "Reply Draft" : "Update";
+      fireEvent.click(screen.getByRole("radio", { name: other }));
+      await screen.findByLabelText(other === "Update" ? "Progress notes" : "Client message");
+      fireEvent.click(screen.getByRole("radio", { name: scenario.radio }));
+      await screen.findByLabelText(label);
+      await act(async () => {});
+      expectCleanForm("");
+    }
+  }
+
+  it.each(["edit", "exit"])("retries a failed paid New task dismissal on %s before reload", async retry => {
+    const { visit, key } = visits("paid");
+    const { original, label } = await fillForm(visit(true).client);
+    fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
+    await screen.findByText("New own result.");
+    const paidKey = `anytoolai.paid_start.v1.${productId}`;
+    const previous = sessionStorage.getItem(paidKey);
+    expect(previous).toBeTruthy();
+    const removal = blockDraftRemoval(paidKey);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "New task" }));
+      expect(removal).toHaveBeenCalledWith(paidKey);
+      if (retry === "edit") {
+        removal.mockRestore();
+        await revisitMode(label);
+      }
+      fireEvent.change(screen.getByLabelText(label), { target: { value: scenario.replacement } });
+      expect(sessionStorage.getItem(paidKey)).toBe(retry === "edit" ? null : previous);
+    } finally {
+      removal.mockRestore();
+    }
+    original.unmount();
+    const fresh = visit();
+    render(<Page client={fresh.client} />);
+    await screen.findByLabelText(label);
+    await act(async () => {});
+    expectNoRunRequests(fresh.calls);
+    expectCleanForm(scenario.replacement);
+    expect(readProductDraft(key)).toEqual({ values: scenario.expectedValues(scenario.replacement) });
+  });
 
   async function openSecondDocumentDuringStart(missedEdit = false) {
     const first = makeClientWithDeferredCalls(queues(), { [r.START]: 1 });
@@ -483,13 +539,7 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     expect(readProductDraft(draftKey)?.run).toEqual(saved);
     const before = first.calls.length;
     if (scenario.radio) {
-      const other = mode === "update" ? "Reply Draft" : "Update";
-      fireEvent.click(screen.getByRole("radio", { name: other }));
-      await screen.findByLabelText(other === "Update" ? "Progress notes" : "Client message");
-      fireEvent.click(screen.getByRole("radio", { name: scenario.radio }));
-      await screen.findByLabelText(label);
-      await act(async () => {});
-      expectCleanForm("");
+      await revisitMode(label);
       expectNoRunRequests(first.calls.slice(before));
     }
     const text = `  ${scenario.replacement}  `;

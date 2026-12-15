@@ -4,8 +4,8 @@ import { generateIdempotencyKey } from "./idempotencyKey";
 import { parseScenarioStartResponse } from "./parseScenarioSessionSnapshot";
 import type { ScenarioSessionSnapshot, ScenarioStartRequest } from "./types";
 import {
-  clearPaidStartRecovery, PaidStartRecoveryConflict, persistPaidStartRecovery, readPaidStartRecovery,
-  writePaidStartRecovery, type PaidStartPersistence, type PaidStartRecovery,
+  forgetPaidStart, PaidStartRecoveryConflict, PaidStartUnverified, persistPaidStartRecovery,
+  type PaidStartPersistence, type PaidStartRecovery,
 } from "./paidStartRecovery";
 import { samePortalOwner } from "../identity/portalSession";
 
@@ -71,11 +71,9 @@ function prepareWithKey(request: ScenarioStartRequest, restoredKey: string | und
 
   return {
     forgetRecovery() {
-      if (!persistence || !persistence.isCurrent()) return;
-      const saved = readPaidStartRecovery(persistence, frozenRequest.productId);
-      if ((saved?.kind === "pending" && saved.idempotencyKey === idempotencyKey) ||
-        (saved?.kind === "accepted" && saved.scenarioSessionId === acceptedSessionId)) {
-        clearPaidStartRecovery(persistence.storage, frozenRequest.productId);
+      if (persistence && forgetPaidStart(persistence, {
+        productId: frozenRequest.productId, scenarioId: frozenRequest.scenarioId, idempotencyKey, scenarioSessionId: acceptedSessionId,
+      })) {
         expectedPendingKey = undefined;
       }
     },
@@ -86,11 +84,11 @@ function prepareWithKey(request: ScenarioStartRequest, restoredKey: string | und
       if (persistence) {
         if (!persistence.isCurrent()) return { ok: false, error: { type: "aborted" } };
         try {
-          const verify = writePaidStartRecovery(persistence, { version: 1, kind: "pending", owner: persistence.owner,
+          persistPaidStartRecovery(persistence, { version: 1, kind: "pending", owner: persistence.owner,
             productId: frozenRequest.productId, scenarioId: frozenRequest.scenarioId, idempotencyKey, request: frozenRequest }, expectedPendingKey);
           expectedPendingKey = idempotencyKey;
-          verify();
         } catch (error) {
+          if (error instanceof PaidStartUnverified) expectedPendingKey = idempotencyKey;
           return { ok: false, error: { type: "local_error", code: error instanceof PaidStartRecoveryConflict ? "paid_recovery_pending" : "paid_storage_unavailable" } };
         }
         options?.onRecoveryPersisted?.();

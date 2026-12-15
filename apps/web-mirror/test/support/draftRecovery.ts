@@ -1,17 +1,17 @@
 import { expect, vi } from "vitest";
 
-export function blockDraftReads(key: string) {
+export function blockDraftReads(key: string, failures = Infinity) {
   const get = Storage.prototype.getItem;
   return vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, item) {
-    if (this === window.sessionStorage && item === key) throw new Error("Read blocked");
+    if (this === window.sessionStorage && item === key && failures-- > 0) throw new Error("Read blocked");
     return get.call(this, item);
   });
 }
 
-export function blockDraftRemoval(key: string) {
+export function blockDraftRemoval(...keys: string[]) {
   const remove = Storage.prototype.removeItem;
   return vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (this: Storage, item) {
-    if (this === window.sessionStorage && item === key) throw new Error("Removal blocked");
+    if (this === window.sessionStorage && keys.includes(item)) throw new Error("Removal blocked");
     remove.call(this, item);
   });
 }

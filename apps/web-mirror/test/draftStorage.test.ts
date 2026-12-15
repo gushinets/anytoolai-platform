@@ -140,7 +140,7 @@ describe("tab draft storage", () => {
     expect(readProductDraft(key)).toEqual(changed ? { values: "newer", run: later } : { values: "missed" });
   });
 
-  it.each(["reset", "run", "unreadable"])("leaves a later document's choice intact on delayed acceptance (%s)", change => {
+  it.each(["reset", "run", "unreadable", "unreadable task", "changed task"])("leaves a later document's choice intact on delayed acceptance (%s)", change => {
     const recovery: DraftRecovery = { retiredIds: new Set() };
     saveDraftValues(key, "submitted");
     beginDraftSubmission(key, recovery);
@@ -149,7 +149,10 @@ describe("tab draft storage", () => {
     else saveDraftValues(key, "newer");
     if (change === "run") saveDraftRun(key, later);
     const expected = readProductDraft(key);
-    const reads = change === "unreadable" ? blockDraftReads(key) : undefined;
+    const marker = `${key}.task`;
+    if (change === "changed task") sessionStorage.setItem(marker, "different");
+    const reads = change === "unreadable" ? blockDraftReads(key)
+      : change.endsWith("task") ? blockDraftReads(marker, change === "changed task" ? 1 : Infinity) : undefined;
     try {
       saveDraftRun(key, replacement, recovery);
     } finally {

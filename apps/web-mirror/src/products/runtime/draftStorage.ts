@@ -9,11 +9,13 @@ const UNAVAILABLE = Symbol("draft unavailable");
 type DraftRead = StoredDraft | undefined | typeof UNAVAILABLE;
 
 function readRaw(key: string): string | null | typeof UNAVAILABLE {
-  try {
-    return window.sessionStorage.getItem(key);
-  } catch {
-    return UNAVAILABLE;
+  // A transient exception proves neither a reset nor a match. Retry only the read.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return window.sessionStorage.getItem(key);
+    } catch { /* No evidence yet. */ }
   }
+  return UNAVAILABLE;
 }
 
 // A task can have no session both before and after a reset. Keep its identity separate

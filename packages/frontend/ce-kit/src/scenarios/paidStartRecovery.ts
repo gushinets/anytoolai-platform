@@ -28,30 +28,48 @@ export function parsePaidStartRecovery(value: unknown): PaidStartRecovery | null
   } };
 }
 
-export function readPaidStartRecovery(persistence: PaidStartPersistence, productId: string): PaidStartRecovery | null {
-  const raw = persistence.storage.getItem(recoveryKey(productId));
+function decodeRecovery(raw: string | null, productId: string): PaidStartRecovery | null {
   if (!raw) return null;
-  const value: unknown = JSON.parse(raw);
-  const recovery = parsePaidStartRecovery(value);
+  const recovery = parsePaidStartRecovery(JSON.parse(raw));
   if (!recovery || recovery.productId !== productId) throw new Error("paid_recovery_invalid");
-  if (!samePortalOwner(recovery.owner, persistence.owner)) {
+  return recovery;
+}
+
+export function readPaidStartRecovery(persistence: PaidStartPersistence, productId: string): PaidStartRecovery | null {
+  const recovery = decodeRecovery(persistence.storage.getItem(recoveryKey(productId)), productId);
+  if (recovery && !samePortalOwner(recovery.owner, persistence.owner)) {
     clearPaidStartRecovery(persistence.storage, productId);
     return null;
   }
   return recovery;
 }
 
-export class PaidStartRecoveryConflict extends Error {}
-
-export function persistPaidStartRecovery(persistence: PaidStartPersistence, recovery: PaidStartRecovery, expectedPendingKey?: string): void {
-  const verify = writePaidStartRecovery(persistence, recovery, expectedPendingKey);
-  verify();
+/** A delayed dismissal must never purge another owner's recovery or a replacement operation. */
+export function forgetPaidStart(
+  persistence: PaidStartPersistence,
+  target: { productId: string; scenarioId: string; scenarioSessionId?: string; idempotencyKey?: string },
+): boolean {
+  if (!persistence.isCurrent()) return false;
+  const key = recoveryKey(target.productId);
+  const raw = persistence.storage.getItem(key);
+  const saved = decodeRecovery(raw, target.productId);
+  if (!saved || !samePortalOwner(saved.owner, persistence.owner) || saved.scenarioId !== target.scenarioId) return false;
+  if (saved.kind === "pending" ? saved.idempotencyKey !== target.idempotencyKey : saved.scenarioSessionId !== target.scenarioSessionId) return false;
+  persistence.storage.removeItem(key);
+  // Only a dismissed result can be retried later. A definite rejection already freed its key.
+  if (saved.kind === "accepted" && persistence.storage.getItem(key) === raw) throw new Error("paid_storage_unavailable");
+  return true;
 }
 
-/** Once setItem returns, another document can replay the request even if verification fails. */
-export function writePaidStartRecovery(persistence: PaidStartPersistence, recovery: PaidStartRecovery, expectedPendingKey?: string): () => void {
+export class PaidStartRecoveryConflict extends Error {}
+export class PaidStartUnverified extends Error {}
+
+export function persistPaidStartRecovery(persistence: PaidStartPersistence, recovery: PaidStartRecovery, expectedPendingKey?: string): void {
   if (!persistence.isCurrent() || !samePortalOwner(persistence.owner, recovery.owner)) throw new Error("paid_identity_changed");
-  const current = readPaidStartRecovery(persistence, recovery.productId);
+  const key = recoveryKey(recovery.productId);
+  const previous = persistence.storage.getItem(key);
+  const current = decodeRecovery(previous, recovery.productId);
+  if (current && !samePortalOwner(current.owner, persistence.owner)) throw new Error("paid_identity_changed");
   // Only a fresh start or explicit result selection can claim an empty slot.
   const pendingKey = current?.kind === "pending" ? current.idempotencyKey : undefined;
   if (expectedPendingKey !== undefined && pendingKey !== expectedPendingKey) {
@@ -66,20 +84,18 @@ export function writePaidStartRecovery(persistence: PaidStartPersistence, recove
       JSON.stringify(current.request.input) !== JSON.stringify(recovery.request.input))) {
     throw new PaidStartRecoveryConflict("paid_recovery_pending");
   }
-  const key = recoveryKey(recovery.productId);
   const raw = JSON.stringify(recovery);
   persistence.storage.setItem(key, raw);
-  return function verify() {
-    let stored: string | null;
-    try {
-      stored = persistence.storage.getItem(key);
-    } catch (error) {
-      // Pending must fail before sending. After acceptance retry only the read, never the write.
-      if (recovery.kind === "pending") throw error;
-      stored = persistence.storage.getItem(key);
-    }
-    if (stored !== raw || !persistence.isCurrent()) throw new Error("paid_storage_unavailable");
-  };
+  let stored: string | null;
+  try {
+    stored = persistence.storage.getItem(key);
+  } catch {
+    // An unverified pending request may already be replayable. Never send it here.
+    if (recovery.kind === "pending") throw new PaidStartUnverified("paid_storage_unavailable");
+    stored = persistence.storage.getItem(key);
+  }
+  if (stored !== raw && stored === previous) throw new Error("paid_storage_unavailable");
+  if (stored !== raw || !persistence.isCurrent()) throw new PaidStartUnverified("paid_storage_unavailable");
 }
 
 /** Selecting a historical result must not replace an unresolved start's only replay handle. */

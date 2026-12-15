@@ -145,17 +145,30 @@ describe("paid prepared starts", () => {
     old.forgetRecovery();
     expect(readPaidStartRecovery(saved, productId)).toEqual(newer);
   });
-  it("releases only its own definitely rejected request so edited input can use a fresh key", async () => {
+  it.each(["same", "edited"])("releases a definitely rejected request before retry with %s input", async input => {
     const saved = persistence();
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ error: { code: "quota_capacity_reserved", message: "Busy", request_id: "req_1" } }, { status: 429 })).mockImplementation(async () => accepted());
     const client = new PlatformApiClient({ baseUrl: "https://kernel.invalid", fetchImpl });
     const request = { productId: "proposal_ai", scenarioId: scenarios[0], frontendId: "web_mirror", input: { text: "Original input" } };
     const prepared = prepareScenarioStart(request, saved);
     expect((await prepared.execute(client)).ok).toBe(false);
-    prepared.forgetRecovery();
+    const remove = saved.storage.removeItem;
+    const read = vi.spyOn(saved.storage, "getItem");
+    saved.storage.removeItem = key => {
+      remove(key);
+      read.mockImplementation(() => { throw new Error("Unavailable after removal"); });
+    };
+    try {
+      prepared.forgetRecovery();
+    } finally {
+      read.mockRestore();
+    }
     expect(readPaidStartRecovery(saved, request.productId)).toBeNull();
-    expect((await prepareScenarioStart({ ...request, input: { text: "Edited input" } }, saved).execute(client)).ok).toBe(true);
-    expect(fetchImpl.mock.calls[1][1]?.headers).not.toEqual(fetchImpl.mock.calls[0][1]?.headers);
+    const retry = input === "same" ? prepared : prepareScenarioStart({ ...request, input: { text: "Edited input" } }, saved);
+    expect((await retry.execute(client)).ok).toBe(true);
+    const keys = fetchImpl.mock.calls.map(([, options]) => new Headers(options?.headers).get("Idempotency-Key"));
+    expect(keys[0]).toBeTruthy();
+    expect(keys[0] === keys[1]).toBe(input === "same");
   });
   it("does not replace the frozen request under the same pending key", async () => {
     const saved = persistence();
@@ -226,18 +239,24 @@ describe("paid prepared starts", () => {
     expect(final).toMatchObject({ version: 1, kind: "accepted", scenarioSessionId: "session_1", owner });
     expect(final).not.toHaveProperty("request");
   });
-  it("refuses new paid sends when persistence fails, including silent refusal", async () => {
-    for (const setItem of [() => { throw new Error("storage denied"); }, () => {}]) {
-      const saved = persistence();
-      saved.storage.setItem = setItem;
-      const fetchImpl = vi.fn<typeof fetch>();
-      const client = new PlatformApiClient({ baseUrl: "https://kernel.invalid", fetchImpl });
-      const onRecoveryPersisted = vi.fn();
-      const result = await prepareScenarioStart({ productId: "proposal_ai", scenarioId: scenarios[0], frontendId: "web_mirror", input: {} }, saved).execute(client, { onRecoveryPersisted });
-      expect(result).toEqual({ ok: false, error: { type: "local_error", code: "paid_storage_unavailable" } });
-      expect(fetchImpl).not.toHaveBeenCalled();
-      expect(onRecoveryPersisted).not.toHaveBeenCalled();
-    }
+  it.each(["throw", "silent refusal"])("allows a fresh retry after a failed first write (%s)", async failure => {
+    const saved = persistence();
+    vi.spyOn(saved.storage, "setItem").mockImplementationOnce(() => {
+      if (failure === "throw") throw new Error("storage denied");
+    });
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () => accepted());
+    const client = new PlatformApiClient({ baseUrl: "https://kernel.invalid", fetchImpl });
+    const onRecoveryPersisted = vi.fn();
+    const handle = prepareScenarioStart({ productId: "proposal_ai", scenarioId: scenarios[0], frontendId: "web_mirror", input: {} }, saved);
+    const result = await handle.execute(client, { onRecoveryPersisted });
+    expect(result).toEqual({ ok: false, error: { type: "local_error", code: "paid_storage_unavailable" } });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(onRecoveryPersisted).not.toHaveBeenCalled();
+    expect(readPaidStartRecovery(saved, "proposal_ai")).toBeNull();
+    expect((await handle.execute(client, { onRecoveryPersisted })).ok).toBe(true);
+    expect(onRecoveryPersisted).toHaveBeenCalledOnce();
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    expect(readPaidStartRecovery(saved, "proposal_ai")).toMatchObject({ kind: "accepted", scenarioSessionId: "session_1" });
   });
   it("clears a different owner's frozen input", async () => {
     const saved = persistence();

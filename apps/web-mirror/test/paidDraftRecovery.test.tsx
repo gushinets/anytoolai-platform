@@ -248,6 +248,33 @@ it("keeps a later paid binding and its execution recovery when editing an older 
   expect(paths).not.toContain("/v1/scenario-sessions/session_2");
 });
 
+it.each(["same", "owner", "scenario", "session", "pending"])("rechecks a restored paid result before deferred dismissal (%s)", async change => {
+  const { productId } = TEST_PRODUCT_IDS;
+  const key = `anytoolai.paid_start.v1.${productId}`;
+  const accepted = { version: 1, kind: "accepted", owner, ...TEST_PRODUCT_IDS, scenarioSessionId: "session_1" } as const;
+  persistPaidStartRecovery(getPaidPersistence(createPlatformApiClient())!, accepted);
+  const page = open();
+  await screen.findByText("Generated result text.");
+  const removal = blockDraftRemoval(key);
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    expect(removal).toHaveBeenCalledWith(key);
+  } finally {
+    removal.mockRestore();
+  }
+  const replacement = change === "pending"
+    ? { version: 1, kind: "pending", owner, ...TEST_PRODUCT_IDS, idempotencyKey: "later_key",
+      request: { ...TEST_PRODUCT_IDS, frontendId: "web_mirror", input: { text: "Later request" } } }
+    : { ...accepted, owner: change === "owner" ? otherOwner : owner,
+      scenarioId: change === "scenario" ? "test_product.other_v1" : accepted.scenarioId,
+      scenarioSessionId: change === "session" ? "session_2" : accepted.scenarioSessionId };
+  sessionStorage.setItem(key, JSON.stringify(replacement));
+  fireEvent.change(textField(), { target: { value: "Replacement" } });
+  page.unmount();
+  expect(sessionStorage.getItem(key)).toBe(change === "same" ? null : JSON.stringify(replacement));
+  expect(starts).toHaveLength(0);
+});
+
 it.each([
   { firstSave: "edit", unreadable: false }, { firstSave: "submit", unreadable: false },
   { firstSave: "edit", unreadable: true }, { firstSave: "submit", unreadable: true },
@@ -257,7 +284,7 @@ it.each([
   const persistence = getPaidPersistence(createPlatformApiClient())!;
   const isolated = [undefined, otherOwner].map(scope => productDraftKey(productId, definition.messageScope, scope));
   for (const otherKey of isolated) saveDraftValues(otherKey, { text: "Unrelated draft" });
-  open();
+  const page = open();
   fireEvent.change(await screen.findByLabelText("Text"), { target: { value: "Original paid task" } });
   fireEvent.click(screen.getByRole("button", { name: "Run" }));
   await screen.findByText("Generated result text.");
@@ -265,7 +292,7 @@ it.each([
   if (unreadable) saveDraftRun(key, { scenarioSessionId: "other_document", input: { text: "Later paid task" } });
   const saved = readProductDraft(key);
   const reads = unreadable ? blockDraftReads(key) : undefined;
-  const removal = blockDraftRemoval(key);
+  const removal = blockDraftRemoval(key, `anytoolai.paid_start.v1.${productId}`);
   try {
     fireEvent.click(screen.getByRole("button", { name: "New task" }));
     expect(removal.mock.calls.filter(([item]) => item === key)).toHaveLength(1);
@@ -284,6 +311,16 @@ it.each([
     expect(readProductDraft(key)).toEqual(writes ? saved : { values });
   } finally {
     writes?.mockRestore();
+  }
+
+  if (firstSave === "edit") {
+    page.unmount();
+    paths.length = 0;
+    open();
+    await screen.findByLabelText("Text");
+    expect(textField().value).toBe(values.text);
+    expect(paths.filter(path => !path.endsWith("runtime-config"))).toEqual([]);
+    expect(starts).toHaveLength(1);
   }
 
   const next = { scenario_session_id: "session_2", result_artifact_id: "result_2" };
