@@ -112,6 +112,22 @@ def _literal(value: str) -> Any:
     return json.loads(value[len("literal:") :])
 
 
+def _registered_extraction_prompt() -> str:
+    action_config_id = _steps()["extract"]["action_config_id"]
+    (action_config,) = (
+        entry
+        for entry in _load_yaml("action_configs.yaml")["action_configs"]
+        if entry["action_config_id"] == action_config_id
+    )
+    (prompt,) = (
+        entry
+        for entry in _load_yaml("prompts.yaml")["prompts"]
+        if entry["prompt_ref"] == action_config["prompt_ref"]
+    )
+    template = (PRODUCT_DIR / prompt["template_path"]).read_text(encoding="utf-8")
+    return " ".join(template.split())
+
+
 def _fixture_response(stem: str) -> dict[str, Any]:
     path = FIXTURE_ROOT / f"{stem}.json"
     response = json.loads(path.read_text(encoding="utf-8"))["response_json"]
@@ -268,6 +284,53 @@ def test_config_owned_literals_agree_with_the_output_schema() -> None:
         expected_shape = _A01_TYPE_TO_JSON_SCHEMA_TYPE[field["type"]]
         declared_property = value_properties[field["name"]]
         assert declared_property == expected_shape, field["name"]
+
+
+@pytest.mark.parametrize(
+    ("field_name", "clause"),
+    [
+        ("target_audience", "Explicitly identified end users or readers"),
+        (
+            "deliverables",
+            "pages and platform variants mentioned in budget, deadline or dependency clauses",
+        ),
+        ("constraints", "Include every required behavior of each output wherever stated"),
+    ],
+)
+def test_extract_field_description_defines_project_facts(field_name: str, clause: str) -> None:
+    fields = _literal(_steps()["extract"]["input_mapping"]["fields"])
+    (field,) = (field for field in fields if field["name"] == field_name)
+    assert clause in " ".join(field["description"].split())
+
+
+def test_extract_prompt_requires_an_explicit_audience() -> None:
+    prompt = _registered_extraction_prompt()
+    assert "Do not infer end users from the commissioning client" in prompt
+    assert (
+        "Include the client only if the brief explicitly identifies them as a user or reader"
+        in prompt
+    )
+    assert (
+        "omit `target_audience` from both `values` and `confidence` "
+        "and list it once in `missing_fields`"
+        in prompt
+    )
+
+
+def test_extract_prompt_captures_outputs_in_pricing_and_schedule_clauses() -> None:
+    prompt = _registered_extraction_prompt()
+    assert (
+        "List every distinct named output even in a budget, deadline or dependency clause" in prompt
+    )
+    assert "Give each named page and platform output a separate entry" in prompt
+    assert "Keep the price and its qualifiers in `budget`" in prompt
+
+
+def test_extract_prompt_keeps_required_behavior_tied_to_its_output() -> None:
+    prompt = _registered_extraction_prompt()
+    assert "Keep required behavior in `constraints` and name the affected output" in prompt
+    assert "Preserve both sides of any conflicting requirements" in prompt
+    assert "Compare both lists with the entire brief" in prompt
 
 
 @pytest.mark.parametrize("state", ["present_and_missing", "absent_from_both", "confidence_only"])
