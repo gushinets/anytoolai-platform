@@ -21,6 +21,10 @@ type SelectionState =
 const terminal = (session: ScenarioSession) =>
   session.status === "completed" || session.status === "failed" || session.status === "expired";
 
+function savedDraftScenario(scenarios: readonly SelectionScenario[], choice: string | undefined) {
+  return scenarios.find(scenario => scenario.draft && scenario.scenarioId === choice);
+}
+
 /** Resolve the mode and attachment once, before the runtime restores a form or starts polling. */
 export function useProductSelection(client: PlatformApiClient, scenarios: readonly SelectionScenario[], attach: AttachProps) {
   const [state, setState] = useState<SelectionState>({ kind: "loading" });
@@ -44,7 +48,7 @@ export function useProductSelection(client: PlatformApiClient, scenarios: readon
     if (!current()) { formFocus.current = null; return; }
     if (formFocus.current && formFocus.current.client !== client) formFocus.current = null;
     const savedChoice = readProductDraftScenario(productId, client.portalIdentity?.owner);
-    const saved = scenarios.find((s) => s.draft && s.scenarioId === savedChoice);
+    const saved = savedDraftScenario(scenarios, savedChoice);
     const remembered = readAttachSessionId(productId);
     const incoming = !attachFromUrl && remembered && isChosenAttachSession(productId, remembered) ? remembered : attachSessionId;
     const chosen = incoming !== undefined && isChosenAttachSession(productId, incoming);
@@ -187,7 +191,7 @@ export function useProductSelection(client: PlatformApiClient, scenarios: readon
     requestFormFocus(scenarioId, focusOrigin);
     setState({ kind: "ready", selection: { kind: "form", scenarioId } });
   }
-  function discard(focusOnEntry = true) {
+  function discard() {
     if (state.kind !== "unavailable" && state.kind !== "identity-missing") return;
     const productId = latest.current.scenarios[0].productId;
     const persistence = getPaidPersistence(client);
@@ -205,8 +209,13 @@ export function useProductSelection(client: PlatformApiClient, scenarios: readon
     if (nextRecovery) {
       retry();
     } else {
-      const scenarioId = latest.current.scenarios[0].scenarioId;
-      requestFormFocus(scenarioId, focusOnEntry ? document.activeElement : undefined);
+      // Clearing the attachment resolves the form again. Target the same saved mode on both renders.
+      const { scenarios } = latest.current;
+      const saved = attachSessionId === state.sessionId
+        ? savedDraftScenario(scenarios, readProductDraftScenario(productId, client.portalIdentity?.owner))
+        : undefined;
+      const scenarioId = (saved ?? scenarios[0]).scenarioId;
+      requestFormFocus(scenarioId, document.activeElement);
       setState({ kind: "ready", selection: { kind: "form", scenarioId } });
     }
   }

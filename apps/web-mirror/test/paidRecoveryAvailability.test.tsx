@@ -116,24 +116,30 @@ it("keeps an unavailable product closed without an existing operation", async ()
 });
 
 it.each(["pending", "accepted"] as const)("retries only configuration after recovering a saved %s run", async (kind) => {
+  const failures = [
+    new Response(null, { status: 408 }),
+    new Response("Rate limited", { status: 429 }),
+    errorResponse(503, "runtime_unavailable"),
+  ];
   let attempts = 0;
-  const { client, persistence } = setup(kind, () => ++attempts < 3
-    ? errorResponse(503, "runtime_unavailable") : runtimeConfigResponse(TEST_PRODUCT_IDS));
+  const { client, persistence } = setup(kind, () => failures[attempts++] ?? runtimeConfigResponse(TEST_PRODUCT_IDS));
   render(<ProductRunPage client={client} definition={testProductDefinition} />);
   await screen.findByText("Generated result text.");
   const recovery = readPaidStartRecovery(persistence, TEST_PRODUCT_IDS.productId);
   const reads = paths.length;
   const field = screen.getByLabelText<HTMLTextAreaElement>("Text");
   const retry = () => screen.getByRole<HTMLButtonElement>("button", { name: "Retry loading settings" });
-  fireEvent.click(retry());
-  await waitFor(() => expect(retry().disabled).toBe(false));
-  expect(field.disabled).toBe(true);
-  expect(screen.getByText("Generated result text.")).toBeTruthy();
-  fireEvent.click(retry());
+  for (let attempt = 1; attempt <= failures.length; attempt++) {
+    await waitFor(() => expect(retry().disabled).toBe(false));
+    expect(attempts).toBe(attempt);
+    expect(field.disabled).toBe(true);
+    expect(screen.getByText("Generated result text.")).toBeTruthy();
+    fireEvent.click(retry());
+  }
   await waitFor(() => expect(field.disabled).toBe(false));
   expect(screen.getByText("Generated result text.")).toBeTruthy();
   const configPath = `/v1/products/${TEST_PRODUCT_IDS.productId}/runtime-config`;
-  expect(paths.slice(reads)).toEqual([configPath, configPath]);
+  expect(paths.slice(reads)).toEqual([configPath, configPath, configPath]);
   expect(readPaidStartRecovery(persistence, TEST_PRODUCT_IDS.productId)).toEqual(recovery);
 });
 

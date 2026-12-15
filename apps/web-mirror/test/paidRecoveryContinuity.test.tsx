@@ -5,6 +5,7 @@ import { persistPaidStartRecovery, readPaidStartRecovery, writePortalSession, ty
 import { createPlatformApiClient } from "../src/lib/apiClient";
 import { getPaidPersistence, getPortalIdentity, installPortalSession, requirePortalAuthorization, tabStorage } from "../src/lib/portalSession";
 import { chooseAttachSession, rememberAttachSession, readAttachSessionId, useAttachSession } from "../src/products/runtime/attachSession";
+import { saveProductDraftScenario } from "../src/products/runtime/draftStorage";
 import { ProductRunPage } from "../src/products/runtime/ProductRunPage";
 import { MultiModeProduct } from "../src/products/shared/MultiModeProduct";
 import detectFixture from "../../../tests/fixtures/provider/fake_provider_outputs/send_ready.detect_v1.json";
@@ -183,45 +184,83 @@ function modeConfig(productId: string, scenarios: string[]) {
   });
 }
 
-it.each([
+const paidModePages = [
   { productId: "acceptance_builder", modes: ["draft", "check"], target: "Check deliverable", field: "Finished work" },
   { productId: "client_update_writer", modes: ["update", "reply_draft"], target: "Reply Draft", field: "Client message" },
-])("retries paid $productId configuration without navigating to an unverified mode", async ({ productId, modes, target, field }) => {
-  const scenarios = modes.map((mode) => `${productId}.${mode}_v1`);
-  let finish!: (response: Response) => void;
-  const pending = new Promise<Response>((resolve) => { finish = resolve; });
-  let attempts = 0;
-  fetcher.mockImplementation(async (url) => {
-    const path = fetchUrl(url).pathname;
-    fetched.push(path);
-    if (path.endsWith("runtime-config")) return ++attempts === 1 ? errorResponse(503, "unavailable") : pending;
-    if (path === "/v1/client-events") return Response.json({ event_id: "event_1", event_type: "web.product_viewed" });
-    throw new Error("unexpected request");
-  });
+];
+
+async function renderPaidPage(productId: string, session?: string) {
   const params = Promise.resolve({ productId });
-  const searchParams = Promise.resolve({ paid: "1" });
+  const searchParams = Promise.resolve({ paid: "1", session });
   await act(async () => {
     render(<Suspense fallback={null}><ProductPage params={params} searchParams={searchParams} /></Suspense>);
     await params; await searchParams;
   });
-  const retry = await screen.findByRole("button", { name: "Try again" });
-  const mode = screen.getByRole<HTMLInputElement>("radio", { name: target });
-  expect(mode.disabled).toBe(true);
-  fireEvent.click(retry);
-  await waitFor(() => expect(attempts).toBe(2));
-  expect(mode.disabled).toBe(true);
-  expect(screen.queryByRole("form")).toBeNull();
-  await act(async () => finish(modeConfig(productId, scenarios)));
-  await waitFor(() => expect(mode.disabled).toBe(false));
-  if (productId === "client_update_writer") {
-    expect(screen.getByRole<HTMLInputElement>("radio", { name: "Prepaid Request" }).disabled).toBe(true);
-  }
-  fireEvent.click(mode);
-  await screen.findByLabelText(field);
-  expect(attempts).toBe(2);
-  expect(fetched.filter((path) => path === "/v1/client-events")).toHaveLength(1);
-  expect(fetched.some((path) => path.endsWith("/start"))).toBe(false);
-});
+}
+
+it.each(paidModePages.flatMap(page => [408, 429, 503].map(status => ({ ...page, status }))))(
+  "retries paid $productId configuration after $status without navigating to an unverified mode",
+  async ({ productId, modes, target, field, status }) => {
+    const scenarios = modes.map((mode) => `${productId}.${mode}_v1`);
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    let attempts = 0;
+    fetcher.mockImplementation(async (url) => {
+      const path = fetchUrl(url).pathname;
+      fetched.push(path);
+      if (path.endsWith("runtime-config")) return ++attempts === 1 ? errorResponse(status, "unavailable") : pending;
+      if (path === "/v1/client-events") return Response.json({ event_id: "event_1", event_type: "web.product_viewed" });
+      throw new Error("unexpected request");
+    });
+    await renderPaidPage(productId);
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    const mode = screen.getByRole<HTMLInputElement>("radio", { name: target });
+    expect(mode.disabled).toBe(true);
+    fireEvent.click(retry);
+    await waitFor(() => expect(attempts).toBe(2));
+    expect(mode.disabled).toBe(true);
+    expect(screen.queryByRole("form")).toBeNull();
+    await act(async () => finish(modeConfig(productId, scenarios)));
+    await waitFor(() => expect(mode.disabled).toBe(false));
+    if (productId === "client_update_writer") {
+      expect(screen.getByRole<HTMLInputElement>("radio", { name: "Prepaid Request" }).disabled).toBe(true);
+    }
+    fireEvent.click(mode);
+    await screen.findByLabelText(field);
+    expect(attempts).toBe(2);
+    expect(fetched.filter((path) => path === "/v1/client-events")).toHaveLength(1);
+    expect(fetched.some((path) => path.endsWith("/start"))).toBe(false);
+  },
+);
+
+it.each(paidModePages.flatMap(page => [false, true].map(moved => ({ ...page, moved }))))(
+  "respects focus during paid $productId attachment discard (moved=$moved)",
+  async ({ productId, modes, moved }) => {
+    const scenarios = modes.map(mode => `${productId}.${mode}_v1`);
+    window.history.replaceState(null, "", `/products/${productId}?session=missing_session&paid=1`);
+    if (productId === "client_update_writer") saveProductDraftScenario(productId, scenarios[1], owner);
+    let finish!: (response: Response) => void;
+    fetcher.mockImplementation(async (url) => {
+      const path = fetchUrl(url).pathname;
+      if (path.endsWith("/missing_session")) return errorResponse(404, "session_not_found");
+      if (path.endsWith("runtime-config")) return new Promise<Response>(resolve => { finish = resolve; });
+      if (path === "/v1/client-events") return Response.json({ event_id: "event_1", event_type: "web.product_viewed" });
+      throw new Error("unexpected request");
+    });
+    await renderPaidPage(productId, "missing_session");
+    const discard = await screen.findByRole("button", { name: "New task" });
+    discard.focus();
+    fireEvent.click(discard);
+    await waitFor(() => expect(finish).toBeDefined());
+    const language = screen.getByLabelText("Language");
+    if (moved) language.focus();
+    await act(async () => finish(modeConfig(productId, scenarios)));
+    const name = productId === "client_update_writer" ? "Reply Draft" : "Draft criteria";
+    const mode = screen.getByRole<HTMLInputElement>("radio", { checked: true, name });
+    expect(mode.disabled).toBe(false);
+    expect(document.activeElement).toBe(moved ? language : mode);
+  },
+);
 
 it("the product route keeps an explicit result's scenario while consuming the URL before boot completes", async () => {
   const productId = "acceptance_builder";

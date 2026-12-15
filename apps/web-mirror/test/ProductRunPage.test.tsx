@@ -1242,10 +1242,10 @@ describe("ProductRunPage", () => {
     expect(idempotencyKeyOf(startCalls[0]!)).toBe(idempotencyKeyOf(startCalls[1]!));
   });
 
-  it("never retries a definite 4xx /start rejection automatically", async () => {
+  it.each([408, 422, 429])("never retries a definite %s /start rejection automatically", async (status) => {
     const { client, calls } = makeClient({
       ...happyPathRoutes(),
-      [ROUTES.START]: [errorResponse(422, "scenario_input_invalid"), startResponse()],
+      [ROUTES.START]: [errorResponse(status, "start_rejected"), startResponse()],
     });
 
     renderPage({ client });

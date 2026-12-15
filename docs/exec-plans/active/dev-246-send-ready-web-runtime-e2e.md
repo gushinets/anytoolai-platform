@@ -291,3 +291,24 @@ failures, partial configuration, recovery and the distinction from execution ret
   Client Update Writer at 390 px. Keyboard retry and mode selection worked
   without reloading. Each visit made two configuration reads, recorded one
   view and issued no start. The omitted Prepaid Request mode stayed disabled.
+
+## Review round 7 — manual retries and keyboard focus
+
+Cover HTTP 408 and 429 for paid settings reads with and without a JSON error
+body. Keep unverified modes disabled and preserve the separate rules for
+scenario starts. Reuse the selection hook's one-shot focus request after
+discarding an unavailable attachment. Verify both paid mode selectors with
+delayed settings, with and without a user focus change, then run the web suite
+and repeat the checks in Chromium.
+
+- Eight cases reproduced the failures before the fix. All 1,566 web-mirror
+  tests in 45 files passed afterwards. The suite checks that HTTP 408 and 429
+  never trigger automatic start retries and that repeated settings failures
+  preserve both pending and accepted recovery. TypeScript, ESLint and the
+  production build passed.
+- All 18 Chromium checks passed against the production build with intercepted
+  API responses. Both products allowed a keyboard retry after 408, 429 and 503,
+  kept unverified modes disabled and offered no retry on 404. Each visit
+  recorded one view and no starts. Focus stayed on the language selector when
+  the user moved it. Otherwise the selected mode received focus, including
+  Client Update Writer's restored Reply Draft mode.

@@ -29,6 +29,7 @@ import {
   refreshGuestIdentity,
   type AsyncStorage,
   type PlatformApiClient,
+  type PlatformApiError,
   type PreparedScenarioStart,
   type RuntimeQuotaSummary,
   type ScenarioSession,
@@ -207,6 +208,11 @@ const runtimeConfigCache = new WeakMap<PlatformApiClient, Map<string, ReturnType
 
 function getCachedRuntimeConfig(client: PlatformApiClient, productId: string) {
   return cacheSuccessOnly(runtimeConfigCache, client, productId, () => getRuntimeConfig(client, productId));
+}
+
+function canRetryRuntimeConfig(error: PlatformApiError): boolean {
+  // A timed-out or rate-limited GET can be retried manually without replaying a start.
+  return isAmbiguousFailure(error) || ("status" in error && (error.status === 408 || error.status === 429));
 }
 
 /**
@@ -753,7 +759,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
         emitProductViewed(resolvedGuestId);
         if (!runtimeResult.ok || runtimeResult.value.productId !== productId) {
           if (paid || runtimeResult.ok) onAvailableScenarios?.([]);
-          unavailableBoot(paid && !runtimeResult.ok && isAmbiguousFailure(runtimeResult.error));
+          unavailableBoot(paid && !runtimeResult.ok && canRetryRuntimeConfig(runtimeResult.error));
           return;
         }
         // Resolved by id, not position: runtime config's `scenarios` array isn't guaranteed to be
