@@ -40,6 +40,51 @@ describe("tab draft storage", () => {
   const replacement = { scenarioSessionId: "replacement", input: { text: "Replacement" } };
   const later = { scenarioSessionId: "later", input: { text: "Another document" } };
 
+  describe.each(["empty", "fields", "run"])("initial draft with %s", initial => {
+    it.each(["edit", "submit", "pagehide", "accept"].flatMap(stage => [false, true].map(edited => ({ stage, edited }))))(
+      "saves fields first at $stage, then accepts the run (later edit=$edited)", ({ stage, edited }) => {
+        const recovery: DraftRecovery = { retiredIds: new Set() };
+        if (initial !== "empty") saveDraftValues(key, "A");
+        if (initial === "run") saveDraftRun(key, run);
+        const writes = blockDraftWrites(key, "all");
+        try {
+          if (stage === "edit") writes.mockRestore();
+          saveDraftValues(key, "B", recovery);
+          if (stage === "submit") writes.mockRestore();
+          beginDraftSubmission(key, recovery);
+          if (stage === "pagehide") writes.mockRestore();
+          reconcileDraft(key, recovery);
+        } finally {
+          writes.mockRestore();
+        }
+        const original = initial === "empty" ? undefined : "A";
+        expect(readProductDraft(key)?.values).toBe(stage === "accept" ? original : "B");
+        if (edited) saveDraftValues(key, "C");
+        const set = vi.spyOn(Storage.prototype, "setItem");
+        saveDraftRun(key, replacement, recovery);
+        reconcileDraft(key, recovery);
+        expect(set).toHaveBeenCalledOnce();
+        expect(readProductDraft(key)).toEqual({ values: edited ? "C" : "B", run: replacement });
+      },
+    );
+  });
+
+  it("does not adopt a later document's run as the predecessor after an unreadable first exit", () => {
+    const recovery: DraftRecovery = { retiredIds: new Set() };
+    saveDraftRun(key, run);
+    const reads = blockDraftReads(key);
+    try {
+      beginDraftSubmission(key, recovery);
+      reconcileDraft(key, recovery);
+    } finally {
+      reads.mockRestore();
+    }
+    saveDraftRun(key, later);
+    reconcileDraft(key, recovery);
+    saveDraftRun(key, replacement, recovery);
+    expect(readProductDraft(key, recovery)).toEqual({ run: later });
+  });
+
   it.each([false, true])("retries after blocked edit and exit reads unless another document edited (changed=%s)", changed => {
     const recovery: DraftRecovery = { retiredIds: new Set() };
     saveDraftValues(key, "old");
@@ -68,7 +113,7 @@ describe("tab draft storage", () => {
   it.each(["reset", "run", "unreadable"])("leaves a later document's choice intact on delayed acceptance (%s)", change => {
     const recovery: DraftRecovery = { retiredIds: new Set() };
     saveDraftValues(key, "submitted");
-    beginDraftSubmission(key, "submitted", recovery);
+    beginDraftSubmission(key, recovery);
     reconcileDraft(key, recovery);
     if (change === "reset") clearProductDraft(key);
     else saveDraftValues(key, "newer");
@@ -116,7 +161,8 @@ describe("tab draft storage", () => {
     try {
       if (change === "reset") clearProductDraft(key, recovery);
       else {
-        beginDraftSubmission(key, replacement.input, recovery);
+        saveDraftValues(key, replacement.input, recovery);
+        beginDraftSubmission(key, recovery);
         saveDraftRun(key, replacement, recovery);
       }
       if (reads) expect(reads).toHaveBeenCalledWith(key);
@@ -189,7 +235,8 @@ describe("tab draft storage", () => {
         try {
           if (evidence === "values saved") saveDraftValues(key, "edited", recovery);
           else {
-            beginDraftSubmission(key, later.input, recovery);
+            saveDraftValues(key, later.input, recovery);
+            beginDraftSubmission(key, recovery);
             saveDraftRun(key, later, recovery);
           }
         } finally {
@@ -209,7 +256,8 @@ describe("tab draft storage", () => {
     const reads = unreadable ? blockDraftReads(key) : undefined;
     try {
       const recovery = { retiredIds: new Set<string>() };
-      beginDraftSubmission(key, values, recovery);
+      saveDraftValues(key, values, recovery);
+      beginDraftSubmission(key, recovery);
       saveDraftRun(key, replacement, recovery);
     } finally {
       reads?.mockRestore();

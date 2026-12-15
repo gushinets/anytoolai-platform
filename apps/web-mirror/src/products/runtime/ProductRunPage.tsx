@@ -605,12 +605,6 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       return null;
     }
   }, [definition]);
-  function persistDraftValues(next: V) {
-    if (!draft) return;
-    saveDraftValues(draft.key, next, draft);
-    saveProductDraftScenario(productId, scenarioId, draftOwner);
-  }
-
   function retireDraftRun(sessionId: string) {
     if (draft) removeDraftRun(draft.key, sessionId, draft);
   }
@@ -804,7 +798,11 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     // Snapshotted once: this call's own controller, checked consistently across every await below
     // regardless of which controller (if any) controllerRef points to by the time each resolves.
     const controller = controllerRef.current;
-    const startOptions = { signal: controller?.signal, timeoutMs: START_TIMEOUT_MS };
+    let canBindDraft = !paid;
+    const startOptions = {
+      signal: controller?.signal, timeoutMs: START_TIMEOUT_MS,
+      onRecoveryAccepted: () => { canBindDraft = true; },
+    };
     let result = await prepared.execute(client, {
       ...startOptions,
       // A failed write keeps the old URL recoverable. Only this explicit attempt changes
@@ -908,13 +906,13 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       return;
     }
     startedSessionsRef.current.set(prepared, result.value.scenarioSessionId);
-    if (draft) {
+    if (draft && canBindDraft) {
       // Another document may have selected a different mode while this start was in flight.
       if (!paid && !draft.submission?.leftPage) saveProductDraftScenario(productId, scenarioId, draftOwner);
       const sessionId = result.value.scenarioSessionId;
       const previousId = activeScenarioSessionIdRef.current;
-      if (previousId) draft.retiredIds.add(previousId);
       saveDraftRun(draft.key, { scenarioSessionId: sessionId, input: activeInputRef.current, startedAtMs }, draft);
+      if (previousId && previousId !== sessionId) draft.retiredIds.add(previousId);
       if (!paid && readProductDraftScenario(productId) === scenarioId && preferSavedOwnRun(productId, draft.key, sessionId)) {
         // Reload follows the accepted own run even while the old result remains on screen.
         if (displayedResult?.attached) callSafely(onAttachEndRef.current);
@@ -1290,9 +1288,9 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     if (!reuseExisting) {
       setPendingStart({ prepared, input: values });
     }
-    if (!reuseExisting || capacityRejectedSafely) {
-      if (paid) persistDraftValues(values);
-      if (draft) beginDraftSubmission(draft.key, values, draft);
+    if (draft && (!reuseExisting || capacityRejectedSafely)) {
+      beginDraftSubmission(draft.key, draft);
+      if (paid) saveProductDraftScenario(productId, scenarioId, draftOwner);
     }
     activeInputRef.current = values;
     // This start already created its session (only its polling failed): follow that session instead
@@ -1513,7 +1511,10 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     const next = { ...values, [field]: value };
     setValues(next);
     onVisitFormChange?.({ values: next });
-    persistDraftValues(next);
+    if (draft) {
+      saveDraftValues(draft.key, next, draft);
+      saveProductDraftScenario(productId, scenarioId, draftOwner);
+    }
     // Previously invalid fields stay live after correction, until New task resets the form.
     setFieldErrors(liveFieldErrors(next));
   }

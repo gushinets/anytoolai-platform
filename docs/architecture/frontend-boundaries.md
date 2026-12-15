@@ -186,18 +186,17 @@ The shared runtime, not a product, owns the web side of a handoff:
   "New task" clears both. Terminal failure clears only the matching saved run and keeps the draft.
   A failed attachment preserves a different saved own run. Each mode tracks retired IDs
   for the product visit. A successful edit stores the raw fields and keeps an eligible
-  run's submitted input and start time. Each explicit submission captures the draft
-  before sending the request. Acceptance compares the stored fields with that snapshot.
-  If they are unchanged, it can save the submitted fields even after a missed edit.
-  If another document edited the draft, its fields stay beside the accepted run's
-  original input and start time. An intervening reset or a different newly accepted
-  session takes priority over a delayed response. Returning through browser history
-  also preserves a later mode selection.
+  run's submitted input and start time. Only edits supply editable fields. The visit
+  retries the latest missed edit on submission, acceptance, `pagehide` and product
+  unmount. It discards that edit after a successful save, a conflicting field change
+  or New task. Retrying an edit preserves unrelated runs and other modes' selections.
 
-  Each draft retains its latest unsaved edit in memory. At `pagehide` and when the
-  product unmounts during client navigation, the visit retries the edit against the
-  current binding. It excludes retired IDs, preserves unrelated runs and leaves other
-  modes' selections alone. A successful save or New task discards pending edits.
+  A submission records the previous session binding. Acceptance saves the run's
+  actual input and start time alongside the current fields, even when a cached page
+  regenerates from older text. A different session, a deleted draft or the loss of
+  the previous session prevents a late response from taking over. This covers
+  New task followed by new text under the same key. Returning through browser
+  history also preserves a later mode selection.
 
   A reset or replacement stays pending if reading and changing the key both fail. The
   first reliable read identifies the possible predecessor. A matching accepted replacement
@@ -244,14 +243,17 @@ The shared runtime, not a product, owns the web side of a handoff:
   selection retains priority for that visit without replacing a pending paid request.
   Automatic paid form restoration requires the exact selected session ID to match
   the draft binding. It runs after hydration independently of runtime-config success,
-  once and without overwriting edits; latest editable values remain separate from
-  original execution input. If cleanup fails, the next successful draft save on edit or
-  submit drops the retired binding for that owner and mode, even before a new start is accepted.
+  once and without overwriting edits. Paid submission retries any missed edit before
+  sending. A successful save drops the retired binding for that owner and mode.
+  Submitting a cached form with no missed edit leaves the current fields intact.
   If storage stays unavailable through reload, the old draft can remain and edits may be lost.
   The same pending-change rule applies per owner and mode. Replaying a frozen paid
   request preserves the latest stored editable fields. If they cannot be read, replay
   leaves the draft untouched and the accepted session remains in `paid_start`.
-  The separate paid request recovery and idempotency checks still apply.
+  Paid retries, replay and acceptance require the matching pending idempotency key.
+  Only the response that saves the accepted operation may update its draft binding.
+  If another document already replayed the request and chose New task, an older
+  response can still display locally without recreating either recovery record.
   Unbound/older drafts offer an explicit Restore saved
   draft action when editing is allowed. This only fills fields: no replay, key
   change, new request or invented result input. Opt-out products remain unchanged.

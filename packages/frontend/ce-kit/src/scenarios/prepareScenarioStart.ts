@@ -13,6 +13,8 @@ export type PreparedScenarioStartExecuteOptions = Pick<
 > & {
   /** Called synchronously after pending recovery is verified in storage, before this attempt sends. */
   onRecoveryPersisted?: () => void;
+  /** Only the response that committed the pending-to-accepted transition can bind a paid draft. */
+  onRecoveryAccepted?: () => void;
 };
 
 /**
@@ -34,7 +36,7 @@ export type PreparedScenarioStart = {
 };
 
 export function prepareScenarioStart(request: ScenarioStartRequest, persistence?: PaidStartPersistence): PreparedScenarioStart {
-  return prepareWithKey(request, generateIdempotencyKey(), persistence);
+  return prepareWithKey(request, undefined, persistence);
 }
 
 /** A product may supply one compatible legacy input; both variants retain the original key. */
@@ -45,7 +47,9 @@ export function restorePaidScenarioStart(
   return prepareWithKey(recovery.request, recovery.idempotencyKey, persistence, compatibleInput);
 }
 
-function prepareWithKey(request: ScenarioStartRequest, idempotencyKey: string, persistence?: PaidStartPersistence, compatibleInput?: Record<string, unknown>): PreparedScenarioStart {
+function prepareWithKey(request: ScenarioStartRequest, restoredKey: string | undefined, persistence?: PaidStartPersistence, compatibleInput?: Record<string, unknown>): PreparedScenarioStart {
+  const idempotencyKey = restoredKey ?? generateIdempotencyKey();
+  let expectedPendingKey = restoredKey;
   const frozenRequest = structuredClone(request);
   let acceptedSessionId: string | undefined;
   // Snapshotted once, here, rather than read from `request` inside `execute()`: a retry must
@@ -69,6 +73,7 @@ function prepareWithKey(request: ScenarioStartRequest, idempotencyKey: string, p
       if ((saved?.kind === "pending" && saved.idempotencyKey === idempotencyKey) ||
         (saved?.kind === "accepted" && saved.scenarioSessionId === acceptedSessionId)) {
         clearPaidStartRecovery(persistence.storage, frozenRequest.productId);
+        expectedPendingKey = undefined;
       }
     },
     async execute(client, options) {
@@ -79,7 +84,8 @@ function prepareWithKey(request: ScenarioStartRequest, idempotencyKey: string, p
         if (!persistence.isCurrent()) return { ok: false, error: { type: "aborted" } };
         try {
           persistPaidStartRecovery(persistence, { version: 1, kind: "pending", owner: persistence.owner,
-            productId: frozenRequest.productId, scenarioId: frozenRequest.scenarioId, idempotencyKey, request: frozenRequest });
+            productId: frozenRequest.productId, scenarioId: frozenRequest.scenarioId, idempotencyKey, request: frozenRequest }, expectedPendingKey);
+          expectedPendingKey = idempotencyKey;
         } catch (error) {
           return { ok: false, error: { type: "local_error", code: error instanceof PaidStartRecoveryConflict ? "paid_recovery_pending" : "paid_storage_unavailable" } };
         }
@@ -115,7 +121,9 @@ function prepareWithKey(request: ScenarioStartRequest, idempotencyKey: string, p
         } catch {
           // Acceptance already happened. Retain the current descriptor if storage failed or
           // a newer operation owns it; this response still opens its accepted result.
+          return result;
         }
+        options?.onRecoveryAccepted?.();
       }
       return result;
     },

@@ -140,6 +140,47 @@ it.each([
   expect(readPaidStartRecovery(persistence, TEST_PRODUCT_IDS.productId)).toMatchObject({ kind: "accepted", scenarioSessionId: "session_1" });
 });
 
+it("keeps New task after a second document replays and dismisses a pending paid start", async () => {
+  const { productId } = TEST_PRODUCT_IDS;
+  const key = productDraftKey(productId, definition.messageScope, owner);
+  const persistence = getPaidPersistence(createPlatformApiClient())!;
+  const respond = fetcher.getMockImplementation()!;
+  const first = open();
+  fireEvent.change(await screen.findByLabelText("Text"), { target: { value: "First task" } });
+  let release!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => { release = resolve; });
+  fetcher.mockImplementation(async (url, init) => {
+    const response = await respond(url, init);
+    return starts.length === 1 && init === starts[0] ? pending : response;
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  await waitFor(() => expect(starts).toHaveLength(1));
+  fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
+  first.container.remove();
+
+  const second = open();
+  await screen.findByText("Generated result text.");
+  expect(starts).toHaveLength(2);
+  expect(new Headers(starts[1].headers).get("Idempotency-Key")).toBe(new Headers(starts[0].headers).get("Idempotency-Key"));
+  fireEvent.click(screen.getByRole("button", { name: "New task" }));
+  fireEvent.change(textField(), { target: { value: "Replacement" } });
+  expect(readPaidStartRecovery(persistence, productId)).toBeNull();
+  second.unmount();
+  document.body.append(first.container);
+  fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+  release(startResponse());
+  await screen.findByText("Generated result text.");
+  first.unmount();
+
+  paths.length = 0;
+  open();
+  await screen.findByLabelText("Text");
+  expect(readPaidStartRecovery(persistence, productId)).toBeNull();
+  expect(readProductDraft(key)).toEqual({ values: { text: "Replacement" } });
+  expect(textField().value).toBe("Replacement");
+  expect(paths.filter(path => !path.endsWith("runtime-config"))).toEqual([]);
+});
+
 it("keeps the paid draft and selected mode isolated even when another owner's entries remain", () => {
   const key = productDraftKey(TEST_PRODUCT_IDS.productId, definition.messageScope, otherOwner);
   saveDraftValues(key, { text: "Other owner private text" });

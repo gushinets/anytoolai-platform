@@ -43,14 +43,17 @@ export function readPaidStartRecovery(persistence: PaidStartPersistence, product
 
 export class PaidStartRecoveryConflict extends Error {}
 
-export function persistPaidStartRecovery(persistence: PaidStartPersistence, recovery: PaidStartRecovery, acceptedPendingKey?: string): void {
+export function persistPaidStartRecovery(persistence: PaidStartPersistence, recovery: PaidStartRecovery, expectedPendingKey?: string): void {
   if (!persistence.isCurrent() || !samePortalOwner(persistence.owner, recovery.owner)) throw new Error("paid_identity_changed");
   const current = readPaidStartRecovery(persistence, recovery.productId);
-  if (current?.kind === "pending" && current.idempotencyKey !== (recovery.kind === "pending" ? recovery.idempotencyKey : acceptedPendingKey)) {
+  // Only a fresh start or explicit result selection can claim an empty slot.
+  const pendingKey = current?.kind === "pending" ? current.idempotencyKey : undefined;
+  if (expectedPendingKey !== undefined && pendingKey !== expectedPendingKey) {
     throw new PaidStartRecoveryConflict("paid_recovery_pending");
   }
-  if (acceptedPendingKey !== undefined && recovery.kind === "accepted" && current?.kind === "accepted" &&
-    current.scenarioSessionId !== recovery.scenarioSessionId) throw new PaidStartRecoveryConflict("paid_recovery_pending");
+  if (pendingKey !== undefined && pendingKey !== (recovery.kind === "pending" ? recovery.idempotencyKey : expectedPendingKey)) {
+    throw new PaidStartRecoveryConflict("paid_recovery_pending");
+  }
   if (current?.kind === "pending" && recovery.kind === "pending" &&
     (current.scenarioId !== recovery.scenarioId || current.request.frontendId !== recovery.request.frontendId ||
       current.request.sourceFrontendInstanceId !== recovery.request.sourceFrontendInstanceId ||

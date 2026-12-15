@@ -135,7 +135,7 @@ export type CapturedCall = { key: string; url: string; init: RequestInit };
 /** Shared by makeClientWithDeferredRoute()/makeClientCapturingRequests(): dispatches by (method,
  * path) from `routes`' FIFO queues, recording every call (including its full URL, e.g. for
  * asserting on query-string parameters) as it goes. */
-function fetchImplFor(
+export function fetchImplFor(
   routes: RouteQueues,
   calls: CapturedCall[],
   onCall?: (key: string, init: RequestInit) => Response | Promise<Response> | undefined,

@@ -72,9 +72,10 @@ used component tests with deferred API responses.
 | 2026-12-14 | Select the validated stored run during the value write. | A separate cleanup may fail. |
 | 2026-12-15 | Retain only the IDs this visit superseded or retired per mode. | Another document can save a valid binding while the page is cached. An ID mismatch alone says nothing about which session is newer. |
 | 2026-12-15 | Record an unresolved change only when reading and resetting or replacing the key both failed. | An empty key, an unavailable key and a successful overwrite have different recovery guarantees. |
-| 2026-12-15 | Save submitted fields when storage has no later edit. Preserve stored fields on paid replay. | The last field edit can fail to persist, and a replay can carry older inputs. |
+| 2026-12-15 | Only field edits can supply draft values. Retry a missed edit until it is saved, superseded or discarded. | A submission can belong to a cached form. Even an unchanged snapshot can contain newer fields. |
 | 2026-12-15 | Check pending keys at pagehide at the product visit level. | A document can leave with pending resets in inactive modes. The next document may replace their bindings. |
-| 2026-12-15 | Compare the fields and binding at dispatch and acceptance separately. | A cached form can still hold the submitted values after another document edited the draft or accepted a run. |
+| 2026-12-15 | Compare the previous binding with the current one on acceptance. | New task removes the previous session even when an edit immediately creates a new draft. |
+| 2026-12-15 | Require the matching pending key on paid retry, replay and acceptance. | A second document can replay a pending operation and dismiss it before the first response arrives. |
 | 2026-12-15 | Retain a missed edit per mode and retry on pagehide and product unmount. | A reload may occur before the next submission. The All tools link also unmounts the product without pagehide. |
 
 ## Progress log
@@ -100,6 +101,9 @@ used component tests with deferred API responses.
 | 2026-12-15 | All 12 production browser cases passed with pagehide. Chrome still lost an Update edit when leaving through All tools in the same document. | Test both navigation paths. |
 | 2026-12-15 | All 16 production browser cases and 35 targeted tests passed. Type checking and lint passed again for the final changes. | Complete the frontend and documentation checks. |
 | 2026-12-15 | Frontend check passed with 1,582 web host tests, 349 Atom Lab browser tests, API type verification and production builds. Architecture, documentation and whitespace checks passed. | None. |
+| 2026-12-15 | Reproduced 20 regressions on d35ab961. The paid cases lost text before the start response. | Separate draft edits from session binding. |
+| 2026-12-15 | A further paid replay test found that late acceptance recreated a cleared paid operation. Chrome reproduced this on Update for both a first start and a rewrite. | Verify ownership in the shared client before updating the draft. |
+| 2026-12-15 | Verified the first save of an empty draft, delayed acceptance, reset and paid replay. The full web suite passed after the final change. | None. |
 
 ## Review follow-up – history navigation
 
@@ -255,3 +259,41 @@ write for that draft alone. The tests confirmed the old record was still present
 before leaving. Reload or reopening via All tools restored the exact replacement
 text without any session or artifact request. All tools kept the same document.
 None of the 16 returns started a run. Paid cases used component tests.
+
+## Independent field edits and run recovery
+
+- [x] Reproduce stale regeneration, a second edit restoring the initial text, and New task during a rewrite across all four forms.
+- [x] Restrict field writes to edits and retries of missed edits. Compare only the previous session binding on acceptance.
+- [x] Exercise guest and paid recovery repeatedly, including replay, blocked storage, navigation and reload.
+- [x] Verify production browser journeys and run frontend, architecture and documentation checks.
+
+All 20 new four-form cases failed on `d35ab961`. They cover regeneration from
+a cached guest or paid page, undoing a missed edit in a second document and
+starting a new task while a rewrite is pending, with successful or failed removal.
+The storage tests also force the first successful retry at submission, page exit
+or acceptance. The initial 600 tests in nine focused web suites passed twice.
+
+Chrome 156.0.8078.73 ran two passes of 32 guest cases on a production build
+with the local API, worker, PostgreSQL 18 and deterministic provider. Each form
+passed regeneration, undo, both reset variants, delayed acceptance, missed reads,
+missed writes and client navigation. The tests checked the actual history restore,
+the reloaded fields and session requests. No reload sent a new start.
+
+With a simulated Portal identity and API responses, Chrome also reproduced a
+dismissed paid session returning after replay. The paid fix passed two runs
+of 12 paid cases. All four forms kept newer fields on regeneration and respected
+New task after replay of either a first start or a rewrite. A dismissed operation
+produced zero start, session or artifact requests on reload. These checks did
+not exercise a live Portal or billing service.
+
+A broader matrix found three failures when the first successful field save
+created a previously absent key. The guard now checks for deletion separately
+from a change of session ID. All 24 combinations of initial draft, first
+successful save and intervening edit passed. Chrome repeated the first-save
+case twice on each guest form and repeated all 12 paid cases on this build.
+
+The repository frontend check passed, including 349 Atom Lab browser tests,
+generated API types and builds. After the last storage change the web build,
+type check, lint and all 1,628 web tests passed. All 429 shared client tests
+passed twice. An additional concurrent run hit the ESLint fixture timeout.
+The isolated rerun passed with the original timeout.

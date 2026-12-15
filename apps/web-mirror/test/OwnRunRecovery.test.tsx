@@ -2,6 +2,8 @@ import { StrictMode, type ComponentType } from "react";
 import type { PlatformApiClient } from "@anytoolai/ce-kit";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createPlatformApiClient } from "../src/lib/apiClient";
+import { installPortalSession, requirePortalAuthorization } from "../src/lib/portalSession";
 import type { ProductMessagesByLocale } from "../src/i18n";
 import { ProposalAIProduct } from "../src/products/proposalAi/ProposalAIProduct";
 import { PROPOSAL_AI_MESSAGES } from "../src/products/proposalAi/messages";
@@ -11,7 +13,7 @@ import { useAttachSession, readAttachSessionId, type AttachProps } from "../src/
 import { productDraftKey, readProductDraft, saveDraftRun } from "../src/products/runtime/draftStorage";
 import { blockDraftReads, blockDraftRemoval, blockDraftWrites, expectNoRunRequests } from "./support/draftRecovery";
 import { makeRender } from "./support/renderWithI18n";
-import { errorResponse, guestIdentityResponse, idempotencyKeyOf, makeClient, makeClientWithDeferredCalls, quotaResponse,
+import { type CapturedCall, errorResponse, fetchImplFor, guestIdentityResponse, idempotencyKeyOf, makeClient, makeClientWithDeferredCalls, quotaResponse,
   resultResponse, routesFor, runtimeConfigResponse, sessionResponse, startResponse } from "./fixtures/platformResponses";
 
 const cases: Array<{
@@ -21,32 +23,34 @@ const cases: Array<{
   messages: ProductMessagesByLocale;
   fields: Array<[string | RegExp, string]>;
   submit: string;
+  rewrite: string;
   radio?: string;
   replacement: string;
   expectedValues: (text: string) => Record<string, string>;
 }> = [
   { productId: "proposal_ai", mode: "generate", Component: ProposalAIProduct, messages: PROPOSAL_AI_MESSAGES,
     fields: [[/^Describe the task/, "Write a landing page hero section for a bakery."],
-      [/^Your experience and strengths/, "Experienced copywriter for small businesses."]], submit: "Generate proposal",
+      [/^Your experience and strengths/, "Experienced copywriter for small businesses."]], submit: "Generate proposal", rewrite: "Regenerate proposal",
     replacement: "Write a product description for a bakery.",
     expectedValues: taskText => ({ taskText, freelancerPositioning: "", tone: "warm", language: "auto", profileLanguage: "auto" }) },
   { productId: "client_update_writer", mode: "update", Component: ClientUpdateWriterProduct, messages: CLIENT_UPDATE_WRITER_MESSAGES,
-    fields: [["Progress notes", "Homepage redesign completed and ready for review."]], submit: "Write update", radio: "Update",
+    fields: [["Progress notes", "Homepage redesign completed and ready for review."]], submit: "Write update", rewrite: "Rewrite update", radio: "Update",
     replacement: "New task: prepare mobile layout.",
     expectedValues: progressNotes => ({ progressNotes, tone: "neutral" }) },
   { productId: "client_update_writer", mode: "reply_draft", Component: ClientUpdateWriterProduct, messages: CLIENT_UPDATE_WRITER_MESSAGES,
     fields: [["Client message", "When will the design be ready?"], ["Reply goal", "Confirm Friday delivery."]],
-    submit: "Write reply", radio: "Reply Draft", replacement: "New task: what is the invoice amount?",
+    submit: "Write reply", rewrite: "Rewrite reply", radio: "Reply Draft", replacement: "New task: what is the invoice amount?",
     expectedValues: clientMessage => ({ clientMessage, replyGoal: "", tone: "neutral" }) },
   { productId: "client_update_writer", mode: "prepaid_request", Component: ClientUpdateWriterProduct, messages: CLIENT_UPDATE_WRITER_MESSAGES,
     fields: [["Billing notes", "Deposit for the first milestone."], ["Amount", "EUR 960"]],
-    submit: "Write request", radio: "Prepaid Request", replacement: "New task: second milestone.",
+    submit: "Write request", rewrite: "Rewrite request", radio: "Prepaid Request", replacement: "New task: second milestone.",
     expectedValues: billingNotes => ({ billingNotes, billingAmount: "", billingDueDate: "", tone: "neutral", language: "auto" }) },
 ];
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   window.sessionStorage.clear();
   window.localStorage.clear();
   window.history.replaceState(null, "", "/");
@@ -87,16 +91,19 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
   const nextIds = { scenario_session_id: "session_2", result_artifact_id: "result_2" };
   const nextSession = "GET /v1/scenario-sessions/session_2";
   const nextResult = "GET /v1/results/result_2";
-  function replacementClient(includeFirst = false) {
-    return makeClient({
+  function replacementRoutes(includeFirst = false) {
+    return {
       ...queues(),
       [r.START]: [...(includeFirst ? [startResponse()] : []), startResponse({ scenario_session_id: nextIds.scenario_session_id })],
       [nextSession]: [sessionResponse({ ...nextIds, scenario_id: ids.scenarioId })],
       [nextResult]: [resultResponse(ids, { ...nextIds, output: { text: "Replacement result." } })],
-    });
+    };
+  }
+  function replacementClient(includeFirst = false) {
+    return makeClient(replacementRoutes(includeFirst));
   }
 
-  async function fillGuestForm(client: PlatformApiClient) {
+  async function fillForm(client: PlatformApiClient) {
     const original = render(<Page client={client} />);
     if (scenario.radio) {
       await screen.findByLabelText("Progress notes");
@@ -109,7 +116,7 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
 
   async function completeFirstRun() {
     const first = replacementClient(true);
-    const { original, label } = await fillGuestForm(first.client);
+    const { original, label } = await fillForm(first.client);
     fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
     await screen.findByText("New own result.");
     expect(readProductDraft(draftKey)?.run?.scenarioSessionId).toBe("session_1");
@@ -130,27 +137,116 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     }
   }
 
-  async function openSecondDocumentDuringStart() {
-    const first = makeClientWithDeferredCalls(queues(), { [r.START]: 1 });
-    const { original, label } = await fillGuestForm(first.client);
-    const input = readProductDraft(draftKey)!.values;
-    const startedAtMs = Date.now();
+  function submitAt(name: string) {
+    const startedAtMs = Date.now() - 400;
     const now = vi.spyOn(Date, "now").mockReturnValue(startedAtMs);
     try {
-      fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
+      fireEvent.click(screen.getByRole("button", { name }));
     } finally {
       now.mockRestore();
     }
-    await waitFor(() => expect(first.calls.some(call => call.key === r.START)).toBe(true));
+    return startedAtMs;
+  }
+
+  // Same tab storage, independent visit state. The original component stays mounted in BFCache.
+  function openOtherDocument(original: ReturnType<typeof render>, client: PlatformApiClient) {
     fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
     original.container.remove();
-
-    const other = render(<Page client={makeClient(queues()).client} />);
-    await screen.findByLabelText(label);
-    async function acceptAndReload() {
+    const other = render(<Page client={client} />);
+    return function back() {
       other.unmount();
       document.body.append(original.container);
       fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+    };
+  }
+
+  it.each(["guest", "paid"])("keeps a later edit on Back → regenerate → reload (%s)", async access => {
+    const owner = access === "paid"
+      ? { tenantId: "anytoolai", region: "ru", userId: "11111111-1111-1111-1111-111111111111" } : undefined;
+    if (owner) {
+      requirePortalAuthorization(true);
+      installPortalSession({ consumerId: "platform-kernel", consumerPolicyRevision: 1, owner,
+        accessToken: "t".repeat(43), expiresAt: "2099-01-01T00:00:00Z" });
+    }
+    const key = productDraftKey(productId, mode, owner);
+    function visit(includeFirst = false) {
+      const routes = replacementRoutes(includeFirst);
+      if (!owner) return makeClient(routes);
+      // Paid multi-mode products resolve the session's scenario before polling it.
+      if (scenario.radio) {
+        routes[r.SESSION]!.push(sessionResponse({ scenario_id: ids.scenarioId }));
+        routes[nextSession]!.push(sessionResponse({ ...nextIds, scenario_id: ids.scenarioId }));
+      }
+      const calls: CapturedCall[] = [];
+      vi.stubGlobal("fetch", fetchImplFor(routes, calls));
+      return { client: createPlatformApiClient(), calls };
+    }
+    const { original, label } = await fillForm(visit(true).client);
+    fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
+    await screen.findByText("New own result.");
+    const input = readProductDraft(key)!.values;
+    const back = openOtherDocument(original, visit().client);
+    await screen.findByText("New own result.");
+    fireEvent.change(screen.getByLabelText(label), { target: { value: scenario.replacement } });
+    const edited = readProductDraft(key)!.values;
+    expect(edited).not.toEqual(input);
+    back();
+    expect(screen.getByLabelText<HTMLTextAreaElement>(label).value).toBe(scenario.fields[0]![1]);
+    const startedAtMs = submitAt(scenario.rewrite);
+    expect(readProductDraft(key)?.values).toEqual(edited);
+    await screen.findByText("Replacement result.");
+    original.unmount();
+
+    const fresh = visit();
+    render(<Page client={fresh.client} />);
+    await screen.findByText("Replacement result.");
+    expectOnlyReplacement(fresh.calls, !!owner && !!scenario.radio);
+    expect(screen.getByLabelText<HTMLTextAreaElement>(label).value).toBe(scenario.replacement);
+    expect(readProductDraft(key)).toEqual({ values: edited, run: { scenarioSessionId: "session_2", input, startedAtMs } });
+  });
+
+  it.each(["successful", "failed"])("respects New task and a new draft during a rewrite (%s removal)", async removal => {
+    const first = makeClientWithDeferredCalls(replacementRoutes(), { [r.START]: 2 });
+    const { original, label } = await fillForm(first.client);
+    fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
+    first.resolveCall(r.START, 0, startResponse());
+    await screen.findByText("New own result.");
+    fireEvent.click(screen.getByRole("button", { name: scenario.rewrite }));
+    await waitFor(() => expect(first.calls.filter(call => call.key === r.START)).toHaveLength(2));
+    const back = openOtherDocument(original, makeClient(queues()).client);
+    await screen.findByText("New own result.");
+    if (removal === "failed") failReset(false);
+    else fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    fireEvent.change(screen.getByLabelText(label), { target: { value: scenario.replacement } });
+    const expected = { values: scenario.expectedValues(scenario.replacement) };
+    expect(readProductDraft(draftKey)).toEqual(expected);
+    back();
+    first.resolveCall(r.START, 1, startResponse({ scenario_session_id: nextIds.scenario_session_id }));
+    await screen.findByText("Replacement result.");
+    original.unmount();
+
+    const fresh = replacementClient();
+    render(<Page client={fresh.client} />);
+    await screen.findByLabelText(label);
+    await act(async () => {});
+    expectNoRunRequests(fresh.calls);
+    expectCleanForm(scenario.replacement);
+    expect(readProductDraft(draftKey)).toEqual(expected);
+  });
+
+  async function openSecondDocumentDuringStart(missedEdit = false) {
+    const first = makeClientWithDeferredCalls(queues(), { [r.START]: 1 });
+    const { original, label } = await fillForm(first.client);
+    const text = scenario.fields[0]![1] + " Please confirm the next step.";
+    if (missedEdit) missEdit(label, "read", text);
+    const startedAtMs = submitAt(scenario.submit);
+    await waitFor(() => expect(first.calls.some(call => call.key === r.START)).toBe(true));
+    const back = openOtherDocument(original, makeClient(queues()).client);
+    const input = readProductDraft(draftKey)!.values;
+    const field = await screen.findByLabelText<HTMLTextAreaElement>(label);
+    if (missedEdit) expect(field.value).toBe(text);
+    async function acceptAndReload() {
+      back();
       first.resolveCall(r.START, 0, startResponse());
       await screen.findByText("New own result.");
       original.unmount();
@@ -161,9 +257,9 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     return { label, input, startedAtMs, acceptAndReload };
   }
 
-  it("binds a delayed start to its original input without overwriting a later document's edit", async () => {
-    const { label, input, startedAtMs, acceptAndReload } = await openSecondDocumentDuringStart();
-    const text = `  ${scenario.replacement}  `;
+  it.each([false, true])("preserves later edits on delayed acceptance (undo missed edit=%s)", async undo => {
+    const { label, input, startedAtMs, acceptAndReload } = await openSecondDocumentDuringStart(undo);
+    const text = undo ? scenario.fields[0]![1] : `  ${scenario.replacement}  `;
     fireEvent.change(screen.getByLabelText(label), { target: { value: text } });
     const edited = readProductDraft(draftKey)!.values;
     expect(edited).not.toEqual(input);
@@ -176,10 +272,9 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
       .map(call => call.key)).toEqual([r.SESSION, r.RESULT]);
   });
 
-  function missEdit(label: string | RegExp, failure: "read" | "write") {
+  function missEdit(label: string | RegExp, failure: "read" | "write", text = `  ${scenario.replacement}  `) {
     const before = readProductDraft(draftKey);
     const fault = failure === "read" ? blockDraftReads(draftKey) : blockDraftWrites(draftKey, "all");
-    const text = `  ${scenario.replacement}  `;
     try {
       fireEvent.change(screen.getByLabelText(label), { target: { value: text } });
       expect(fault.mock.calls.some(([key]) => key === draftKey)).toBe(true);
@@ -231,30 +326,24 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     expectOnlyReplacement(fresh.calls);
   });
 
-  function expectOnlyReplacement(calls: { key: string }[]) {
+  function expectOnlyReplacement(calls: { key: string }[], resolveMode = false) {
     expect(calls.filter(call => call.key === nextSession || call.key === nextResult).map(call => call.key))
-      .toEqual([nextSession, nextResult]);
+      .toEqual(resolveMode ? [nextSession, nextSession, nextResult] : [nextSession, nextResult]);
     expect(calls.some(call => call.key === r.SESSION || call.key === r.RESULT || call.key.endsWith("/start"))).toBe(false);
   }
 
   async function restoreFirstPage(reset = false) {
     const { first, original, label } = await completeFirstRun();
     if (reset) failReset(true);
-    fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
+    const back = openOtherDocument(original, replacementClient().client);
     expect(readProductDraft(draftKey)?.run?.scenarioSessionId).toBe("session_1");
-    // Same tab storage, independent visit state. The original component stays mounted in BFCache.
-    original.container.remove();
-    const newer = render(<Page client={replacementClient().client} />);
     await screen.findByText("New own result.");
     fireEvent.change(screen.getByLabelText(label), { target: { value: scenario.replacement } });
     fireEvent.submit(screen.getByRole("form"));
     await screen.findByText("Replacement result.");
     const saved = readProductDraft(draftKey)?.run;
     expect(saved?.scenarioSessionId).toBe("session_2");
-    newer.unmount();
-    document.body.append(original.container);
-
-    fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+    back();
     return { first, original, label, saved };
   }
 

@@ -7,15 +7,18 @@ export type StoredRun = { scenarioSessionId: string; input: unknown; startedAtMs
 export type StoredDraft = { values?: unknown; run?: StoredRun };
 const UNAVAILABLE = Symbol("draft unavailable");
 type DraftRead = StoredDraft | undefined | typeof UNAVAILABLE;
-type DraftEdit = { values: unknown; before: DraftRead; leftPage?: boolean };
+
+function binding(draft: DraftRead) {
+  if (draft === UNAVAILABLE) return UNAVAILABLE;
+  return { exists: draft !== undefined, sessionId: draft?.run?.scenarioSessionId };
+}
 
 /** Owned by one form for the visit, including mode remounts. Never persisted. */
 export type DraftRecovery = {
   readonly retiredIds: Set<string>;
-  // Used for comparison only if both the edit and the subsequent page exit miss their reads.
-  observed?: StoredDraft;
-  unsaved?: DraftEdit;
-  submission?: DraftEdit;
+  observedValues?: unknown;
+  unsaved?: { values: unknown; before: unknown };
+  submission?: { predecessor: ReturnType<typeof binding>; leftPage?: boolean };
   // If neither reading nor changing the key succeeded, its old session is unknown.
   // A reset accepts no predecessor. An idempotent replacement can match its own ID.
   pending?: { acceptedId: string | null };
@@ -84,8 +87,14 @@ function read(key: string, recovery?: DraftRecovery): DraftRead {
     return UNAVAILABLE;
   }
   const draft = parseDraft(raw);
-  if (recovery) recovery.observed = draft;
-  if (recovery?.pending) {
+  if (!recovery) return draft;
+  recovery.observedValues = draft?.values;
+  const edit = recovery.unsaved;
+  // Only an outstanding edit can conflict with another document's fields.
+  if (edit && edit.before !== UNAVAILABLE && JSON.stringify(edit.before) !== JSON.stringify(draft?.values)) {
+    delete recovery.unsaved;
+  }
+  if (recovery.pending) {
     // The first reliable read identifies the possible predecessor or proves the key is empty.
     // Narrow the decision to that ID so a later document's run is eligible again.
     const id = draft?.run?.scenarioSessionId;
@@ -112,17 +121,17 @@ function write(key: string, draft: StoredDraft, recovery?: DraftRecovery): boole
   try {
     if (draft.values === undefined && draft.run === undefined) {
       window.sessionStorage.removeItem(key);
-      if (recovery) delete recovery.observed;
     } else {
       window.sessionStorage.setItem(key, JSON.stringify({ v: STORAGE_VERSION, ...draft }));
-      if (recovery) recovery.observed = draft;
     }
+    if (recovery) recovery.observedValues = draft.values;
     return true;
   } catch {
     return false;
   }
 }
 
+/** Only a field change creates work for a later retry. */
 export function saveDraftValues(key: string, values: unknown, recovery?: DraftRecovery): void {
   const current = readRecoverable(key, recovery);
   // Only an outstanding whole-draft change authorizes dropping an unknown binding.
@@ -134,62 +143,57 @@ export function saveDraftValues(key: string, values: unknown, recovery?: DraftRe
     delete recovery.pending;
     delete recovery.unsaved;
   } else {
-    recovery.unsaved = { values, before: current };
+    recovery.unsaved = { values, before: current === UNAVAILABLE ? UNAVAILABLE : current?.values };
   }
 }
 
-/** Only explicit submissions own fields. Retries keep the original comparison point. */
-export function beginDraftSubmission(key: string, values: unknown, recovery: DraftRecovery): void {
-  recovery.submission = { values, before: read(key, recovery) };
-}
-
-// A change to the binding alone does not conflict with an edit.
-function fieldsChanged(edit: DraftEdit, current: StoredDraft | undefined): boolean {
-  if (edit.before === UNAVAILABLE) return !!edit.leftPage && current !== undefined;
-  return JSON.stringify(edit.before?.values) !== JSON.stringify(current?.values);
-}
-
-/** Reconcile only unfinished work, including modes whose forms are no longer mounted. */
-export function reconcileDraft(key: string, recovery: DraftRecovery): void {
-  const { unsaved, submission } = recovery;
-  if (submission) submission.leftPage = true;
-  if (!unsaved && !recovery.pending && submission?.before !== UNAVAILABLE) return;
+function flushEdit(key: string, recovery: DraftRecovery): DraftRead {
   const current = readRecoverable(key, recovery);
-  if (submission?.before === UNAVAILABLE) submission.before = current;
-  if (!unsaved) return;
-  if (current === UNAVAILABLE) {
-    if (unsaved.before === UNAVAILABLE && recovery.observed) unsaved.before = recovery.observed;
-    unsaved.leftPage = true;
-    return;
-  }
-  if (fieldsChanged(unsaved, current) || write(key, { values: unsaved.values, run: current?.run }, recovery)) {
-    delete recovery.unsaved;
-  } else {
-    unsaved.before = current;
-  }
+  if (current === UNAVAILABLE || !recovery.unsaved) return current;
+  const draft = { values: recovery.unsaved.values, run: current?.run };
+  if (!write(key, draft, recovery)) return current;
+  delete recovery.unsaved;
+  return draft;
 }
 
-function superseded(submission: DraftEdit, current: DraftRead, acceptedId: string): boolean {
-  // After navigation a blind write could destroy another document's fields or run.
-  if (current === UNAVAILABLE) return !!submission.leftPage;
-  const { before } = submission;
-  if (before === UNAVAILABLE) return !!submission.leftPage && !!current?.run;
-  if (before && !current) return true;
-  const id = current?.run?.scenarioSessionId;
-  return !!id && id !== before?.run?.scenarioSessionId && id !== acceptedId;
+/** A start can replace only the binding it saw. It never supplies editable fields. */
+export function beginDraftSubmission(key: string, recovery: DraftRecovery): void {
+  recovery.submission = { predecessor: binding(flushEdit(key, recovery)) };
 }
 
-/** A late response owns its original input and time. A later edit owns the fields. */
+/** Reconcile unfinished work across modes before another document can change the key. */
+export function reconcileDraft(key: string, recovery: DraftRecovery): void {
+  const { submission } = recovery;
+  const firstExitWithUnknownRun = submission?.predecessor === UNAVAILABLE && !submission.leftPage;
+  if (recovery.unsaved || recovery.pending || firstExitWithUnknownRun) {
+    const current = flushEdit(key, recovery);
+    if (firstExitWithUnknownRun) submission.predecessor = binding(current);
+    if (recovery.unsaved?.before === UNAVAILABLE) recovery.unsaved.before = recovery.observedValues;
+  }
+  if (submission) submission.leftPage = true;
+  delete recovery.observedValues;
+}
+
 export function saveDraftRun(key: string, run: StoredRun, recovery?: DraftRecovery): void {
-  const current = read(key, recovery);
+  const current = readRecoverable(key, recovery);
   const submission = recovery?.submission;
   if (recovery) delete recovery.submission;
-  if (submission && superseded(submission, current, run.scenarioSessionId)) return;
-  if (current !== UNAVAILABLE && current?.run) recovery?.retiredIds.add(current.run.scenarioSessionId);
+  const id = current === UNAVAILABLE ? undefined : current?.run?.scenarioSessionId;
+  if (submission && id !== run.scenarioSessionId) {
+    const before = submission.predecessor;
+    if (current === UNAVAILABLE || before === UNAVAILABLE) {
+      if (submission.leftPage) return;
+    } else if (before.sessionId !== id || (before.exists && !current)) {
+      // Creating the first draft is an edit. Losing a draft or its binding is a reset.
+      return;
+    }
+  }
+  if (id) recovery?.retiredIds.add(id);
   recovery?.retiredIds.delete(run.scenarioSessionId);
-  const values = current !== UNAVAILABLE && (!submission || fieldsChanged(submission, current))
-    ? current?.values : submission?.values;
-  const saved = (current !== UNAVAILABLE || !!submission) && write(key, { values, run }, recovery);
+  const stored = current === UNAVAILABLE ? recovery?.observedValues : current?.values;
+  const values = recovery?.unsaved ? recovery.unsaved.values : stored;
+  const canWrite = current !== UNAVAILABLE || (submission && values !== undefined);
+  const saved = canWrite && write(key, { values, run }, recovery);
   if (!recovery) return;
   if (saved) delete recovery.unsaved;
   if (!saved && current === UNAVAILABLE) recovery.pending = { acceptedId: run.scenarioSessionId };

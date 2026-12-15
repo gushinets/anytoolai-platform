@@ -47,6 +47,27 @@ describe("paid prepared starts", () => {
     expect(await old.execute(client)).toEqual({ ok: false, error: { type: "local_error", code: "paid_recovery_pending" } });
     expect(fetchImpl).toHaveBeenCalledOnce();
   });
+  it.each(["cleared", "replaced"])("does not reclaim a %s paid start on retry or replay", async change => {
+    const saved = persistence();
+    const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(new TypeError("lost response"));
+    const client = new PlatformApiClient({ baseUrl: "https://kernel.invalid", fetchImpl });
+    const productId = "proposal_ai";
+    const original = prepareScenarioStart({ productId, scenarioId: scenarios[0], frontendId: "web_mirror", input: {} }, saved);
+    expect((await original.execute(client)).ok).toBe(false);
+    const pending = readPaidStartRecovery(saved, productId);
+    if (pending?.kind !== "pending") throw new Error("pending expected");
+    const replay = restorePaidScenarioStart(pending, saved);
+    replay.forgetRecovery();
+    if (change === "replaced") {
+      rememberPaidResult(saved, { version: 1, kind: "accepted", owner, productId, scenarioId: scenarios[0], scenarioSessionId: "newer" });
+    }
+    const expected = readPaidStartRecovery(saved, productId);
+    for (const handle of [original, restorePaidScenarioStart(pending, saved)]) {
+      expect(await handle.execute(client)).toMatchObject({ ok: false, error: { code: "paid_recovery_pending" } });
+      expect(readPaidStartRecovery(saved, productId)).toEqual(expected);
+    }
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
   it("does not let an old handle dismiss a newer accepted result", async () => {
     const saved = persistence();
     const client = new PlatformApiClient({ baseUrl: "https://kernel.invalid", fetchImpl: vi.fn(async () => accepted()) });
