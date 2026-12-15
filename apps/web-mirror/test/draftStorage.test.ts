@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   clearProductDraft, productDraftKey, readProductDraft, readProductDraftScenario, removeDraftRun, saveDraftRun,
-  saveDraftValues, saveProductDraftScenario, selectRecoverableRun,
+  saveDraftValues, saveProductDraftScenario, type DraftRecovery,
 } from "../src/products/runtime/draftStorage";
+import { blockDraftReads, blockDraftRemoval, blockDraftWrites } from "./support/draftRecovery";
 
 const key = productDraftKey("proposal_ai", "generate");
 const run = { scenarioSessionId: "session_1", input: { text: "accepted input" } };
@@ -13,12 +14,12 @@ afterEach(() => {
 });
 
 describe("tab draft storage", () => {
-  const retired = new Set(["A", "B"]);
+  const retired = { retiredIds: new Set(["A", "B"]) };
   it.each([
     { id: undefined, recovery: retired, keep: false },
     { id: "", recovery: undefined, keep: false },
     { id: "A", recovery: undefined, keep: true },
-    { id: "A", recovery: new Set<string>(), keep: true },
+    { id: "A", recovery: { retiredIds: new Set<string>() }, keep: true },
     { id: "A", recovery: retired, keep: false },
     { id: "B", recovery: retired, keep: false },
     { id: "C", recovery: retired, keep: true },
@@ -27,7 +28,7 @@ describe("tab draft storage", () => {
     const values = { text: "  edited draft\n" };
     window.sessionStorage.setItem(key, JSON.stringify({ v: 1, run: id === undefined ? undefined : candidate }));
     const stored = readProductDraft(key)?.run;
-    expect(selectRecoverableRun(stored, recovery)).toBe(keep ? stored : undefined);
+    expect(readProductDraft(key, recovery)?.run).toEqual(keep ? stored : undefined);
     const set = vi.spyOn(Storage.prototype, "setItem");
     const remove = vi.spyOn(Storage.prototype, "removeItem");
     saveDraftValues(key, values, recovery);
@@ -36,14 +37,125 @@ describe("tab draft storage", () => {
     expect(JSON.parse(window.sessionStorage.getItem(key)!)).toEqual({ v: 1, values, ...(keep ? { run: candidate } : {}) });
   });
 
-  it("does not copy an older run after the accepted replacement failed to save", () => {
-    saveDraftRun(key, run);
-    vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => { throw new Error("Write blocked"); });
-    const displaced = saveDraftRun(key, { scenarioSessionId: "A", input: { text: "Replacement" } });
-    expect(displaced).toBe(run.scenarioSessionId);
-    expect(readProductDraft(key)?.run).toEqual(run);
-    saveDraftValues(key, { text: "Edited" }, new Set([run.scenarioSessionId]));
-    expect(readProductDraft(key)).toEqual({ values: { text: "Edited" } });
+  const replacement = { scenarioSessionId: "replacement", input: { text: "Replacement" } };
+  const later = { scenarioSessionId: "later", input: { text: "Another document" } };
+
+  function attemptChange(change: "reset" | "replace", unreadable: boolean, blocked: boolean) {
+    const recovery: DraftRecovery = { retiredIds: new Set() };
+    const reads = unreadable ? blockDraftReads(key) : undefined;
+    const writes = blocked ? (change === "reset" ? blockDraftRemoval(key) : blockDraftWrites(key, "all")) : undefined;
+    try {
+      if (change === "reset") clearProductDraft(key, recovery);
+      else saveDraftRun(key, replacement, recovery);
+      if (reads) expect(reads).toHaveBeenCalledWith(key);
+      if (writes) expect(writes.mock.calls.some(([item]) => item === key)).toBe(true);
+    } finally {
+      reads?.mockRestore();
+      writes?.mockRestore();
+    }
+    return recovery;
+  }
+
+  describe.each(["reset", "replace"] as const)("%s", change => {
+    it.each([
+      { unreadable: false, blocked: false },
+      { unreadable: false, blocked: true },
+      { unreadable: true, blocked: false },
+      { unreadable: true, blocked: true },
+    ])("handles independent read and write outcomes ($unreadable, $blocked)", ({ unreadable, blocked }) => {
+      saveDraftRun(key, run);
+      const recovery = attemptChange(change, unreadable, blocked);
+      const expected = change === "replace" && !blocked ? replacement : undefined;
+      expect(readProductDraft(key)?.run).toEqual(blocked ? run : expected);
+      expect(readProductDraft(key, recovery)?.run).toEqual(expected);
+      saveDraftValues(key, "edited", recovery);
+      expect(readProductDraft(key)).toEqual({ values: "edited", run: expected });
+      saveDraftRun(key, later);
+      expect(readProductDraft(key, recovery)?.run).toEqual(later);
+    });
+
+    it.each([
+      { unreadable: false, blocked: true },
+      { unreadable: true, blocked: false },
+    ])("keeps a later document's run when one operation succeeds ($unreadable, $blocked)", ({ unreadable, blocked }) => {
+      saveDraftRun(key, run);
+      const recovery = attemptChange(change, unreadable, blocked);
+      saveDraftRun(key, later);
+      saveDraftValues(key, "edited", recovery);
+      expect(readProductDraft(key)).toEqual({ values: "edited", run: later });
+    });
+
+    it("keeps the decision across repeated faults and narrows it to the first observed predecessor", () => {
+      saveDraftRun(key, run);
+      const recovery = attemptChange(change, true, true);
+      const reads = blockDraftReads(key);
+      const writes = blockDraftWrites(key, "all");
+      try {
+        expect(readProductDraft(key, recovery)).toBeUndefined();
+        saveDraftValues(key, "still blocked", recovery);
+        reads.mockRestore();
+        saveDraftValues(key, "readable but still blocked", recovery);
+        expect(readProductDraft(key)?.run).toEqual(run);
+        expect(readProductDraft(key, recovery)?.run).toBeUndefined();
+      } finally {
+        writes.mockRestore();
+        reads.mockRestore();
+      }
+      saveDraftRun(key, later);
+      saveDraftValues(key, "edited", recovery);
+      expect(readProductDraft(key)).toEqual({ values: "edited", run: later });
+    });
+
+    it.each(["empty read", "values saved", "new acceptance"])("releases the pending change after %s", evidence => {
+      saveDraftRun(key, run);
+      const recovery = attemptChange(change, true, true);
+      if (evidence === "empty read") {
+        clearProductDraft(key);
+        expect(readProductDraft(key, recovery)).toBeUndefined();
+      } else {
+        const reads = blockDraftReads(key);
+        try {
+          if (evidence === "values saved") saveDraftValues(key, "edited", recovery);
+          else saveDraftRun(key, later, recovery);
+        } finally {
+          reads.mockRestore();
+        }
+        if (evidence === "values saved") expect(readProductDraft(key)).toEqual({ values: "edited" });
+        else expect(readProductDraft(key, recovery)?.run).toEqual(later);
+      }
+      saveDraftRun(key, later);
+      expect(readProductDraft(key, recovery)?.run).toEqual(later);
+    });
+  });
+
+  it("preserves the live editable fields separately from accepted input when only the read fails", () => {
+    const values = { text: "  latest raw edit  " };
+    const reads = blockDraftReads(key);
+    try {
+      saveDraftRun(key, replacement, { retiredIds: new Set() }, values);
+    } finally {
+      reads.mockRestore();
+    }
+    expect(readProductDraft(key)).toEqual({ values, run: replacement });
+  });
+
+  it("keeps the accepted ID when a replay cannot read or rewrite its own matching binding", () => {
+    saveDraftRun(key, replacement);
+    const recovery = attemptChange("replace", true, true);
+    expect(readProductDraft(key, recovery)?.run).toEqual(replacement);
+  });
+
+  it("does not erase an unobserved binding on an ordinary edit or an unrelated terminal failure", () => {
+    saveDraftRun(key, later);
+    const recovery = { retiredIds: new Set<string>() };
+    const reads = blockDraftReads(key);
+    try {
+      removeDraftRun(key, run.scenarioSessionId, recovery);
+      saveDraftValues(key, "edited", recovery);
+    } finally {
+      reads.mockRestore();
+    }
+    expect(readProductDraft(key, recovery)?.run).toEqual(later);
   });
 
   it("leaves a later binding intact when a different session fails", () => {

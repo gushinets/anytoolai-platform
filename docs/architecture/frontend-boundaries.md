@@ -191,7 +191,14 @@ The shared runtime, not a product, owns the web side of a handoff:
   successful field save writes the exact editable values and drops the retired run in the same
   write. An eligible run keeps its original submitted input and start time, even when the
   fields have changed since completion.
-  If cleanup and all later saves fail before reload, old data can return and newer edits can be lost.
+  A reset or accepted replacement can fail while the previous binding is unreadable. The
+  mode then keeps the change pending across remounts. The first successful read excludes
+  the possible predecessor by ID, preserving a matching accepted replacement. A successful
+  overwrite or deletion also resolves the pending change. Without an intervening observation,
+  the v1 envelope cannot distinguish a pre-existing binding from another document's write
+  during this gap. The pending reset takes priority for that first observation.
+  An ordinary edit stays in the form while an unknown binding cannot be read. If cleanup
+  and all later saves fail before reload, old data can return and newer edits can be lost.
   User text stays in tab storage, never events, URLs or logs. ProposalAI and all three
   Client Update Writer modes opt in. Handoff attachment takes precedence.
   The last selected draft scenario is stored separately under
@@ -230,7 +237,8 @@ The shared runtime, not a product, owns the web side of a handoff:
   original execution input. If cleanup fails, the next successful draft save on edit or
   submit drops the retired binding for that owner and mode, even before a new start is accepted.
   If storage stays unavailable through reload, the old draft can remain and edits may be lost.
-  Edits preserve later bindings for the same owner and mode after history navigation.
+  The same pending-change rule applies to the draft for this owner and mode. Edits
+  preserve later bindings after history navigation once a pending change is resolved.
   The separate paid request recovery and idempotency checks still apply.
   Unbound/older drafts offer an explicit Restore saved
   draft action when editing is allowed. This only fills fields: no replay, key

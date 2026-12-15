@@ -39,7 +39,7 @@ import { webBaseUrlFromProductLocation } from "../../lib/hostUrls";
 import { forgetChosenAttachSession, preferSavedOwnRun, type AttachProps } from "./attachSession";
 import {
   clearProductDraft, productDraftKey, readProductDraft, readProductDraftScenario, removeDraftRun, saveDraftRun,
-  saveDraftValues, saveProductDraftScenario, selectRecoverableRun, type StoredRun,
+  saveDraftValues, saveProductDraftScenario, type DraftRecovery, type StoredRun,
 } from "./draftStorage";
 import { callSafely } from "./callSafely";
 import { ProductSelectionStatus, useProductSelection, type ProductSelection } from "./useProductSelection";
@@ -311,7 +311,7 @@ type RejectedInput<V> = Partial<Record<keyof V, { input: Partial<V>; error: Fiel
 export type VisitFormSnapshot<V> = {
   values?: V;
   rejectedInput?: RejectedInput<V> | null;
-  retiredRunIds?: ReadonlySet<string>;
+  draftRecovery?: DraftRecovery;
 };
 
 export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
@@ -336,7 +336,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   const { Fields, Result } = definition;
   const paid = client.portalIdentity !== undefined;
   const draftOwner = client.portalIdentity?.owner;
-  const retiredRunIdsRef = useRef(initialVisitForm?.retiredRunIds);
+  const draftRecoveryRef = useRef<DraftRecovery>(initialVisitForm?.draftRecovery ?? { retiredIds: new Set() });
   const [paidPersistence] = useState(() => getPaidPersistence(client));
   const [recoveryState] = useState(() => {
     try {
@@ -607,29 +607,22 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     }
   }, [definition]);
   function replaceDraftRun(key: string, run: StoredRun | null) {
-    // The displayed session and the tab's stored session can differ after history navigation.
-    // Replacing or resetting this mode supersedes both, even if storage is unavailable.
-    const retired = new Set(retiredRunIdsRef.current);
     const activeId = activeScenarioSessionIdRef.current;
-    if (activeId) retired.add(activeId);
-    const storedId = run ? saveDraftRun(key, run) : clearProductDraft(key);
-    if (storedId) retired.add(storedId);
-    if (run) retired.delete(run.scenarioSessionId);
-    retiredRunIdsRef.current = retired;
+    if (activeId) draftRecoveryRef.current.retiredIds.add(activeId);
+    if (run) saveDraftRun(key, run, draftRecoveryRef.current, valuesRef.current);
+    else clearProductDraft(key, draftRecoveryRef.current);
   }
 
   function persistDraftValues(next: V) {
     if (draftKey === null) return;
-    saveDraftValues(draftKey, next, retiredRunIdsRef.current);
+    saveDraftValues(draftKey, next, draftRecoveryRef.current);
     saveProductDraftScenario(productId, scenarioId, draftOwner);
   }
 
   function retireDraftRun(sessionId: string) {
     if (draftKey === null) return;
-    const retiredRunIds = new Set(retiredRunIdsRef.current).add(sessionId);
-    retiredRunIdsRef.current = retiredRunIds;
-    onVisitFormChange?.({ retiredRunIds });
-    removeDraftRun(draftKey, sessionId);
+    removeDraftRun(draftKey, sessionId, draftRecoveryRef.current);
+    onVisitFormChange?.({ draftRecovery: draftRecoveryRef.current });
   }
 
   const restoredDraftRef = useRef(false);
@@ -638,7 +631,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   useEffect(() => {
     if (restoredDraftRef.current || draftKey === null || (client.portalIdentity && !client.portalIdentity.isCurrent())) return;
     restoredDraftRef.current = true;
-    const stored = readProductDraft(draftKey);
+    const stored = readProductDraft(draftKey, draftRecoveryRef.current);
     if (paid && attachSessionId && stored?.run?.scenarioSessionId === attachSessionId) {
       activeInputRef.current = parseStoredValues(stored.run.input);
     }
@@ -767,7 +760,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     const compatibleInput = definition.recoverLegacyInput?.(recovery.request.input) ?? undefined;
     const prepared = restorePaidScenarioStart(recovery, paidPersistence, compatibleInput);
     restoredStartRef.current = prepared;
-    const storedValues = draftKey === null ? null : parseStoredValues(readProductDraft(draftKey)?.values);
+    const storedValues = draftKey === null ? null : parseStoredValues(readProductDraft(draftKey, draftRecoveryRef.current)?.values);
     // The submitted baseline must survive edits to the current draft and accepted-session reload.
     if (definition.parseInputValues) {
       activeInputRef.current = definition.parseInputValues(compatibleInput ?? recovery.request.input);
@@ -790,7 +783,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     attachedSessionRef.current = attachSessionId;
     setAttachBegun(true);
     attachActiveRef.current = true;
-    const ownRun = paid && draftKey !== null ? readProductDraft(draftKey)?.run : undefined;
+    const ownRun = paid && draftKey !== null ? readProductDraft(draftKey, draftRecoveryRef.current)?.run : undefined;
     setRunStartedAtMs(ownRun?.scenarioSessionId === attachSessionId ? ownRun.startedAtMs ?? Date.now() : Date.now());
     setPhase({ kind: "running", scenarioSessionId: attachSessionId });
     void runPoll(attachSessionId);
@@ -802,7 +795,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     // Paid starts have one owner-bound recovery record, including unresolved requests.
     if (paid || boot.kind !== "ready" || draftKey === null || attachSessionId || resumeCheckedRef.current) return;
     resumeCheckedRef.current = true;
-    const run = selectRecoverableRun(readProductDraft(draftKey)?.run, retiredRunIdsRef.current);
+    const run = readProductDraft(draftKey, draftRecoveryRef.current)?.run;
     if (!run) return;
     const input = parseStoredValues(run.input);
     if (input === null) {
@@ -929,7 +922,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     // Guest own-run recovery starts after acceptance; paid recovery already persisted the exact request/key.
     if (draftKey !== null) {
       replaceDraftRun(draftKey, { scenarioSessionId: result.value.scenarioSessionId, input: activeInputRef.current, startedAtMs });
-      onVisitFormChange?.({ retiredRunIds: retiredRunIdsRef.current });
+      onVisitFormChange?.({ draftRecovery: draftRecoveryRef.current });
       if (!paid && readProductDraftScenario(productId) === scenarioId && preferSavedOwnRun(productId, draftKey, result.value.scenarioSessionId)) {
         // Reload follows the accepted own run even while the old result remains on screen.
         if (displayedResult?.attached) callSafely(onAttachEndRef.current);
@@ -1481,7 +1474,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     // A failed deletion must not resurrect the old draft or run during this visit.
     if (draftKey !== null) replaceDraftRun(draftKey, null);
     onVisitFormChange?.(draftKey === null ? null : {
-      values: definition.emptyValues, rejectedInput: null, retiredRunIds: retiredRunIdsRef.current,
+      values: definition.emptyValues, rejectedInput: null, draftRecovery: draftRecoveryRef.current,
     });
     setManualDraft(null);
     setFieldErrors({});

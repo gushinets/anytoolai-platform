@@ -9,7 +9,7 @@ import { ClientUpdateWriterProduct } from "../src/products/clientUpdateWriter/Cl
 import { CLIENT_UPDATE_WRITER_MESSAGES } from "../src/products/clientUpdateWriter/messages";
 import { useAttachSession, readAttachSessionId, type AttachProps } from "../src/products/runtime/attachSession";
 import { productDraftKey, readProductDraft, saveDraftRun } from "../src/products/runtime/draftStorage";
-import { blockDraftRemoval, blockDraftWrites, expectNoRunRequests } from "./support/draftRecovery";
+import { blockDraftReads, blockDraftRemoval, blockDraftWrites, expectNoRunRequests } from "./support/draftRecovery";
 import { makeRender } from "./support/renderWithI18n";
 import { errorResponse, guestIdentityResponse, idempotencyKeyOf, makeClient, makeClientWithDeferredCalls, quotaResponse,
   resultResponse, routesFor, runtimeConfigResponse, sessionResponse, startResponse } from "./fixtures/platformResponses";
@@ -111,7 +111,7 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     return { first, original, label };
   }
 
-  it("keeps a second document's accepted run when editing the first page after Back", async () => {
+  async function restoreFirstPage() {
     const { first, original, label } = await completeFirstRun();
     // Same tab storage, independent visit state. The original component stays mounted in BFCache.
     original.container.remove();
@@ -126,6 +126,11 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     document.body.append(original.container);
 
     fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+    return { first, original, label, saved };
+  }
+
+  it("keeps a second document's accepted run when editing the first page after Back", async () => {
+    const { first, original, label, saved } = await restoreFirstPage();
     const edited = `  ${scenario.fields[0]![1]} Revised.  `;
     fireEvent.change(screen.getByLabelText(label), { target: { value: edited } });
     expect(readProductDraft(draftKey)?.run).toEqual(saved);
@@ -142,7 +147,11 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     expect(fresh.calls.some(call => call.key === r.SESSION || call.key === r.RESULT || call.key.endsWith("/start"))).toBe(false);
   });
 
-  it.each(["session_1", "other_document"])("excludes %s after a failed replacement write and pageshow", async storedId => {
+  it.each([
+    { storedId: "session_1", unreadable: false },
+    { storedId: "other_document", unreadable: false },
+    { storedId: "other_document", unreadable: true },
+  ])("excludes $storedId after a failed replacement write (unreadable=$unreadable)", async ({ storedId, unreadable }) => {
     const { original, label } = await completeFirstRun();
     original.unmount();
     render(<Page client={replacementClient().client} />);
@@ -154,14 +163,17 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     fireEvent.change(screen.getByLabelText(label), { target: { value: scenario.replacement } });
     expect(readProductDraft(draftKey)?.run?.scenarioSessionId).toBe(storedId);
     const writes = blockDraftWrites(draftKey, "all");
+    const reads = unreadable ? blockDraftReads(draftKey) : undefined;
     try {
       fireEvent.submit(screen.getByRole("form"));
       await screen.findByText("Replacement result.");
       expect(writes.mock.calls.some(([key]) => key === draftKey)).toBe(true);
-      expect(readProductDraft(draftKey)?.run?.scenarioSessionId).toBe(storedId);
+      if (reads) expect(reads).toHaveBeenCalledWith(draftKey);
     } finally {
+      reads?.mockRestore();
       writes.mockRestore();
     }
+    expect(readProductDraft(draftKey)?.run?.scenarioSessionId).toBe(storedId);
 
     fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
     fireEvent.change(screen.getByLabelText(label), { target: { value: "Edited after replacement" } });
@@ -190,6 +202,44 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     expect(screen.queryByText("Created from previous details")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
   }
+
+  it.each(["removal", "read and removal"])("resets the tab's other run after Back with failed %s", async failure => {
+    const { first, original, label, saved } = await restoreFirstPage();
+    const remove = blockDraftRemoval(draftKey);
+    const reads = failure === "read and removal" ? blockDraftReads(draftKey) : undefined;
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "New task" }));
+      expectCleanForm("");
+      expect(remove).toHaveBeenCalledWith(draftKey);
+      if (reads) expect(reads).toHaveBeenCalledWith(draftKey);
+    } finally {
+      reads?.mockRestore();
+      remove.mockRestore();
+    }
+    expect(readProductDraft(draftKey)?.run).toEqual(saved);
+    const before = first.calls.length;
+    if (scenario.radio) {
+      const other = mode === "update" ? "Reply Draft" : "Update";
+      fireEvent.click(screen.getByRole("radio", { name: other }));
+      await screen.findByLabelText(other === "Update" ? "Progress notes" : "Client message");
+      fireEvent.click(screen.getByRole("radio", { name: scenario.radio }));
+      await screen.findByLabelText(label);
+      await act(async () => {});
+      expectCleanForm("");
+      expectNoRunRequests(first.calls.slice(before));
+    }
+    const text = `  ${scenario.replacement}  `;
+    fireEvent.change(screen.getByLabelText(label), { target: { value: text } });
+    expect(readProductDraft(draftKey)).toEqual({ values: scenario.expectedValues(text) });
+    original.unmount();
+
+    const fresh = replacementClient();
+    render(<Page client={fresh.client} />);
+    await screen.findByLabelText(label);
+    await act(async () => {});
+    expectCleanForm(text);
+    expectNoRunRequests(fresh.calls);
+  });
 
   it.each(["healthy", "failed"])("guest New task followed by an edit and reload with %s removal", async failure => {
     const { label } = await completeFirstRun();

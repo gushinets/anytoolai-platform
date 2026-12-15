@@ -9,7 +9,7 @@ import { MultiModeProduct } from "../src/products/shared/MultiModeProduct";
 import { productDraftKey, readProductDraft, readProductDraftScenario, saveDraftRun, saveDraftValues, saveProductDraftScenario } from "../src/products/runtime/draftStorage";
 import { testProductDefinition, TEST_PRODUCT_IDS, TEST_PRODUCT_MESSAGES_EN } from "./fixtures/testProductDefinition";
 import { resultResponse, runtimeConfigResponse, sessionResponse, startResponse } from "./fixtures/platformResponses";
-import { blockDraftRemoval, blockDraftWrites } from "./support/draftRecovery";
+import { blockDraftReads, blockDraftRemoval, blockDraftWrites } from "./support/draftRecovery";
 import { englishForAllLocales, makeRender } from "./support/renderWithI18n";
 
 const render = makeRender(englishForAllLocales({ ...TEST_PRODUCT_MESSAGES_EN, other: TEST_PRODUCT_MESSAGES_EN.run }));
@@ -166,7 +166,10 @@ it("keeps a later paid binding and its execution recovery when editing an older 
   expect(paths).not.toContain("/v1/scenario-sessions/session_2");
 });
 
-it.each(["edit", "submit"])("drops a stale paid run on the next successful %s after New task", async firstSave => {
+it.each([
+  { firstSave: "edit", unreadable: false }, { firstSave: "submit", unreadable: false },
+  { firstSave: "edit", unreadable: true }, { firstSave: "submit", unreadable: true },
+])("drops a stale paid run on $firstSave after New task (unreadable=$unreadable)", async ({ firstSave, unreadable }) => {
   const { productId } = TEST_PRODUCT_IDS;
   const key = productDraftKey(productId, definition.messageScope, owner);
   const persistence = getPaidPersistence(createPlatformApiClient())!;
@@ -176,18 +179,21 @@ it.each(["edit", "submit"])("drops a stale paid run on the next successful %s af
   fireEvent.change(await screen.findByLabelText("Text"), { target: { value: "Original paid task" } });
   fireEvent.click(screen.getByRole("button", { name: "Run" }));
   await screen.findByText("Generated result text.");
+  expect(readProductDraft(key)?.run?.scenarioSessionId).toBe("session_1");
+  if (unreadable) saveDraftRun(key, { scenarioSessionId: "other_document", input: { text: "Later paid task" } });
   const saved = readProductDraft(key);
-  expect(saved?.run?.scenarioSessionId).toBe("session_1");
-
+  const reads = unreadable ? blockDraftReads(key) : undefined;
   const removal = blockDraftRemoval(key);
   try {
     fireEvent.click(screen.getByRole("button", { name: "New task" }));
     expect(removal.mock.calls.filter(([item]) => item === key)).toHaveLength(1);
     expect(textField().value).toBe("");
-    expect(readProductDraft(key)).toEqual(saved);
+    if (reads) expect(reads).toHaveBeenCalledWith(key);
   } finally {
+    reads?.mockRestore();
     removal.mockRestore();
   }
+  expect(readProductDraft(key)).toEqual(saved);
   const values = { text: "  Replacement paid task  " };
   const writes = firstSave === "submit" ? blockDraftWrites(key, "all") : undefined;
   try {

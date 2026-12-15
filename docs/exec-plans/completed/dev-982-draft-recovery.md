@@ -71,6 +71,7 @@ used component tests with deferred API responses.
 |---|---|---|
 | 2026-12-14 | Select the validated stored run during the value write. | A separate cleanup may fail. |
 | 2026-12-15 | Retain only the IDs this visit superseded or retired per mode. | Another document can save a valid binding while the page is cached. An ID mismatch alone says nothing about which session is newer. |
+| 2026-12-15 | Record an unresolved change only when reading and resetting or replacing the key both failed. | An empty key, an unavailable key and a successful overwrite have different recovery guarantees. |
 
 ## Progress log
 
@@ -84,6 +85,9 @@ used component tests with deferred API responses.
 | 2026-12-15 | Reproduced the history navigation failure in all four component cases and in Chrome for ProposalAI and Update. | Check both fresh and stale bindings. |
 | 2026-12-15 | Confirmed all four forms preserve a later run after Back. Verified failed replacement and reset across Back for each form. | Complete repository checks. |
 | 2026-12-15 | Passed 484 focused tests and the full frontend check with 349 Atom Lab browser tests, 1,491 web host tests, generated API type checks and production builds. Architecture, documentation and whitespace checks passed. | None. |
+| 2026-12-15 | Reproduced eight failures across four forms when both reading and changing the key failed. Chrome reproduced both failures on ProposalAI and Update. | Verify recovery and repeat the history tests. |
+| 2026-12-15 | Passed 520 focused tests and all 12 history navigation cases with the production build. | Run the full frontend and documentation checks. |
+| 2026-12-15 | Frontend check passed with 1,527 web host tests, 349 Atom Lab browser tests, API type verification and production builds. Architecture, documentation and whitespace checks passed. | None. |
 
 ## Review follow-up – history navigation
 
@@ -123,3 +127,60 @@ requested only the later session and its artifact, once each, and indicated that
 the result used earlier details. In the fault cases the previous binding remained
 in storage until the edit. Reload then made zero session or result requests.
 None of the 12 reloads issued a new start. Paid recovery used component tests.
+
+## Recovery when a draft cannot be read
+
+A cached form can show A while its tab holds B. If both reading and removing B
+fail, remembering A alone cannot enforce the user's reset. Acceptance has the same
+failure mode when replacing an unreadable draft. A terminal failure still applies
+only to its specific session.
+
+- [x] Reproduce a reset and an accepted replacement with both storage operations blocked.
+- [x] Distinguish an unavailable read from an empty draft, and observe whether a change committed.
+- [x] Keep incomplete invalidation scoped to the mode and owner. Reconcile it on reliable
+  storage evidence across resume, edits, paid submission and subsequent acceptance.
+- [x] Check the failure combinations, later unrelated bindings, mode switches, reloads and real history navigation.
+
+### Storage outcomes
+
+| Previous draft | Reset or replacement | Effect on recovery |
+|---|---|---|
+| Readable | Saved | Respect the new contents. |
+| Readable | Failed | Exclude the displaced ID, if present. A later unrelated run stays eligible. |
+| Unreadable | Saved | The new contents supersede the unknown predecessor. |
+| Unreadable | Failed | Keep the change pending for that form and mode. |
+
+The first reliable read converts a pending change into an ID-specific decision.
+An accepted session matching that ID remains eligible for idempotent replay.
+An empty read, successful deletion or overwrite also ends the uncertainty.
+A failed attempt to save the edited fields retains the decision for subsequent
+edits and mode switches. A terminal failure can only retire its own ID.
+
+The v1 envelope contains no ordering proof for a write from another document
+during a completely unobserved gap. The first unknown candidate after a failed
+reset is conservatively excluded. Ordinary edits leave an unreadable binding
+intact and stay in the form until a later save. No new storage keys or clocks
+are required.
+
+### Combined storage failure checks
+
+Chrome 156.0.8078.73 ran the production build from `28937f59` with
+`draftStorage.ts` at Git blob `9bf330a9` and `ProductRunPage.tsx` at `0b5e2877`.
+The guest checks used the local API, worker, PostgreSQL 18 and deterministic
+provider. The first page completed A, the second completed B in the same tab,
+and Back restored the first page with `pageshow.persisted` set. The stored
+binding still pointed to B.
+
+| Form | Read and reset both failed | Read and replacement both failed | Ordinary edit |
+|---|---|---|---|
+| ProposalAI | Pass | Pass | Pass |
+| Update | Pass | Pass | Pass |
+| Reply Draft | Pass | Pass | Pass |
+| Prepaid Request | Pass | Pass | Pass |
+
+Each injection targeted only the current draft key. The checks confirmed both
+operations threw and B remained on disk. After restoring storage, each Writer
+mode was switched away and back. No old session or result was fetched on the
+mode switch or after editing and reloading. Ordinary edits preserved B and its
+original input and time. Reload then requested B and its artifact exactly once.
+No reload issued a start. Paid edit and submit paths used component tests.

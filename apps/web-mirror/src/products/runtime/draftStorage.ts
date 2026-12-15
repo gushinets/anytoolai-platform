@@ -6,10 +6,13 @@ const MAX_CLOCK_SKEW_MS = 60_000;
 export type StoredRun = { scenarioSessionId: string; input: unknown; startedAtMs?: number };
 export type StoredDraft = { values?: unknown; run?: StoredRun };
 
-/** A page restored from BFCache may see another document's run. Only exclude known retired IDs. */
-export function selectRecoverableRun(run: StoredRun | undefined, retiredIds?: ReadonlySet<string>): StoredRun | undefined {
-  return run && retiredIds?.has(run.scenarioSessionId) ? undefined : run;
-}
+/** Owned by one form for the visit, including mode remounts. Never persisted. */
+export type DraftRecovery = {
+  readonly retiredIds: Set<string>;
+  // If neither reading nor changing the key succeeded, its old session is unknown.
+  // A reset accepts no predecessor. An idempotent replacement can match its own ID.
+  pending?: { acceptedId: string | null };
+};
 
 function paidDraftScope(owner: PortalOwner): string {
   return `anytoolai.paid_draft.v1.${JSON.stringify([owner.tenantId, owner.region, owner.userId])}`;
@@ -41,11 +44,12 @@ export function saveProductDraftScenario(productId: string, scenarioId: string, 
   }
 }
 
-/** Reads and shape-checks the envelope only; product values are validated by the caller. */
-export function readProductDraft(key: string): StoredDraft | undefined {
+const UNAVAILABLE = Symbol("draft unavailable");
+
+/** Product values are validated by the caller. */
+function parseDraft(raw: string | null): StoredDraft | undefined {
+  if (raw === null) return undefined;
   try {
-    const raw = window.sessionStorage.getItem(key);
-    if (raw === null) return undefined;
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null || (parsed as { v?: unknown }).v !== STORAGE_VERSION) {
       return undefined;
@@ -67,37 +71,85 @@ export function readProductDraft(key: string): StoredDraft | undefined {
   }
 }
 
-function write(key: string, draft: StoredDraft): void {
+function read(key: string, recovery?: DraftRecovery): StoredDraft | undefined | typeof UNAVAILABLE {
+  let raw: string | null;
+  try {
+    raw = window.sessionStorage.getItem(key);
+  } catch {
+    return UNAVAILABLE;
+  }
+  const draft = parseDraft(raw);
+  if (recovery?.pending) {
+    // The first reliable read identifies the possible predecessor or proves the key is empty.
+    // Narrow the decision to that ID so a later document's run is eligible again.
+    const id = draft?.run?.scenarioSessionId;
+    if (id && id !== recovery.pending.acceptedId) recovery.retiredIds.add(id);
+    delete recovery.pending;
+  }
+  return draft;
+}
+
+function readRecoverable(key: string, recovery?: DraftRecovery): StoredDraft | undefined | typeof UNAVAILABLE {
+  const draft = read(key, recovery);
+  if (draft !== UNAVAILABLE && draft?.run && recovery?.retiredIds.has(draft.run.scenarioSessionId)) {
+    return { values: draft.values };
+  }
+  return draft;
+}
+
+export function readProductDraft(key: string, recovery?: DraftRecovery): StoredDraft | undefined {
+  const draft = readRecoverable(key, recovery);
+  return draft === UNAVAILABLE ? undefined : draft;
+}
+
+function write(key: string, draft: StoredDraft): boolean {
   try {
     if (draft.values === undefined && draft.run === undefined) {
       window.sessionStorage.removeItem(key);
     } else {
       window.sessionStorage.setItem(key, JSON.stringify({ v: STORAGE_VERSION, ...draft }));
     }
+    return true;
   } catch {
-    // Storage unavailable or full: the draft simply does not survive a reload.
+    return false;
   }
 }
 
-export function saveDraftValues(key: string, values: unknown, retiredIds?: ReadonlySet<string>): void {
-  const run = selectRecoverableRun(readProductDraft(key)?.run, retiredIds);
-  write(key, run ? { values, run } : { values });
+export function saveDraftValues(key: string, values: unknown, recovery?: DraftRecovery): void {
+  const current = readRecoverable(key, recovery);
+  if (current === UNAVAILABLE) {
+    // Only an outstanding whole-draft change authorizes dropping an unknown binding.
+    if (recovery?.pending && write(key, { values })) delete recovery.pending;
+    return;
+  }
+  write(key, { values, run: current?.run });
 }
 
-/** Return the displaced ID even if the storage write fails and leaves that run behind. */
-export function saveDraftRun(key: string, run: StoredRun): string | undefined {
-  const current = readProductDraft(key);
-  write(key, { values: current?.values, run });
-  return current?.run?.scenarioSessionId;
+/** Reset and acceptance both displace the binding for this key, even if its ID is unknown. */
+function replace(key: string, run: StoredRun | null, recovery?: DraftRecovery, fallbackValues?: unknown): void {
+  const current = read(key, recovery);
+  const previous = current === UNAVAILABLE ? undefined : current;
+  const values = current === UNAVAILABLE ? fallbackValues : current?.values;
+  const saved = write(key, run ? { values, run } : {});
+  if (!recovery) return;
+  if (previous?.run) recovery.retiredIds.add(previous.run.scenarioSessionId);
+  if (run) recovery.retiredIds.delete(run.scenarioSessionId);
+  if (!saved && current === UNAVAILABLE) recovery.pending = { acceptedId: run?.scenarioSessionId ?? null };
+  else delete recovery.pending;
 }
 
-export function removeDraftRun(key: string, sessionId: string): void {
-  const current = readProductDraft(key);
+export function saveDraftRun(key: string, run: StoredRun, recovery?: DraftRecovery, fallbackValues?: unknown): void {
+  replace(key, run, recovery, fallbackValues);
+}
+
+export function clearProductDraft(key: string, recovery?: DraftRecovery): void {
+  replace(key, null, recovery);
+}
+
+/** A terminal failure invalidates only this ID, even when the draft is unreadable. */
+export function removeDraftRun(key: string, sessionId: string, recovery?: DraftRecovery): void {
+  recovery?.retiredIds.add(sessionId);
+  const current = read(key, recovery);
+  if (current === UNAVAILABLE) return;
   if (current?.run?.scenarioSessionId === sessionId) write(key, { values: current.values });
-}
-
-export function clearProductDraft(key: string): string | undefined {
-  const current = readProductDraft(key);
-  write(key, {});
-  return current?.run?.scenarioSessionId;
 }
