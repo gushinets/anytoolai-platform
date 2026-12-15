@@ -205,6 +205,28 @@ test("Back before rewrite restores the canonical draft and keyboard focus withou
   expect(starts).toHaveLength(1);
 });
 
+test("an attached diagnosis survives a guest identity outage (intercepted 503)", async ({ page }) => {
+  const starts = trackScenarioStarts(page);
+  await page.goto(PRODUCT);
+  const { scenario_session_id: session } = await startAndResult(page, DIAGNOSE, () => fillAndCheck(page));
+  await expect(page.getByRole("radio", { name: GAP })).toBeVisible();
+  await page.evaluate(() => localStorage.removeItem("anytoolai.guest_id"));
+  await page.route("**/v1/identity/guest", route => route.fulfill({ status: 503 }), { times: 1 });
+  await page.goto(`${PRODUCT}?session=${session}`);
+  await expect(page.getByText("Review before sending")).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "verify your identity" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Confirm improvement" })).toHaveCount(0);
+  await expect(page).toHaveURL(PRODUCT);
+  expect(await actionEvents(session)).toEqual([]);
+
+  await page.reload();
+  await page.getByRole("radio", { name: GAP }).press("Space");
+  await page.getByRole("button", { name: "Confirm improvement" }).press("Enter");
+  await expect(page.getByRole("button", { name: "Generate rewrites" })).toBeEnabled();
+  expect(await actionEvents(session)).toEqual([{ checkpoint_id: "result_ready", next_action_id: "select_gap" }]);
+  expect(starts).toHaveLength(1);
+});
+
 test("failed confirmation restores actual keyboard focus (intercepted checkpoint rejection)", async ({ page }) => {
   const starts = trackScenarioStarts(page);
   let release!: () => void;
@@ -225,10 +247,12 @@ test("failed confirmation restores actual keyboard focus (intercepted checkpoint
     const confirm = page.getByRole("button", { name: "Confirm improvement" });
     await confirm.press("Enter");
     await expect(confirm).toBeDisabled();
+    await expect(page.getByLabel("Your draft")).toBeDisabled();
     await expect.poll(() => page.evaluate(() => document.activeElement === document.body)).toBe(true);
     release();
     await expect(page.getByRole("alert").filter({ hasText: "Please try again." })).toBeVisible();
     await expect(confirm).toBeFocused();
+    await expect(page.getByLabel("Your draft")).toBeEditable();
     expect(starts).toHaveLength(1);
     await page.keyboard.press("Enter");
     await expect(page.getByRole("button", { name: "Generate rewrites" })).toBeFocused();

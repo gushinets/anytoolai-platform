@@ -5,8 +5,8 @@
 - State: active
 - Owner: agent
 - Created: 2026-12-10
-- Last updated: 2026-12-14
-- Review date: 2026-12-14
+- Last updated: 2026-12-15
+- Review date: 2026-12-15
 - Blocker: three unrelated local-environment runner tests prevent full-check from passing.
 - Next action: owner review of the local baseline failures and explicit push authorization.
 
@@ -312,3 +312,44 @@ and repeat the checks in Chromium.
   recorded one view and no starts. Focus stayed on the language selector when
   the user moved it. Otherwise the selected mode received focus, including
   Client Update Writer's restored Reply Draft mode.
+
+## Review round 8 — checkpoint ownership and result validation
+
+1. Reproduce a delayed confirmation, an attached guest diagnosis without a
+   usable identity and paid recovery across independent settings and result
+   retries. Check both retry orders and a changed configuration.
+2. Let the shared runtime own the pending checkpoint for the current result.
+   Protect draft writes until it settles. Preserve explicit reset, replacement,
+   focus recovery and the canonical source. Require a usable start identity
+   for both offering and posting a continuation.
+3. Capture the output contract at start or recovery and carry it through
+   session polling and artifact reads. Validate before invoking product code
+   or recording a view. Keep the same contract across settings retries.
+4. Verify the shared runtime and product suites, type checks, lint, production
+   build, browser journeys and documentation.
+
+- Seven regression cases failed on the previous revision. The shared runtime
+  now owns the pending confirmation for the displayed result. It blocks draft
+  edits while waiting, releases the editor on rejection and ignores late replies
+  after reset or replacement. A guest without an identity can read a diagnosis
+  and recover it on reload. Confirmation requires the same identity as a start.
+- A prepared start, its session and its result carry one expected schema.
+  Settings changes during a retry only affect future runs. Every product
+  checks the artifact against the run's contract before rendering or tracking it.
+- All 1,582 web-mirror tests across 45 files, 428 ce-kit tests, 55 shared-ui
+  tests and 19 Send-Ready API tests passed. TypeScript, ESLint, the production
+  build, architecture and configuration checks passed.
+- Six Chromium checks with intercepted paid responses passed across Send-Ready
+  and ProposalAI. Both retry orders rejected incompatible v2 results without
+  exposing Copy or recording a view. A valid v1 result remained available after
+  reloading settings. Each case issued one start, one poll and two result reads.
+- Three additional Chromium checks delayed a real successful acknowledgement
+  until after attempted typing, a reset or a replacement diagnosis. Back restored
+  the diagnosed source. Late replies left new draft text intact in both the
+  reset and replacement cases.
+- All 59 browser smoke cases passed against the isolated local stack with the
+  fake provider and targeted response interception. Send-Ready passed all 7
+  cases on rerun after narrowing the alert locator to exclude Next.js route
+  announcements. ProposalAI passed 12, Brief Decoder 13, Client Update Writer 7,
+  Acceptance Builder 13 and Task Finder 7. The guest outage case recorded zero
+  checkpoint events before reload and one afterwards, with a single diagnosis.

@@ -46,7 +46,10 @@ import { LOCALE_STORAGE_KEY } from "../src/i18n/localeStorage";
 
 const render = makeRender(BRIEF_DECODER_MESSAGES);
 const enT = createTranslator({ locale: "en", messages: BRIEF_DECODER_MESSAGES.en }) as Translate;
-const IDS = { productId: "brief_decoder", scenarioId: "brief_decoder.decode_v1" } as const;
+const IDS = {
+  productId: "brief_decoder", scenarioId: "brief_decoder.decode_v1",
+  outputSchema: { schemaRef: "brief_decoder.decode_output_v1", schemaVersion: 2 },
+} as const;
 const ROUTES = routesFor(IDS);
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURE_ROOT = resolve(HERE, "../../../tests/fixtures/provider/fake_provider_outputs");
@@ -568,9 +571,9 @@ describe("Brief Decoder page", () => {
     expect(screen.getByRole("button", { name: handoffName })).toBeTruthy();
     expect(starts()).toHaveLength(2);
     expect(JSON.parse(starts()[1]!.init.body as string)).toMatchObject({ input: { brief_text: correction } });
-    expect(completedEvents(events)).toEqual([
+    await waitFor(() => expect(completedEvents(events)).toEqual([
       { type: "scenario_completed", scenarioSessionId: "session_2", guestId: "guest_1", resultViewed: true },
-    ]);
+    ]));
   });
 
   it("clears an earlier good result when the next submission has no task", async () => {

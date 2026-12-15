@@ -48,8 +48,7 @@ export type ProductRunEvent =
 export type ProductFieldsProps<V> = {
   values: V;
   errors: Partial<Record<keyof V, FieldError>>;
-  /** True while the page is locked (a run in flight, an attached session about to start, a handoff being
-   * created or navigated to) or the guest identity is unavailable; the product disables its own inputs. */
+  /** Disable inputs while the page is locked, identity is unavailable or a checkpoint is pending. */
   disabled: boolean;
   onChange: <K extends keyof V>(field: K, value: V[K]) => void;
 };
@@ -75,6 +74,7 @@ export type ProductResultProps<R> = {
   /** Current completed artifact's permitted non-copy acknowledgements; never gates copying displayed text. */
   checkpointActions?: {
     allowed: readonly string[];
+    pending: boolean;
     acknowledge: (nextActionId: string, onAcknowledged: () => void) => Promise<boolean | "unverified">;
   };
 };

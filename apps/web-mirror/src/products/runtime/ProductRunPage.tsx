@@ -32,6 +32,7 @@ import {
   type PlatformApiError,
   type PreparedScenarioStart,
   type RuntimeQuotaSummary,
+  type RuntimeRendererHint,
   type ScenarioSession,
 } from "@anytoolai/ce-kit";
 import { ErrorState } from "../../components/ErrorState";
@@ -261,26 +262,29 @@ function shallowEqualValues(a: Record<string, unknown>, b: unknown): boolean {
   return Object.keys(a).length === entries.length && entries.every(([key, value]) => Object.hasOwn(a, key) && Object.is(a[key], value));
 }
 
+type OutputSchema = Pick<RuntimeRendererHint, "schemaRef" | "schemaVersion">;
+
 type BootState =
   | { kind: "loading" }
   | { kind: "boot-error"; retryable: boolean }
-  | { kind: "recovery"; outputSchemaRef: string; outputSchemaVersion: number; configRetry?: "available" | "loading" }
+  | { kind: "recovery"; outputSchema: OutputSchema; configRetry?: "available" | "loading" }
   | {
     kind: "ready";
     scenarioId: string;
     frontendId: string;
     quotaPolicy: RuntimeQuotaSummary | null;
     quotaAdmission: QuotaAdmission | null;
-    outputSchemaRef: string;
-    outputSchemaVersion: number | null;
+    outputSchema: OutputSchema;
   };
 
 /** Why a run is retryable. A closed reason -- not finished English prose -- so an error already on
  * screen re-renders in the new language when the UI locale changes (`host.errors.<reason>`). */
 type RetryReason = "startFailed" | "paidAccessUnavailable" | "timeout" | "connectionLost" | "tryAgain" | "quotaCapacityReserved" | "storageUnavailable" | "savedOperationPending";
 
-type ResultTarget = {
-  scenarioSessionId: string;
+// Settings retries may change admission for future runs. The current run keeps its original contract.
+type PendingStart<V> = { prepared: PreparedScenarioStart; input: V; outputSchema: OutputSchema };
+type SessionTarget = { scenarioSessionId: string; outputSchema: OutputSchema };
+type ResultTarget = SessionTarget & {
   resultArtifactId: string;
   checkpointId: string | null;
   allowedNextActions: readonly string[];
@@ -406,7 +410,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // lives for the whole component, not per logical run, so a fetchResult() call from an *older*
   // session (still in flight when the user starts a brand new one) never gets aborted on its own;
   // this is what fetchResult() checks to recognize and discard such a call, however it resolves.
-  const activeScenarioSessionIdRef = useRef<string | null>(null);
+  const activeSessionRef = useRef<SessionTarget | null>(null);
 
   const [boot, setBoot] = useState<BootState>({ kind: "loading" });
   const quotaAdmission = boot.kind === "ready" ? boot.quotaAdmission : null;
@@ -417,6 +421,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   );
   const quota = quotaSnapshot.quota;
   const [guestId, setGuestId] = useState<string | undefined>(undefined);
+  const identityUnavailable = !paid && guestId === undefined;
   // See `getClientStorage`: one storage per client, so a remount never mints a new guest.
   const [guestStorage] = useState<AsyncStorage>(() => getClientStorage(client));
   // Fresh AbortController created inside the effect itself, not a `useState` singleton: aborts
@@ -474,12 +479,17 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     // Retain the session-owned identity after resumedRunRef clears on success.
     resumed: boolean;
   } | null>(null);
+  // Reading an attached result does not require the identity needed to continue to a new run.
+  const checkpointTarget = boot.kind === "ready" && !identityUnavailable && phase.kind === "result" &&
+    displayedResult?.checkpointId ? displayedResult : null;
   const actionableResultRef = useRef<typeof displayedResult>(null);
   const acknowledgementInFlight = useRef<typeof displayedResult>(null);
+  const [acknowledgingResult, setAcknowledgingResult] = useState<typeof displayedResult>(null);
+  const confirmationPending = checkpointTarget !== null && acknowledgingResult === checkpointTarget;
   useIsomorphicLayoutEffect(() => {
-    actionableResultRef.current = phase.kind === "result" ? displayedResult : null;
+    actionableResultRef.current = checkpointTarget;
     return () => { actionableResultRef.current = null; };
-  }, [phase, displayedResult]);
+  }, [checkpointTarget]);
   // Opt-out runs and failed persistence keep the attachment until the replacement result commits.
   const previousDisplayedRef = useRef(displayedResult);
   useEffect(() => {
@@ -528,7 +538,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // can collapse a duplicate submit into the original session instead of spending quota twice.
   // Editing after a definite rejection makes the next submit build a new handle instead.
   // Declared before `busy` below, which reads it.
-  const [pendingStart, setPendingStart] = useState<{ prepared: PreparedScenarioStart; input: V } | null>(null);
+  const [pendingStart, setPendingStart] = useState<PendingStart<V> | null>(null);
   const reusesStart = pendingStart !== null && shallowEqualValues(pendingStart.input, values);
   const unchangedLanguageInput = Object.values(validateFields(values)).some(error => error?.code === "language_source_unresolved") ||
     (phase.kind === "unknown-error" && phase.inputError === "language_source_unresolved" &&
@@ -705,8 +715,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     onVisitFormChange?.({ values });
   }, [boot.kind, values, client, onVisitFormChange]);
   const scenarioId = definition.scenarioId;
-  const recoverySchemaRef = definition.outputSchema.schemaRef;
-  const recoverySchemaVersion = definition.outputSchema.schemaVersion;
+  const { schemaRef, schemaVersion } = definition.outputSchema;
   function forgetPaidRecovery() {
     if (!paidPersistence || !paidPersistence.isCurrent()) return;
     try {
@@ -745,8 +754,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       // Current admission metadata cannot revoke an existing paid operation. The bundled
       // renderer pins its own compatible output; this state never enables a fresh start.
       setBoot(paid && (recovery || attachSessionId)
-        ? { kind: "recovery", outputSchemaRef: recoverySchemaRef, outputSchemaVersion: recoverySchemaVersion,
-          configRetry: retryable ? "available" : undefined }
+        ? { kind: "recovery", outputSchema: { schemaRef, schemaVersion }, configRetry: retryable ? "available" : undefined }
         : { kind: "boot-error", retryable });
     }
     Promise.all([getCachedRuntimeConfig(client, productId), paid ? Promise.resolve(null) : client.createGuestIdentity({ storage: guestStorage })]).then(
@@ -787,8 +795,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
           frontendId: frontend.frontendId,
           quotaPolicy,
           quotaAdmission: admission,
-          outputSchemaRef: scenario.outputRendererHint.schemaRef,
-          outputSchemaVersion: scenario.outputRendererHint.schemaVersion,
+          outputSchema: scenario.outputRendererHint,
         });
 
         admission?.refresh("advisory");
@@ -801,7 +808,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
         }
       },
     );
-  }, [client, guestStorage, productId, scenarioId, eventScopeKey, quotaStore, onEventRef, paid, recovery, attachSessionId, recoverySchemaRef, recoverySchemaVersion, onAvailableScenarios]);
+  }, [client, guestStorage, productId, scenarioId, eventScopeKey, quotaStore, onEventRef, paid, recovery, attachSessionId, schemaRef, schemaVersion, onAvailableScenarios]);
   useEffect(loadRuntime, [loadRuntime]);
 
   function retryConfig() {
@@ -828,8 +835,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       activeInputRef.current = storedValues;
     }
     uncertainStartsRef.current.add(prepared);
-    setPendingStart({ prepared, input: values });
-    beginStart(prepared);
+    beginStart({ prepared, input: values, outputSchema: boot.outputSchema });
     // The stored wire request is authoritative; empty UI values must never replace it on recovery.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [boot.kind, recovery, paidPersistence, attachSessionId]);
@@ -846,7 +852,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     const ownRun = paid && draftKey !== null ? readProductDraft(draftKey)?.run : undefined;
     setRunStartedAtMs(ownRun?.scenarioSessionId === attachSessionId ? ownRun.startedAtMs ?? Date.now() : Date.now());
     setPhase({ kind: "running", scenarioSessionId: attachSessionId });
-    void runPoll(attachSessionId);
+    void runPoll({ scenarioSessionId: attachSessionId, outputSchema: boot.outputSchema });
     callSafely(onAttachBeginRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runPoll is a per-render closure over stable refs/props; the callbacks come from always-current refs
   }, [attachSessionId, boot.kind]);
@@ -869,11 +875,11 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     resumedRunRef.current = run.scenarioSessionId;
     setRunStartedAtMs(run.startedAtMs ?? Date.now());
     setPhase({ kind: "running", scenarioSessionId: run.scenarioSessionId });
-    void runPoll(run.scenarioSessionId);
+    void runPoll({ scenarioSessionId: run.scenarioSessionId, outputSchema: boot.outputSchema });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- resume once after boot, like the attach effect above
   }, [boot.kind]);
 
-  async function runStart(prepared: PreparedScenarioStart, startedAtMs: number, selectOwnStart: boolean) {
+  async function runStart({ prepared, outputSchema }: PendingStart<V>, startedAtMs: number, selectOwnStart: boolean) {
     // Snapshotted once: this call's own controller, checked consistently across every await below
     // regardless of which controller (if any) controllerRef points to by the time each resolves.
     const controller = controllerRef.current;
@@ -992,20 +998,21 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       }
     }
     setPhase({ kind: "running", scenarioSessionId: result.value.scenarioSessionId });
-    void runPoll(result.value.scenarioSessionId);
+    void runPoll({ scenarioSessionId: result.value.scenarioSessionId, outputSchema });
   }
 
-  async function runPoll(scenarioSessionId: string) {
+  async function runPoll(target: SessionTarget) {
+    const { scenarioSessionId } = target;
     // Fresh per logical run: this session's result-fetch lifecycle (this call plus any later
     // handleRetryResult() retries against the same artifact) hasn't settled yet, and it's now the
     // one fetchResult() calls are allowed to act for.
     resultFetchSettledRef.current = false;
-    activeScenarioSessionIdRef.current = scenarioSessionId;
+    activeSessionRef.current = target;
     const controller = controllerRef.current;
     let polled;
     do {
       polled = await pollScenarioSession(client, scenarioSessionId, { signal: controller?.signal });
-      if (controller?.signal.aborted || activeScenarioSessionIdRef.current !== scenarioSessionId ||
+      if (controller?.signal.aborted || activeSessionRef.current !== target ||
         (client.portalIdentity && !client.portalIdentity.isCurrent())) {
         return;
       }
@@ -1047,7 +1054,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       return;
     }
     await fetchResult({
-      scenarioSessionId, resultArtifactId: session.resultArtifactId,
+      ...target, resultArtifactId: session.resultArtifactId,
       checkpointId: session.currentCheckpointId, allowedNextActions: session.allowedNextActions,
     });
   }
@@ -1086,7 +1093,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       const errors = liveFieldErrors(valuesRef.current);
       setFieldErrors(errors);
       if (errors[correction.field]?.code === "language_source_unresolved") {
-        pendingErrorFocusRef.current = () => activeScenarioSessionIdRef.current === scenarioSessionId;
+        pendingErrorFocusRef.current = () => activeSessionRef.current?.scenarioSessionId === scenarioSessionId;
         setPhase({ kind: "idle" });
       } else {
         setPhase({ kind: "unknown-error", inputError, correctionField: correction.field });
@@ -1100,7 +1107,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // its resultArtifactId); this only fetches the canonical result for it, and never starts a new
   // scenario run -- see the "result-fetch-error" Phase variant's docstring.
   async function fetchResult(target: ResultTarget) {
-    const { scenarioSessionId, resultArtifactId, checkpointId } = target;
+    const { scenarioSessionId, resultArtifactId, checkpointId, outputSchema } = target;
     // handleRetryResult()'s button isn't disabled while a fetch is in flight, so a double-click
     // (or click-during-the-initial-poll-driven-call, in principle) can start a second, overlapping
     // fetchResult() for the same artifact. A per-call generation, checked after the await, stops a
@@ -1128,7 +1135,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       // by definition, whatever it resolved with (including a "deterministic" outcome below: that
       // determinism only holds within one session's own artifact, not across a completely
       // different, superseding one).
-      scenarioSessionId !== activeScenarioSessionIdRef.current ||
+      scenarioSessionId !== activeSessionRef.current?.scenarioSessionId ||
       resultFetchSettledRef.current
     ) {
       return;
@@ -1147,16 +1154,8 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       }
       return;
     }
-    // An attached id comes from an editable URL, so the backend-owned identity of what it yields must
-    // match this product's scenario before the product parser (which only checks payload shape) sees it:
-    // the result's schema ref and version against runtime config, or the bundled renderer's pinned
-    // contract when only paid recovery is available. Pending replay needs the same check in that mode.
-    if (
-      (attachActiveRef.current || resumedRunRef.current === scenarioSessionId || boot.kind === "recovery") &&
-      (boot.kind === "ready" || boot.kind === "recovery") &&
-      (artifact.schemaRef !== boot.outputSchemaRef ||
-        (boot.outputSchemaVersion !== null && artifact.schemaVersion !== boot.outputSchemaVersion))
-    ) {
+    if (artifact.schemaRef !== outputSchema.schemaRef ||
+      (outputSchema.schemaVersion !== null && artifact.schemaVersion !== outputSchema.schemaVersion)) {
       resultFetchSettledRef.current = true;
       enterUnknownError(scenarioSessionId);
       return;
@@ -1217,7 +1216,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       setDisplayedResult(null);
       setHandoffStatus("idle");
       pendingErrorFocusRef.current = () =>
-        !controller?.signal.aborted && activeScenarioSessionIdRef.current === scenarioSessionId;
+        !controller?.signal.aborted && activeSessionRef.current?.scenarioSessionId === scenarioSessionId;
       setFieldErrors(currentErrors);
       setPhase({ kind: "idle" });
       return;
@@ -1242,8 +1241,10 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   }
 
   // Shared by handleSubmit/handleRetry: both begin a (new or reused) prepared start the same way.
-  function beginStart(prepared: PreparedScenarioStart, selectOwnStart = false) {
+  function beginStart(start: PendingStart<V>, selectOwnStart = false) {
     if (startInFlightRef.current) return;
+    const { prepared } = start;
+    setPendingStart(start);
     actionableResultRef.current = null;
     activePreparedRef.current = prepared;
     const startedAtMs = pendingStart?.prepared === prepared && !capacityRejectedSafely
@@ -1256,7 +1257,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     startInFlightRef.current = true;
     setPhase({ kind: "submitting" });
     emitEvent(onEventRef.current, { type: "form_submitted", guestId });
-    void runStart(prepared, startedAtMs, selectOwnStart).finally(() => { startInFlightRef.current = false; });
+    void runStart(start, startedAtMs, selectOwnStart).finally(() => { startInFlightRef.current = false; });
   }
 
   function normalizeValues(next: V): V {
@@ -1311,7 +1312,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       startInFlightRef.current ||
       phase.kind === "submitting" ||
       phase.kind === "running" ||
-      (!paid && guestId === undefined) ||
+      identityUnavailable ||
       isHandoffLocked() ||
       attachBooting || unchangedLanguageInput
     ) {
@@ -1336,18 +1337,17 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       try { pendingStart.prepared.forgetRecovery(); }
       catch { setPhase({ kind: "retryable-error", reason: "storageUnavailable" }); return; }
     }
-    const prepared = reuseExisting
-      ? pendingStart.prepared
-      : prepareScenarioStart({
-          productId,
-          scenarioId: boot.scenarioId,
-          frontendId: boot.frontendId,
-          input: definition.toInput(values),
-          ...(paid ? {} : { guestId }),
-        }, paidPersistence);
-    if (!reuseExisting) {
-      setPendingStart({ prepared, input: values });
-    }
+    const start = reuseExisting ? pendingStart : {
+      prepared: prepareScenarioStart({
+        productId,
+        scenarioId: boot.scenarioId,
+        frontendId: boot.frontendId,
+        input: definition.toInput(values),
+        ...(paid ? {} : { guestId }),
+      }, paidPersistence),
+      input: values,
+      outputSchema: boot.outputSchema,
+    };
     if (paid && draftKey !== null) {
       saveDraftValues(draftKey, values);
       saveProductDraftScenario(productId, scenarioId, draftOwner);
@@ -1355,14 +1355,14 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     activeInputRef.current = values;
     // This start already created its session (only its polling failed): follow that session instead
     // of sending the start again, which an edge could answer with a 4xx that releases the key.
-    const startedSession = startedSessionsRef.current.get(prepared);
+    const startedSession = startedSessionsRef.current.get(start.prepared);
     if (startedSession !== undefined) {
       resumedRunRef.current = null;
       attachActiveRef.current = false;
       resumePolling(startedSession);
       return;
     }
-    beginStart(prepared, paid);
+    beginStart(start, paid);
   }
 
   function handleSubmit(event: FormEvent) {
@@ -1371,8 +1371,10 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   }
 
   function resumePolling(scenarioSessionId: string) {
+    const target = activeSessionRef.current;
+    if (target?.scenarioSessionId !== scenarioSessionId) return;
     setPhase({ kind: "running", scenarioSessionId });
-    void runPoll(scenarioSessionId);
+    void runPoll(target);
   }
 
   // The same resolution governs whether Retry is offered and what it does. Recovery
@@ -1394,7 +1396,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
         if (sessionId) {
           resumePolling(sessionId);
         } else {
-          beginStart(prepared);
+          beginStart(pendingStart);
         }
       };
     }
@@ -1417,14 +1419,15 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   }
 
   async function acknowledgeResultAction(nextActionId: string, onAcknowledged: () => void): Promise<boolean | "unverified"> {
-    const target = displayedResult;
+    const target = checkpointTarget;
     const controller = controllerRef.current;
     const current = () => target !== null && actionableResultRef.current === target &&
       !controller?.signal.aborted && (!client.portalIdentity || client.portalIdentity.isCurrent());
-    if (boot.kind !== "ready" || !target?.checkpointId || !current() || nextActionId === COPY_RESULT_NEXT_ACTION_ID ||
+    if (!target?.checkpointId || !current() || nextActionId === COPY_RESULT_NEXT_ACTION_ID ||
       !target.allowedNextActions.includes(nextActionId) ||
       acknowledgementInFlight.current === target) return false;
     acknowledgementInFlight.current = target;
+    setAcknowledgingResult(target);
     try {
       const response = await nextAction(client, {
         scenarioSessionId: target.scenarioSessionId,
@@ -1447,7 +1450,10 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       onAcknowledged();
       return true;
     } finally {
-      if (acknowledgementInFlight.current === target) acknowledgementInFlight.current = null;
+      if (acknowledgementInFlight.current === target) {
+        acknowledgementInFlight.current = null;
+        setAcknowledgingResult(null);
+      }
     }
   }
 
@@ -1578,7 +1584,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     liveValidationFieldsRef.current.clear();
     setPendingStart(null);
     forgetPaidRecovery();
-    activeScenarioSessionIdRef.current = null;
+    activeSessionRef.current = null;
     activeInputRef.current = null;
     attachActiveRef.current = false;
     if (displayedResult?.attached) {
@@ -1595,6 +1601,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
 
   function updateField<K extends keyof V>(field: K, value: V[K]) {
     if (client.portalIdentity && !client.portalIdentity.isCurrent()) return;
+    if (checkpointTarget && acknowledgementInFlight.current === checkpointTarget) return;
     // Gated on a resolved guestId too, the same way submitCurrentValues() already gates
     // form_submitted: a boot-time createGuestIdentity() failure (not just the guest-identity-
     // not-found self-heal path) otherwise leaves the form fully interactive with guestId
@@ -1642,8 +1649,8 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     );
   }
 
-  const identityUnavailable = !paid && guestId === undefined;
   const recoveryOnly = boot.kind === "recovery";
+  const editsDisabled = locked || identityUnavailable || recoveryOnly || confirmationPending;
   const formCard = (
     <Card className={styles.formCard}>
       <h2 ref={formHeadingRef} tabIndex={-1} id="product-input-heading" className={styles.workspaceHeading}>{th("workspace.inputTitle")}</h2>
@@ -1654,7 +1661,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
         noValidate
         onSubmit={handleSubmit}
       >
-        {manualDraft !== null && !locked && !identityUnavailable && !recoveryOnly ? (
+        {manualDraft !== null && !editsDisabled ? (
           <Button variant="secondary" type="button" onClick={() => {
             if (client.portalIdentity && !client.portalIdentity.isCurrent()) return;
             setValues(manualDraft);
@@ -1664,7 +1671,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
             if (draftKey !== null) saveProductDraftScenario(productId, scenarioId, draftOwner);
           }}>{th("workspace.restoreDraft")}</Button>
         ) : null}
-        <Fields values={values} errors={fieldErrors} disabled={locked || identityUnavailable || recoveryOnly} onChange={updateField} />
+        <Fields values={values} errors={fieldErrors} disabled={editsDisabled} onChange={updateField} />
         {canStartFromValues ? <DataProcessingNotice /> : null}
         <div className={styles.footer}>
           {canStartFromValues ? <Button
@@ -1825,8 +1832,9 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
                   key={displayedResult.scenarioSessionId}
                   result={displayedResult.result}
                   onCopy={handleCopy}
-                  checkpointActions={!recoveryOnly && phase.kind === "result" && displayedResult.checkpointId ? {
-                    allowed: displayedResult.allowedNextActions.filter((id) => id !== COPY_RESULT_NEXT_ACTION_ID),
+                  checkpointActions={checkpointTarget ? {
+                    allowed: checkpointTarget.allowedNextActions.filter((id) => id !== COPY_RESULT_NEXT_ACTION_ID),
+                    pending: confirmationPending,
                     acknowledge: acknowledgeResultAction,
                   } : undefined}
                   secondaryAction={showNewTask ? (

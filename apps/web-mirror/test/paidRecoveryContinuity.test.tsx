@@ -8,6 +8,8 @@ import { chooseAttachSession, rememberAttachSession, readAttachSessionId, useAtt
 import { saveProductDraftScenario } from "../src/products/runtime/draftStorage";
 import { ProductRunPage } from "../src/products/runtime/ProductRunPage";
 import { MultiModeProduct } from "../src/products/shared/MultiModeProduct";
+import { ProposalAIProduct, proposalAiDefinition } from "../src/products/proposalAi/ProposalAIProduct";
+import { PROPOSAL_AI_MESSAGES } from "../src/products/proposalAi/messages";
 import detectFixture from "../../../tests/fixtures/provider/fake_provider_outputs/send_ready.detect_v1.json";
 import scoreFixture from "../../../tests/fixtures/provider/fake_provider_outputs/send_ready.score_v1.json";
 import rewriteFixture from "../../../tests/fixtures/provider/fake_provider_outputs/send_ready.rewrite_v1.json";
@@ -844,6 +846,67 @@ it("ignores an acknowledgement that arrives after sign-out", async () => {
   expect(onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: "result_action_acknowledged" }));
   expect(screen.queryByRole("button", { name: "Generate rewrites" })).toBeNull();
 });
+
+const replayProducts = [
+  {
+    definition: rewriteDefinition, Product: SendReadyProduct, messages: SEND_READY_MESSAGES,
+    input: { source_text: "Saved draft", selected_gap: "Saved gap" },
+    output: { selected_gap: "Saved gap", ...rewriteFixture.response_json },
+    failure: SEND_READY_MESSAGES.en.rewrite.runFailed,
+  },
+  {
+    definition: proposalAiDefinition, Product: ProposalAIProduct, messages: PROPOSAL_AI_MESSAGES,
+    input: proposalAiDefinition.toInput({ ...PROPOSAL_AI_MESSAGES.en.generate.example.inputs, tone: "warm", language: "auto", profileLanguage: "auto" }),
+    output: { text: "Saved proposal" },
+    failure: PROPOSAL_AI_MESSAGES.en.generate.runFailed,
+  },
+];
+
+it.each(replayProducts.flatMap(product => [
+  { retrySettings: false, version: 2 },
+  { retrySettings: true, version: 2 },
+  { retrySettings: true, version: 1 },
+].map(test => ({ ...product, ...test }))))(
+  "validates $definition.productId replay before copy and tracking (settings first=$retrySettings, artifact v$version)",
+  async ({ definition, Product, messages, input, output, failure, retrySettings, version }) => {
+    const client = createPlatformApiClient();
+    const { productId, scenarioId } = definition;
+    persistPaidStartRecovery(getPaidPersistence(client)!, { version: 1, kind: "pending", owner, productId, scenarioId,
+      idempotencyKey: "pending_replay", request: { productId, scenarioId, frontendId: "web_mirror", input } });
+    let settings = 0;
+    let results = 0;
+    fetcher.mockImplementation(async (url) => {
+      const path = fetchUrl(url).pathname;
+      fetched.push(path);
+      if (path.endsWith("runtime-config")) return ++settings === 1 ? errorResponse(503, "unavailable")
+        : runtimeConfigResponse(definition);
+      if (path.endsWith("/start")) return startResponse();
+      if (path.endsWith("/session_1")) return sessionResponse({ scenario_id: scenarioId });
+      if (path.endsWith("/result_1")) return ++results === 1 ? errorResponse(503, "unavailable")
+        : resultResponse(definition, { schema_version: version, output });
+      throw new Error("unexpected request");
+    });
+    const onEvent = vi.fn();
+    makeRender(messages)(<Product client={client} onEvent={onEvent} />);
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    if (retrySettings) {
+      fireEvent.click(screen.getByRole("button", { name: "Retry loading settings" }));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Retry loading settings" })).toBeNull());
+    }
+    fireEvent.click(retry);
+    if (version === 1) {
+      await screen.findAllByRole("button", { name: "Copy" });
+      await waitFor(() => expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ type: "scenario_completed", resultViewed: true })));
+    } else {
+      await screen.findByText(failure);
+      expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
+      expect(onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: "scenario_completed" }));
+    }
+    expect(results).toBe(2);
+    expect(fetched.filter(path => path.endsWith("/start"))).toHaveLength(1);
+    expect(fetched.filter(path => path.endsWith("/session_1"))).toHaveLength(1);
+  },
+);
 
 it("replays a saved rewrite without treating missing form values as edits", async () => {
   const client = createPlatformApiClient();

@@ -17,7 +17,8 @@ export function DiagnosisResult({ result, checkpointActions, secondaryAction }: 
   const th = useHostT();
   const { confirmGap } = useContext(SendReadyNavigation);
   const [selected, setSelected] = useState<string | null>(null);
-  const [status, setStatus] = useState<"idle" | "pending" | "failed" | "transitionFailed">("idle");
+  const [status, setStatus] = useState<"idle" | "failed" | "transitionFailed">("idle");
+  const pending = checkpointActions?.pending ?? false;
   const gaps = selectableGaps(result);
   const actionable = confirmGap && checkpointActions?.allowed.includes(SELECT_GAP_NEXT_ACTION_ID) &&
     status !== "transitionFailed";
@@ -25,18 +26,18 @@ export function DiagnosisResult({ result, checkpointActions, secondaryAction }: 
 
   // Restore focus lost to the temporary disabled state, not focus moved by the user.
   useEffect(() => {
-    if (status === "pending") return;
+    if (status !== "failed" || pending) return;
     const button = refocusRef.current;
     refocusRef.current = null;
-    if (status === "failed" && actionable && button?.isConnected && !button.matches(":disabled") &&
+    if (actionable && button?.isConnected && !button.matches(":disabled") &&
       (!document.activeElement || document.activeElement === document.body)) button.focus();
-  }, [status, actionable]);
+  }, [status, actionable, pending]);
 
   async function confirm(event: MouseEvent<HTMLButtonElement>) {
-    if (!selected || !actionable || !checkpointActions || status === "pending") return;
+    if (!selected || !actionable || !checkpointActions || pending) return;
     const origin = document.activeElement;
     refocusRef.current = origin === event.currentTarget ? event.currentTarget : null;
-    setStatus("pending");
+    setStatus("idle");
     try {
       const outcome = await checkpointActions.acknowledge(SELECT_GAP_NEXT_ACTION_ID, () => confirmGap(result.source, selected, origin));
       setStatus(outcome === "unverified" ? "transitionFailed" : outcome ? "idle" : "failed");
@@ -72,13 +73,13 @@ export function DiagnosisResult({ result, checkpointActions, secondaryAction }: 
       <p>{t("result.dominant")}: {result.dominant.map((axis) => t(`axes.${axis}`)).join(", ")}</p>
       <p>{t("result.weakest")}: {result.weakest.map((axis) => t(`axes.${axis}`)).join(", ")}</p>
     </section>
-    {gaps.length > 0 && actionable ? <fieldset className={styles.choices} disabled={status === "pending"}>
+    {gaps.length > 0 && actionable ? <fieldset className={styles.choices} disabled={pending}>
       <legend>{t("result.chooseGap")}</legend>
       {gaps.map((gap) => <label key={gap}>
         <input type="radio" name="send-ready-gap" checked={selected === gap} onChange={() => { setSelected(gap); setStatus("idle"); }} />
         <span>{gap}</span>
       </label>)}
-      <Button type="button" disabled={selected === null || status === "pending"} loading={status === "pending"} onClick={(event) => void confirm(event)}>
+      <Button type="button" disabled={selected === null || pending} loading={pending} onClick={(event) => void confirm(event)}>
         {t("result.confirm")}
       </Button>
       {status === "failed" ? <p role="alert">{th("errors.tryAgain")}</p> : null}

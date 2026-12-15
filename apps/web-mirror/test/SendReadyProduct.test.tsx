@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import type { PlatformApiClient } from "@anytoolai/ce-kit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import detect from "../../../tests/fixtures/provider/fake_provider_outputs/send_ready.detect_v1.json";
 import score from "../../../tests/fixtures/provider/fake_provider_outputs/send_ready.score_v1.json";
@@ -7,6 +8,7 @@ import weakScore from "../../../tests/fixtures/provider/fake_provider_outputs/se
 import rewrite from "../../../tests/fixtures/provider/fake_provider_outputs/send_ready.rewrite_v1.json";
 import { SendReadyProduct, diagnoseDefinition, rewriteDefinition } from "../src/products/sendReady/SendReadyProduct";
 import { ProductRunPage } from "../src/products/runtime/ProductRunPage";
+import { readAttachSessionId, useAttachSession } from "../src/products/runtime/attachSession";
 import { SendReadyNavigation } from "../src/products/sendReady/SendReadyResult";
 import { SEND_READY_MESSAGES } from "../src/products/sendReady/messages";
 import { makeRender } from "./support/renderWithI18n";
@@ -111,6 +113,25 @@ describe("Send-Ready journey", () => {
     expect(screen.getAllByRole("alert").length).toBeGreaterThan(0);
     expect(made.calls.some((c) => c.key === d.START)).toBe(false);
   });
+  it("protects the draft until a delayed confirmation switches to the canonical source", async () => {
+    const made = makeClientWithDeferredCalls(routes(), { [ACK]: 1 });
+    render(<SendReadyProduct client={made.client} />);
+    await submitDiagnosis();
+    await screen.findByRole("radio", { name: GAP });
+    const draft = screen.getByLabelText<HTMLTextAreaElement>("Your draft");
+    fireEvent.change(draft, { target: { value: "Before confirmation" } });
+    await choose();
+    expect(draft.disabled).toBe(true);
+    fireEvent.change(draft, { target: { value: "While confirming" } });
+    expect(draft.value).toBe("Before confirmation");
+    await act(async () => made.resolveCall(ACK, 0, completed()));
+    await screen.findByText(SOURCE, { normalizer: text => text });
+    fireEvent.click(screen.getByRole("button", { name: "Back to diagnosis" }));
+    const restored = await screen.findByLabelText<HTMLTextAreaElement>("Your draft");
+    expect(restored.value).toBe(SOURCE);
+    expect(restored.disabled).toBe(false);
+    expect(made.calls.filter(call => call.key.endsWith("/start"))).toHaveLength(1);
+  });
   it.each([false, true])("preserves selection and restores focus after checkpoint rejection unless moved (%s)", async (moved) => {
     let rejectConfirmation!: (response: Response) => void;
     const rejected = new Promise<Response>((resolve) => { rejectConfirmation = resolve; });
@@ -128,6 +149,8 @@ describe("Send-Ready journey", () => {
     confirm.focus();
     fireEvent.click(confirm);
     await waitFor(() => expect(confirm.disabled).toBe(true));
+    const draft = screen.getByLabelText<HTMLTextAreaElement>("Your draft");
+    expect(draft.disabled).toBe(true);
     // jsdom can retain a disabled focused element; Chromium instead drops focus to body.
     if (moved) outside.focus();
     else {
@@ -139,6 +162,9 @@ describe("Send-Ready journey", () => {
     await act(async () => rejectConfirmation(errorResponse(409, "checkpoint_stale")));
     await screen.findByRole("alert");
     await waitFor(() => expect(document.activeElement).toBe(moved ? outside : confirm));
+    expect(draft.disabled).toBe(false);
+    fireEvent.change(draft, { target: { value: "Editable again" } });
+    expect(draft.value).toBe("Editable again");
     expect((screen.getByRole("radio", { name: GAP }) as HTMLInputElement).checked).toBe(true);
     expect(screen.queryByRole("button", { name: "Generate rewrites" })).toBeNull();
     confirm.focus();
@@ -154,6 +180,7 @@ describe("Send-Ready journey", () => {
     fireEvent.click(screen.getByRole("button", { name: "Confirm improvement" }));
     expect(made.calls.filter((c) => c.key === ACK)).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Your draft").disabled).toBe(false);
     await act(async () => made.resolveCall(ACK, 0, completed()));
     expect(screen.queryByRole("button", { name: "Generate rewrites" })).toBeNull();
     expect(screen.queryByRole("radio")).toBeNull();
@@ -227,6 +254,39 @@ describe("Send-Ready result and recovery edges", () => {
       await screen.findByRole("button", { name: "Copied" });
       await waitFor(() => expect(made.calls.filter((c) => c.key === COPY)).toHaveLength(1));
     } finally { Reflect.deleteProperty(document, "execCommand"); }
+  });
+  it.each([false, true])("retains a guest diagnosis across identity failure and reload (storage blocked=%s)", async (blocked) => {
+    const url = window.location.href;
+    window.history.replaceState(null, "", "/products/send_ready?session=session_1");
+    const write = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+      if (blocked && key === "anytoolai.attach_session.send_ready") throw new Error("storage blocked");
+      write.call(this, key, value);
+    });
+    function Attached({ client }: { client: PlatformApiClient }) {
+      const attach = useAttachSession("send_ready", new URLSearchParams(location.search).get("session") ?? undefined);
+      return <SendReadyProduct client={client} {...attach} />;
+    }
+    try {
+      const first = makeClientCapturingRequests({
+        ...routes(), [d.SESSION]: [completed(), completed()], [d.GUEST_IDENTITY]: [errorResponse(503, "unavailable")],
+      });
+      const view = render(<Attached client={first.client} />);
+      await screen.findByText("Review before sending");
+      expect(screen.getByRole("alert").textContent).toMatch(/verify your identity/);
+      expect(screen.queryByRole("button", { name: "Confirm improvement" })).toBeNull();
+      expect(first.calls.some(call => call.key === ACK || call.key.endsWith("/start"))).toBe(false);
+      if (blocked) expect(location.search).toBe("?session=session_1");
+      else expect(readAttachSessionId("send_ready")).toBe("session_1");
+      view.unmount();
+      const restored = makeClientCapturingRequests({ ...routes(), [d.SESSION]: [completed(), completed()] });
+      render(<Attached client={restored.client} />);
+      await choose();
+      const generate = await screen.findByRole<HTMLButtonElement>("button", { name: "Generate rewrites" });
+      expect(generate.disabled).toBe(false);
+      expect(restored.calls.filter(call => call.key === ACK)).toHaveLength(1);
+      expect(restored.calls.some(call => call.key.endsWith("/start"))).toBe(false);
+    } finally { window.history.replaceState(null, "", url); }
   });
   it.each(["diagnosis", "rewrite"])("restores an explicitly attached %s session without a start", async (mode) => {
     const route = routes();
@@ -539,6 +599,19 @@ describe("restored rewrite is read-only, but existing execution recovery remains
 });
 
 describe("completed result identity", () => {
+  it.each([{ schema_ref: "other.output_v1" }, { schema_version: 2 }])(
+    "rejects a shape-compatible fresh result with a different output contract (%j)", async (mismatch) => {
+      const made = makeClientCapturingRequests({
+        ...routes(), [d.RESULT]: [resultResponse(diagnoseDefinition, { output: diagnosis, ...mismatch })],
+      });
+      const onEvent = vi.fn();
+      render(<SendReadyProduct client={made.client} onEvent={onEvent} />);
+      await submitDiagnosis();
+      await screen.findByText(SEND_READY_MESSAGES.en.diagnose.runFailed);
+      expect(screen.queryByRole("radio")).toBeNull();
+      expect(onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: "scenario_completed" }));
+    },
+  );
   it.each(["scenario_session_id", "result_artifact_id"])("rejects a foreign %s before display or tracking", async (field) => {
     const route = routes();
     route[RESULT2].unshift(resultResponse(rewriteDefinition, {
@@ -571,6 +644,7 @@ describe("completed result identity", () => {
     render(<SendReadyProduct client={made.client} onEvent={onEvent} />);
     await submitDiagnosis(); await choose();
     await screen.findByRole("alert");
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Your draft").disabled).toBe(false);
     expect(screen.queryByRole("button", { name: "Generate rewrites" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Confirm improvement" })).toBeNull();
     expect(onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: "result_action_acknowledged" }));

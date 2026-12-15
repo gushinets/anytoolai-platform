@@ -29,7 +29,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 function setup(
   kind: "pending" | "accepted", runtime: () => Response,
-  output: Record<string, unknown> = {}, failure?: "start" | "poll",
+  output: Record<string, unknown> = {}, failure?: "start" | "poll" | "artifact",
 ) {
   const client = createPlatformApiClient();
   const persistence = getPaidPersistence(client)!;
@@ -37,6 +37,7 @@ function setup(
     ? { version: 1, kind, owner, ...TEST_PRODUCT_IDS, idempotencyKey: "original_key", request }
     : { version: 1, kind, owner, ...TEST_PRODUCT_IDS, scenarioSessionId: "session_1" });
   let polls = 0;
+  let reads = 0;
   fetcher.mockImplementation(async (url, init) => {
     const path = new URL(typeof url === "string" ? url : url instanceof URL ? url.href : url.url).pathname;
     paths.push(path);
@@ -50,7 +51,10 @@ function setup(
       if (failure === "poll" && polls++ === 0) return errorResponse(503, "temporarily_unavailable");
       return sessionResponse({ scenario_id: TEST_PRODUCT_IDS.scenarioId });
     }
-    if (path.startsWith("/v1/results/")) return resultResponse(TEST_PRODUCT_IDS, output);
+    if (path.startsWith("/v1/results/")) {
+      if (failure === "artifact" && reads++ === 0) return errorResponse(503, "temporarily_unavailable");
+      return resultResponse(TEST_PRODUCT_IDS, output);
+    }
     throw new Error("Unexpected request: " + path);
   });
   return { client, persistence };
@@ -113,6 +117,23 @@ it("keeps an unavailable product closed without an existing operation", async ()
   expect(screen.queryByLabelText("Text")).toBeNull();
   expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ["pending", "start"], ["pending", "poll"], ["pending", "artifact"],
+  ["accepted", "poll"], ["accepted", "artifact"],
+] as const)("keeps the original %s schema across settings changes before a %s retry", async (kind, failure) => {
+  let offline = true;
+  const updated = { ...TEST_PRODUCT_IDS, outputSchema: { schemaRef: "test_product.output_v2", schemaVersion: 2 } };
+  const { client } = setup(kind, () => offline ? errorResponse(503, "unavailable") : runtimeConfigResponse(updated), {}, failure);
+  render(<ProductRunPage client={client} definition={testProductDefinition} />);
+  const retry = await screen.findByRole("button", { name: "Try again" });
+  offline = false;
+  fireEvent.click(screen.getByRole("button", { name: "Retry loading settings" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Retry loading settings" })).toBeNull());
+  fireEvent.click(retry);
+  await screen.findByText("Generated result text.");
+  expect(starts).toHaveLength(kind === "accepted" ? 0 : failure === "start" ? 3 : 1);
 });
 
 it.each(["pending", "accepted"] as const)("retries only configuration after recovering a saved %s run", async (kind) => {
