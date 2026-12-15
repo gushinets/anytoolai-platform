@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { countEvents, expectCorrelatedRun, overrideResult, trackScenarioStarts, withDb } from "@anytoolai/smoke-support";
 
 const BASE = process.env.WEB_MIRROR_BASE_URL ?? "http://localhost:3600";
@@ -25,6 +25,13 @@ function diagnosis(source = DRAFT, suffix = ""): Diagnosis {
 async function fillAndCheck(page: Page, source = DRAFT) {
   await page.getByLabel("Your draft").fill(source);
   await page.getByRole("button", { name: "Check draft" }).click();
+}
+// Each down before up produces a real repeat on the currently focused control.
+async function repeatAndReleaseEnter(page: Page, target: Locator) {
+  await expect(target).toBeFocused();
+  for (let i = 0; i < 4; i++) await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(target).toBeFocused();
 }
 async function startAndResult(page: Page, scenario: string, submit: () => Promise<void>) {
   const started = page.waitForResponse((r) => r.url().endsWith(`/scenarios/${scenario}/start`) && r.request().method() === "POST");
@@ -73,12 +80,13 @@ test("real two-run journey: canonical artifacts, checkpoint, explicit rewrite, c
   await expectCorrelatedRun(first.scenario_session_id, first.artifact.result_artifact_id, ["send_ready.detect_v1", "send_ready.score_v1"]);
   await page.getByRole("radio", { name: GAP }).press("Space");
   const ack = page.waitForResponse((r) => r.url().endsWith(`/scenario-sessions/${first.scenario_session_id}/next-actions/select_gap`));
-  await page.getByRole("button", { name: "Confirm improvement" }).press("Enter");
+  await page.getByRole("button", { name: "Confirm improvement" }).focus();
+  await page.keyboard.down("Enter");
   const acknowledgement = await ack;
   expect(acknowledgement.ok()).toBe(true);
   expect(acknowledgement.request().postDataJSON()).toEqual({ checkpoint_id: "result_ready" });
   await expect(page.getByRole("button", { name: "Generate rewrites" })).toBeEnabled();
-  await expect(page.getByRole("button", { name: "Generate rewrites" })).toBeFocused();
+  await repeatAndReleaseEnter(page, page.getByRole("button", { name: "Generate rewrites" }));
   expect(starts).toHaveLength(1);
   await expect.poll(() => actionEvents(first.scenario_session_id)).toEqual([{ checkpoint_id: "result_ready", next_action_id: "select_gap" }]);
   await expect.poll(() => countEvents("web.gap_selected", first.scenario_session_id)).toBe(1);
@@ -87,6 +95,7 @@ test("real two-run journey: canonical artifacts, checkpoint, explicit rewrite, c
   )).rows);
   expect(JSON.stringify(gapEvents)).not.toContain(GAP);
   expect(JSON.stringify(gapEvents)).not.toContain("You ignored my message.");
+  expect(starts).toHaveLength(1);
   const second = await startAndResult(page, REWRITE, () => page.keyboard.press("Enter"));
   expect(second.input).toEqual({ source_text: DRAFT, selected_gap: GAP });
   const expected = { selected_gap: GAP, ...fixture<Omit<Rewrites, "selected_gap">>("rewrite") };
@@ -309,6 +318,38 @@ test("an attached diagnosis survives a guest identity outage (intercepted 503)",
   expect(starts).toHaveLength(1);
 });
 
+test("a linked diagnosis requires fresh Enter after both a fast 409 and a successful confirmation", async ({ page }) => {
+  test.setTimeout(TWO_RUN_TIMEOUT_MS);
+  const starts = trackScenarioStarts(page);
+  await page.goto(PRODUCT);
+  const { scenario_session_id: session } = await startAndResult(page, DIAGNOSE, () => fillAndCheck(page));
+  await page.goto(`${PRODUCT}?session=${session}`);
+  let confirmations = 0;
+  await page.route(`**/scenario-sessions/${session}/next-actions/select_gap`, async route => {
+    if (++confirmations === 1) {
+      await route.fulfill({ status: 409, json: { error: {
+        code: "scenario_checkpoint_conflict", message: "Checkpoint conflict", request_id: "fast_conflict",
+      } } });
+    } else await route.continue();
+  });
+  await page.getByRole("radio", { name: GAP }).check();
+  const confirm = page.getByRole("button", { name: "Confirm improvement" });
+  await confirm.focus();
+  await page.keyboard.down("Enter");
+  await expect(page.getByRole("alert").filter({ hasText: "Please try again." })).toBeVisible();
+  await repeatAndReleaseEnter(page, confirm);
+  expect(confirmations).toBe(1);
+  expect(await actionEvents(session)).toEqual([]);
+
+  await page.keyboard.down("Enter");
+  await repeatAndReleaseEnter(page, page.getByRole("button", { name: "Generate rewrites" }));
+  expect(confirmations).toBe(2);
+  expect(await actionEvents(session)).toEqual([{ checkpoint_id: "result_ready", next_action_id: "select_gap" }]);
+  expect(starts).toHaveLength(1);
+  await startAndResult(page, REWRITE, () => page.keyboard.press("Enter"));
+  expect(starts).toHaveLength(2);
+});
+
 test("failed confirmation restores actual keyboard focus (intercepted checkpoint rejection)", async ({ page }) => {
   const starts = trackScenarioStarts(page);
   let release!: () => void;
@@ -341,3 +382,56 @@ test("failed confirmation restores actual keyboard focus (intercepted checkpoint
     expect(starts).toHaveLength(1);
   } finally { release(); }
 });
+
+for (const restored of [false, true]) {
+  test(`settings retry requires fresh Enter after 429 (${restored ? "restored" : "fresh"} paid page)`, async ({ page }) => {
+    await page.addInitScript(({ restored, scenarioId }) => {
+      const owner = { tenantId: "anytoolai", region: "ru", userId: "11111111-1111-1111-1111-111111111111" };
+      sessionStorage.setItem("anytoolai.portal_mode.v1", JSON.stringify({ version: 1, owner, custodyId: "test_visit" }));
+      sessionStorage.setItem("anytoolai.portal_session.v1", JSON.stringify({
+        version: 2, owner, consumerId: "platform-kernel", consumerPolicyRevision: 1,
+        accessToken: "t".repeat(43), expiresAt: "2099-01-01T00:00:00Z",
+      }));
+      if (restored) sessionStorage.setItem("anytoolai.paid_start.v1.send_ready", JSON.stringify({
+        version: 1, owner, productId: "send_ready", scenarioId, kind: "accepted", scenarioSessionId: "session_1",
+      }));
+    }, { restored, scenarioId: REWRITE });
+    const ids = { scenario_session_id: "session_1", job_id: "job_1", result_artifact_id: "result_1" };
+    const configPath = "/v1/products/send_ready/runtime-config";
+    const requests: string[] = [];
+    await page.route("**/v1/**", async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith("/client-events")) {
+        const { event_type } = route.request().postDataJSON() as { event_type: string };
+        return route.fulfill({ json: { event_id: "event_1", event_type } });
+      }
+      requests.push(path);
+      if (path === configPath) {
+        return route.fulfill({ status: 429, json: { error: { code: "rate_limited", message: "Try later", request_id: "limited" } } });
+      }
+      if (path.endsWith("/session_1")) return route.fulfill({ json: {
+        ...ids, scenario_id: REWRITE, status: "completed", allowed_next_actions: ["copy_result"], current_checkpoint_id: "result_ready",
+      } });
+      if (path.endsWith("/result_1")) return route.fulfill({ json: {
+        ...ids, workflow_id: REWRITE, workflow_version: 1, schema_ref: "send_ready.rewrite_output_v1", schema_version: 1,
+        created_at: "2026-09-10T00:00:00Z", output: { selected_gap: GAP, ...fixture<Omit<Rewrites, "selected_gap">>("rewrite") },
+      } });
+      await route.abort();
+    });
+    await page.goto(`${PRODUCT}?paid=1`);
+    const retry = page.getByRole("button", { name: restored ? "Retry loading settings" : "Try again", exact: true });
+    if (restored) await expect(page.getByRole("button", { name: "Copy", exact: true })).toHaveCount(3);
+    await retry.focus();
+    expect(requests.filter(path => path === configPath)).toHaveLength(1);
+    const beforeRetry = requests.length;
+    const retryRequests = () => requests.slice(beforeRetry);
+    await page.keyboard.down("Enter");
+    await expect.poll(retryRequests).toEqual([configPath]);
+    await repeatAndReleaseEnter(page, retry);
+    expect(retryRequests()).toEqual([configPath]);
+    await page.keyboard.press("Enter");
+    await expect.poll(retryRequests).toEqual([configPath, configPath]);
+    await expect(retry).toBeFocused();
+    expect(retryRequests()).toEqual([configPath, configPath]);
+  });
+}

@@ -45,6 +45,11 @@ Native field primitives and product tone/mode labels use border-box; radio optio
 keyboard arrows and focus outlines. Multi-line labels grow instead of clipping. Do not apply a
 global geometry reset to Cards. Native input/select/textarea and their error ARIA links remain.
 
+`Button` cancels native activation on repeated Enter keydowns. A held key can
+outlive a request or a focus transfer to another button. A fresh press, Space
+and clicks keep their normal behavior. Product forms use `preventRepeatedEnter`
+for implicit submission from inputs, leaving multiline editing intact.
+
 Single-value Select uses `appearance: base-select` where supported: its dark picker is rendered
 inside the browser page instead of a separate native popup window. Options have exterior 44px
 targets; the selected option has a checkmark and the accent/onAccent pair. Native value/change,

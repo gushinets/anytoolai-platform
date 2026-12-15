@@ -8,7 +8,7 @@
 - Last updated: 2026-12-15
 - Review date: 2026-12-15
 - Blocker: three unrelated local-environment runner tests prevent full-check from passing.
-- Next action: owner review of the local baseline failures and explicit push authorization.
+- Next action: review the keyboard regressions and previous baseline failures.
 
 ## Goal
 
@@ -427,3 +427,45 @@ and repeat the checks in Chromium.
   and PostgreSQL stack with a fake provider and targeted interceptions.
   Send-Ready passed 9, ProposalAI 12, Brief Decoder 13, Acceptance Builder 13,
   Client Update Writer 7 and Task Finder 7.
+
+## Review round 11 — one activation per Enter press
+
+1. Trace every action button and implicit form submission. Reproduce key repeat
+   across a successful confirmation, a checkpoint conflict and a settings retry.
+2. Cancel native activation on repeated Enter at the shared control boundary.
+   Keep focus restoration, normal keyboard navigation, typing and clicks intact.
+3. Use Chromium to hold Enter through focus changes and release it before the
+   next press. Assert request counts, including restored sessions. Run unit,
+   type, lint, build and browser checks across all six products.
+
+### Results
+
+- The previous keyboard checks used separate presses. Holding Enter reproduced
+  the unwanted rewrite and the second selection after HTTP 409 both before and
+  after round 10. Restoring settings focus in round 10 also let four repeats
+  after HTTP 429 send four more requests on every product.
+- All 20 button call sites in the web host and shared UI use the same primitive.
+  The shared guard cancels native activation only for repeated Enter. The product
+  form also uses it for implicit submission from inputs. Chromium reproduced
+  this path when validation focused the empty amount in Client Update Writer.
+  Repeated newlines in notes and fresh Enter in the amount field still work.
+- A separate observation pass over the web tests dispatched keyboard events on
+  enabled shared buttons across 118 combinations of type and label, including
+  translations and test fixtures. Every combination cancelled repeated Enter
+  and left fresh Enter, repeated Space and repeated Tab uncancelled.
+- Two button tests and five Chromium cases exposed the defects before the fix.
+  The settings assertion counts requests from the first manual retry, since
+  initial recovery reads the session for both scenario selection and polling.
+- Fourteen additional Chromium checks with intercepted responses passed.
+  Fresh and linked diagnoses sent no rewrite before release and exactly one
+  after a new press. A conflict required a new press to retry. Four repeats
+  added no settings requests on six fresh pages, restored Send-Ready and
+  ProposalAI results, a pending Send-Ready replay or a linked Send-Ready result.
+- All 1,604 web-mirror tests and 57 shared UI tests passed. TypeScript, ESLint
+  and the production build passed. Configuration, architecture and documentation
+  checks passed. Generated documentation matched using the local LiteLLM cost
+  map after the background import failed in the sandbox.
+- All 65 product smoke cases passed in Chromium with the isolated API, worker,
+  PostgreSQL and fake provider, including targeted HTTP interceptions.
+  Send-Ready passed 12, ProposalAI 12, Brief Decoder 13, Acceptance Builder 13,
+  Client Update Writer 8 and Task Finder 7.

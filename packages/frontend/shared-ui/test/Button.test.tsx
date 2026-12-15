@@ -53,6 +53,17 @@ describe("Button", () => {
     expect((screen.getByRole("button", { name: "Submit" }) as HTMLButtonElement).type).toBe("submit");
   });
 
+  it.each(["button", "submit"] as const)("cancels only held Enter on a %s and forwards keyboard events", (type) => {
+    const onKeyDown = vi.fn();
+    render(<Button type={type} onKeyDown={onKeyDown}>Run</Button>);
+    const button = screen.getByRole("button");
+    expect(fireEvent.keyDown(button, { key: "Enter" })).toBe(true);
+    expect(fireEvent.keyDown(button, { key: "Enter", repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(button, { key: " ", repeat: true })).toBe(true);
+    expect(fireEvent.keyDown(button, { key: "Tab", repeat: true })).toBe(true);
+    expect(onKeyDown).toHaveBeenCalledTimes(4);
+  });
+
   it("disables the button and marks it busy while loading", () => {
     render(<Button loading>Run</Button>);
     const button = screen.getByRole("button", { name: "Run" }) as HTMLButtonElement;

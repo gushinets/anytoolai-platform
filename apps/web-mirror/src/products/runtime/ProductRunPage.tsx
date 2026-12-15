@@ -2,7 +2,7 @@
 
 import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { useIsomorphicLayoutEffect } from "../../lib/useIsomorphicLayoutEffect";
-import { Button, Card } from "@anytoolai/shared-ui";
+import { Button, Card, preventRepeatedEnter } from "@anytoolai/shared-ui";
 import {
   copyResultAndRecordActivation,
   COPY_RESULT_NEXT_ACTION_ID,
@@ -1684,6 +1684,10 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
         aria-label={th("formLabel", { product: title })}
         className={styles.form}
         noValidate
+        onKeyDown={event => {
+          // Implicit submission from an input clicks Submit without a keydown on the button.
+          if (event.target instanceof HTMLInputElement) preventRepeatedEnter(event);
+        }}
         onSubmit={handleSubmit}
       >
         {manualDraft !== null && !editsDisabled ? (
