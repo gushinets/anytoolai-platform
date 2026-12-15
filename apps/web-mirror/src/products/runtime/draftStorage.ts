@@ -126,20 +126,23 @@ export function saveDraftValues(key: string, values: unknown, recovery?: DraftRe
 }
 
 /** Reset and acceptance both displace the binding for this key, even if its ID is unknown. */
-function replace(key: string, run: StoredRun | null, recovery?: DraftRecovery, fallbackValues?: unknown): void {
+function replace(key: string, run: StoredRun | null, recovery?: DraftRecovery, editableValues?: unknown): void {
   const current = read(key, recovery);
-  const previous = current === UNAVAILABLE ? undefined : current;
-  const values = current === UNAVAILABLE ? fallbackValues : current?.values;
-  const saved = write(key, run ? { values, run } : {});
+  if (current !== UNAVAILABLE && current?.run) recovery?.retiredIds.add(current.run.scenarioSessionId);
+  if (run) recovery?.retiredIds.delete(run.scenarioSessionId);
+
+  // A new submission supplies both parts of the draft. A replay only owns the run,
+  // so it must read the editable fields before it can safely update the binding.
+  const needsRead = run !== null && editableValues === undefined;
+  const values = needsRead && current !== UNAVAILABLE ? current?.values : editableValues;
+  const saved = (!needsRead || current !== UNAVAILABLE) && write(key, run ? { values, run } : {});
   if (!recovery) return;
-  if (previous?.run) recovery.retiredIds.add(previous.run.scenarioSessionId);
-  if (run) recovery.retiredIds.delete(run.scenarioSessionId);
   if (!saved && current === UNAVAILABLE) recovery.pending = { acceptedId: run?.scenarioSessionId ?? null };
   else delete recovery.pending;
 }
 
-export function saveDraftRun(key: string, run: StoredRun, recovery?: DraftRecovery, fallbackValues?: unknown): void {
-  replace(key, run, recovery, fallbackValues);
+export function saveDraftRun(key: string, run: StoredRun, recovery?: DraftRecovery, editableValues?: unknown): void {
+  replace(key, run, recovery, editableValues);
 }
 
 export function clearProductDraft(key: string, recovery?: DraftRecovery): void {

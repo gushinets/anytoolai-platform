@@ -72,6 +72,8 @@ used component tests with deferred API responses.
 | 2026-12-14 | Select the validated stored run during the value write. | A separate cleanup may fail. |
 | 2026-12-15 | Retain only the IDs this visit superseded or retired per mode. | Another document can save a valid binding while the page is cached. An ID mismatch alone says nothing about which session is newer. |
 | 2026-12-15 | Record an unresolved change only when reading and resetting or replacing the key both failed. | An empty key, an unavailable key and a successful overwrite have different recovery guarantees. |
+| 2026-12-15 | Write the live form on fresh acceptance. Preserve stored fields on paid replay. | The last field edit can fail to persist, and a replay can carry older inputs. |
+| 2026-12-15 | Check pending keys at pagehide at the product visit level. | A document can leave with pending resets in inactive modes. The next document may replace their bindings. |
 
 ## Progress log
 
@@ -88,6 +90,10 @@ used component tests with deferred API responses.
 | 2026-12-15 | Reproduced eight failures across four forms when both reading and changing the key failed. Chrome reproduced both failures on ProposalAI and Update. | Verify recovery and repeat the history tests. |
 | 2026-12-15 | Passed 520 focused tests and all 12 history navigation cases with the production build. | Run the full frontend and documentation checks. |
 | 2026-12-15 | Frontend check passed with 1,527 web host tests, 349 Atom Lab browser tests, API type verification and production builds. Architecture, documentation and whitespace checks passed. | None. |
+| 2026-12-15 | Reproduced 19 failing cases with missed edits and history navigation. Chrome confirmed both failures in Update, including an inactive mode. | Test fresh acceptance, paid replay and navigation. |
+| 2026-12-15 | All 19 production browser cases passed. The focused and frontend suites hit timeouts while running together with Chrome. All 542 focused tests passed separately with unchanged timeouts. | Repeat frontend-check separately. |
+| 2026-12-15 | The ce-kit ESLint test timed out during parallel workspace tests and passed alone in 2.83 seconds. | Run frontend-check with `npm_config_workspace_concurrency=1` and `VITEST_MAX_WORKERS=1`. |
+| 2026-12-15 | The sequential frontend check passed with 1,549 web host tests, 349 Atom Lab browser tests, API type verification and production builds. Architecture, documentation and whitespace checks passed. | None. |
 
 ## Review follow-up – history navigation
 
@@ -103,8 +109,7 @@ predecessor. These cases are indistinguishable from the selected ID alone.
 A replacement or explicit reset retires the active session and the binding read
 from the same draft key during the change. A targeted failure retires only its
 session. The visit remembers these IDs across mode switches even if saving fails.
-The v1 storage format stays unchanged. No timestamp comparison or history event
-handler is needed.
+The v1 storage format stays unchanged. Recovery uses session identity without a timestamp comparison.
 
 ### Browser verification after the review
 
@@ -157,8 +162,9 @@ A failed attempt to save the edited fields retains the decision for subsequent
 edits and mode switches. A terminal failure can only retire its own ID.
 
 The v1 envelope contains no ordering proof for a write from another document
-during a completely unobserved gap. The first unknown candidate after a failed
-reset is conservatively excluded. Ordinary edits leave an unreadable binding
+during a completely unobserved gap, including an unavailable read at pagehide.
+The first unknown candidate after a failed reset is conservatively excluded.
+Ordinary edits leave an unreadable binding
 intact and stay in the form until a later save. No new storage keys or clocks
 are required.
 
@@ -184,3 +190,31 @@ mode was switched away and back. No old session or result was fetched on the
 mode switch or after editing and reloading. Ordinary edits preserved B and its
 original input and time. Reload then requested B and its artifact exactly once.
 No reload issued a start. Paid edit and submit paths used component tests.
+
+## Editable fields and document navigation
+
+- [x] Reproduce a missed edit followed by acceptance, and a reset followed by another document's run.
+- [x] Separate the source of editable values on a fresh submission from the saved fields used during paid replay.
+- [x] Keep recovery decisions for all draft keys at the product visit level. Observe unresolved changes
+  at pagehide before another document can replace their bindings, including inactive Writer modes.
+- [x] Test reads that recover or stay blocked, edits and reloads, paid replay, and real same-tab navigation.
+
+Chrome 156.0.8078.73 ran the production build on base `fa8062bc` with Git blobs
+`c6f39290` (draftStorage), `c768d994` (ProductRunPage), `9a639137` (useProductSelection)
+and `6d0b3046` (MultiModeProduct). The guest checks used the local API, worker,
+PostgreSQL 18 and deterministic provider.
+
+| Form | Last edit unreadable | Last edit unwritable | Failed reset removal then unreadable edit | Back after unresolved reset | Back with inactive mode |
+|---|---|---|---|---|---|
+| ProposalAI | Pass | Pass | Pass | Pass | Single mode |
+| Update | Pass | Pass | Pass | Pass | Pass |
+| Reply Draft | Pass | Pass | Pass | Pass | Pass |
+| Prepaid Request | Pass | Pass | Pass | Pass | Pass |
+
+The edit cases restored storage before submission. The history cases blocked both
+reading and removal during New task, confirmed A was readable at `pagehide`,
+completed B in another document and verified `pageshow.persisted` before editing.
+All 19 reloads restored the exact fields and fetched B and its artifact once each.
+The saved binding retained B's input and start time. No reload fetched A or started
+a new session. Component tests covered continued read failures and paid replay with
+independently edited fields, including a failed draft read at acceptance.

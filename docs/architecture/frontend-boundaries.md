@@ -184,21 +184,22 @@ The shared runtime, not a product, owns the web side of a handoff:
   scenario session in the tab's `sessionStorage`
   (`anytoolai.product_draft.<productId>.<messageScope>`). Reload resumes polling without a new start.
   "New task" clears both. Terminal failure clears only the matching saved run and keeps the draft.
-  A failed attachment preserves a different saved own run. Each mode remembers the session IDs
-  retired by this visit through replacement, reset or terminal failure. A page restored from
-  the browser back/forward cache can still show an earlier result. Editing it preserves a
-  later session saved by another document in the same tab. If cleanup fails, the next
-  successful field save writes the exact editable values and drops the retired run in the same
-  write. An eligible run keeps its original submitted input and start time, even when the
-  fields have changed since completion.
-  A reset or accepted replacement can fail while the previous binding is unreadable. The
-  mode then keeps the change pending across remounts. The first successful read excludes
-  the possible predecessor by ID, preserving a matching accepted replacement. A successful
-  overwrite or deletion also resolves the pending change. Without an intervening observation,
-  the v1 envelope cannot distinguish a pre-existing binding from another document's write
-  during this gap. The pending reset takes priority for that first observation.
-  An ordinary edit stays in the form while an unknown binding cannot be read. If cleanup
-  and all later saves fail before reload, old data can return and newer edits can be lost.
+  A failed attachment preserves a different saved own run. Each mode tracks retired IDs
+  for the product visit. A successful edit stores the raw fields and keeps an eligible
+  run's submitted input and start time. A fresh acceptance writes the live form fields
+  together with its run, including edits that could not be saved earlier.
+
+  A reset or replacement stays pending if reading and changing the key both fail. The
+  first reliable read identifies the possible predecessor. A matching accepted replacement
+  stays eligible. Before history navigation, `pagehide` checks only pending keys across
+  all modes, including inactive ones. This read leaves storage unchanged and lets the
+  restored page preserve a later run written by another document in the same tab.
+  A successful overwrite or deletion also resolves the pending change.
+
+  If reads still fail at `pagehide`, the pending decision survives. Without an intervening
+  read, v1 cannot distinguish a predecessor from another document's later write. An
+  explicit reset takes priority in that gap. If cleanup and all later saves fail before
+  reload, old data can return and newer edits can be lost.
   User text stays in tab storage, never events, URLs or logs. ProposalAI and all three
   Client Update Writer modes opt in. Handoff attachment takes precedence.
   The last selected draft scenario is stored separately under
@@ -237,8 +238,9 @@ The shared runtime, not a product, owns the web side of a handoff:
   original execution input. If cleanup fails, the next successful draft save on edit or
   submit drops the retired binding for that owner and mode, even before a new start is accepted.
   If storage stays unavailable through reload, the old draft can remain and edits may be lost.
-  The same pending-change rule applies to the draft for this owner and mode. Edits
-  preserve later bindings after history navigation once a pending change is resolved.
+  The same pending-change rule applies per owner and mode. Replaying a frozen paid
+  request preserves the latest stored editable fields. If they cannot be read, replay
+  leaves the draft untouched and the accepted session remains in `paid_start`.
   The separate paid request recovery and idempotency checks still apply.
   Unbound/older drafts offer an explicit Restore saved
   draft action when editing is allowed. This only fills fields: no replay, key

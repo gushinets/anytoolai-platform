@@ -46,7 +46,7 @@ describe("tab draft storage", () => {
     const writes = blocked ? (change === "reset" ? blockDraftRemoval(key) : blockDraftWrites(key, "all")) : undefined;
     try {
       if (change === "reset") clearProductDraft(key, recovery);
-      else saveDraftRun(key, replacement, recovery);
+      else saveDraftRun(key, replacement, recovery, replacement.input);
       if (reads) expect(reads).toHaveBeenCalledWith(key);
       if (writes) expect(writes.mock.calls.some(([item]) => item === key)).toBe(true);
     } finally {
@@ -116,7 +116,7 @@ describe("tab draft storage", () => {
         const reads = blockDraftReads(key);
         try {
           if (evidence === "values saved") saveDraftValues(key, "edited", recovery);
-          else saveDraftRun(key, later, recovery);
+          else saveDraftRun(key, later, recovery, later.input);
         } finally {
           reads.mockRestore();
         }
@@ -128,13 +128,14 @@ describe("tab draft storage", () => {
     });
   });
 
-  it("preserves the live editable fields separately from accepted input when only the read fails", () => {
+  it.each([false, true])("saves live fields independently of the accepted input (unreadable=%s)", unreadable => {
+    saveDraftValues(key, { text: "Stale fields" });
     const values = { text: "  latest raw edit  " };
-    const reads = blockDraftReads(key);
+    const reads = unreadable ? blockDraftReads(key) : undefined;
     try {
       saveDraftRun(key, replacement, { retiredIds: new Set() }, values);
     } finally {
-      reads.mockRestore();
+      reads?.mockRestore();
     }
     expect(readProductDraft(key)).toEqual({ values, run: replacement });
   });

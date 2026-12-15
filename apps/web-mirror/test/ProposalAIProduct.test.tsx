@@ -947,8 +947,8 @@ describe("ProposalAI draft and run restore (ANY-841)", () => {
     expect((await screen.findByLabelText(/^Describe the task/) as HTMLTextAreaElement).value).toBe("");
     expect((screen.getByLabelText("Proposal language") as HTMLSelectElement).value).toBe("auto");
     expect((document.getElementById("proposal-ai-tone-warm") as HTMLInputElement).checked).toBe(true);
+    await waitFor(() => expect(JSON.parse(window.sessionStorage.getItem(key)!)).not.toHaveProperty("run"));
     expect(second.calls.some((call) => call.key === ROUTES.SESSION)).toBe(false);
-    expect((JSON.parse(window.sessionStorage.getItem(key)!) as { run?: unknown }).run).toBeUndefined();
   });
 });
 
@@ -1281,6 +1281,7 @@ describe("ProposalAI missing source information (ANY-843)", () => {
 
   it("retires a rejected saved run in the shared visit snapshot if storage cannot clear it", async () => {
     window.sessionStorage.setItem(draftKey, JSON.stringify({ v: 1, values: input, run: { scenarioSessionId: "session_1", input } }));
+    const draft = { key: draftKey, retiredIds: new Set<string>() };
     let snapshot: VisitFormSnapshot<typeof proposalAiDefinition.emptyValues> = {};
     const change = (next: typeof snapshot | null) => { snapshot = next === null ? {} : { ...snapshot, ...next }; };
     const selection = { kind: "form", scenarioId: IDS.scenarioId } as const;
@@ -1288,15 +1289,15 @@ describe("ProposalAI missing source information (ANY-843)", () => {
     try {
       const first = makeClient(responses());
       const page = render(<ResolvedProductRunPage client={first.client} definition={proposalAiDefinition}
-        selection={selection} initialVisitForm={snapshot} onVisitFormChange={change} />);
+        selection={selection} draft={draft} initialVisitForm={snapshot} onVisitFormChange={change} />);
       await screen.findByText(PROPOSAL_AI_MESSAGES.en.validation.missing_task_description);
       expect(first.calls.filter((call) => call.key === ROUTES.SESSION)).toHaveLength(1);
-      expect(snapshot.draftRecovery?.retiredIds).toEqual(new Set(["session_1"]));
+      expect(draft.retiredIds).toEqual(new Set(["session_1"]));
       expect(JSON.parse(window.sessionStorage.getItem(draftKey)!)).toMatchObject({ run: { scenarioSessionId: "session_1" } });
       page.unmount();
       const second = makeClient(responses());
       render(<ResolvedProductRunPage client={second.client} definition={proposalAiDefinition}
-        selection={selection} initialVisitForm={snapshot} onVisitFormChange={change} />);
+        selection={selection} draft={draft} initialVisitForm={snapshot} onVisitFormChange={change} />);
       await screen.findByText(PROPOSAL_AI_MESSAGES.en.validation.missing_task_description);
       expect(second.calls.some((call) => call.key === ROUTES.SESSION || call.key === ROUTES.START)).toBe(false);
     } finally {

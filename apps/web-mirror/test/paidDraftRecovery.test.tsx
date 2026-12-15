@@ -99,6 +99,41 @@ it.each((["pending", "accepted"] as const).flatMap((kind) => (["guest", "paid"] 
   expect(readPaidStartRecovery(persistence, TEST_PRODUCT_IDS.productId)).toMatchObject({ kind: "accepted", scenarioSessionId: "session_1" });
 });
 
+it.each([false, true])("preserves independently edited fields when a paid replay is accepted (unreadable=%s)", async unreadable => {
+  const key = productDraftKey(TEST_PRODUCT_IDS.productId, definition.messageScope, owner);
+  const persistence = getPaidPersistence(createPlatformApiClient())!;
+  const frozen = { text: "Frozen input" };
+  const edited = { text: "  Later editable fields  " };
+  saveDraftValues(key, frozen);
+  persistPaidStartRecovery(persistence, {
+    version: 1, kind: "pending", owner, ...TEST_PRODUCT_IDS, idempotencyKey: "original_key",
+    request: { ...TEST_PRODUCT_IDS, frontendId: "web_mirror", input: frozen },
+  });
+  const respond = fetcher.getMockImplementation()!;
+  let reads: ReturnType<typeof blockDraftReads> | undefined;
+  fetcher.mockImplementation(async (url, init) => {
+    const response = await respond(url, init);
+    if (new URL(typeof url === "string" ? url : url instanceof URL ? url.href : url.url).pathname.endsWith("/start")) {
+      saveDraftValues(key, edited);
+      if (unreadable) reads = blockDraftReads(key);
+    }
+    return response;
+  });
+  try {
+    open();
+    await screen.findByText("Generated result text.");
+    expect(starts).toHaveLength(1);
+    expect(starts[0].body).toContain(frozen.text);
+    expect(new Headers(starts[0].headers).get("Idempotency-Key")).toBe("original_key");
+    if (unreadable) expect(reads).toHaveBeenCalledWith(key);
+  } finally {
+    reads?.mockRestore();
+  }
+  expect(readProductDraft(key)?.values).toEqual(edited);
+  if (!unreadable) expect(readProductDraft(key)?.run?.input).toEqual(frozen);
+  expect(readPaidStartRecovery(persistence, TEST_PRODUCT_IDS.productId)).toMatchObject({ kind: "accepted", scenarioSessionId: "session_1" });
+});
+
 it("keeps the paid draft and selected mode isolated even when another owner's entries remain", () => {
   const key = productDraftKey(TEST_PRODUCT_IDS.productId, definition.messageScope, otherOwner);
   saveDraftValues(key, { text: "Other owner private text" });

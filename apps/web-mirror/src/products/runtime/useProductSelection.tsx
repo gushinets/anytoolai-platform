@@ -6,11 +6,40 @@ import { ErrorState } from "../../components/ErrorState";
 import { useHostT, useProductT } from "../../i18n";
 import { getPaidPersistence } from "../../lib/portalSession";
 import { forgetAttachSession, forgetChosenAttachSession, isChosenAttachSession, readAttachSessionId, type AttachProps } from "./attachSession";
-import { readProductDraftScenario, saveProductDraftScenario } from "./draftStorage";
+import { productDraftKey, readProductDraft, readProductDraftScenario, saveProductDraftScenario, type DraftRecovery } from "./draftStorage";
 import { callSafely } from "./callSafely";
 import styles from "../../components/cardStack.module.css";
 
-type SelectionScenario = { productId: string; scenarioId: string; draft?: unknown };
+type SelectionScenario = { productId: string; scenarioId: string; messageScope: string; draft?: unknown };
+export type VisitDraft = DraftRecovery & { key: string };
+
+/** A product visit outlives its active form. Inactive modes can have unresolved changes too. */
+function useVisitDrafts(client: PlatformApiClient, scenarios: readonly SelectionScenario[]) {
+  const [drafts] = useState(() => {
+    const entries = new Map<string, VisitDraft>();
+    for (const { productId, scenarioId, messageScope, draft } of scenarios) {
+      if (!draft) continue;
+      const key = productDraftKey(productId, messageScope, client.portalIdentity?.owner);
+      entries.set(scenarioId, { key, retiredIds: new Set() });
+    }
+    return entries;
+  });
+
+  useEffect(() => {
+    if (!drafts.size) return;
+    function reconcile() {
+      if (client.portalIdentity && !client.portalIdentity.isCurrent()) return;
+      // This is the last chance to identify a predecessor before another document can replace it.
+      for (const draft of drafts.values()) {
+        if (draft.pending) readProductDraft(draft.key, draft);
+      }
+    }
+    window.addEventListener("pagehide", reconcile);
+    return () => window.removeEventListener("pagehide", reconcile);
+  }, [client, drafts]);
+  return drafts;
+}
+
 export type ProductSelection =
   | { kind: "form" | "pending"; scenarioId: string }
   | { kind: "session"; scenarioId: string; sessionId: string };
@@ -23,6 +52,7 @@ const terminal = (session: ScenarioSession) =>
 
 /** Resolve the mode and attachment once, before the runtime restores a form or starts polling. */
 export function useProductSelection(client: PlatformApiClient, scenarios: readonly SelectionScenario[], attach: AttachProps) {
+  const drafts = useVisitDrafts(client, scenarios);
   const [state, setState] = useState<SelectionState>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
   const latest = useRef({ scenarios, attach });
@@ -180,7 +210,7 @@ export function useProductSelection(client: PlatformApiClient, scenarios: readon
     } else setState({ kind: "ready", selection: { kind: "form", scenarioId: latest.current.scenarios[0].scenarioId } });
   }
   function retry() { setState({ kind: "loading" }); setAttempt((value) => value + 1); }
-  return { state, selectForm, discard, retry };
+  return { state, selectForm, discard, retry, draft: state.kind === "ready" ? drafts.get(state.selection.scenarioId) : undefined };
 }
 
 export function ProductSelectionStatus({ selection }: { selection: ReturnType<typeof useProductSelection> }) {
