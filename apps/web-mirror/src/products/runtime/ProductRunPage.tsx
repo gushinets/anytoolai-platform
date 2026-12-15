@@ -813,14 +813,24 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   }, [client, guestStorage, productId, scenarioId, eventScopeKey, quotaStore, onEventRef, paid, recovery, attachSessionId, schemaRef, schemaVersion, onAvailableScenarios]);
   useEffect(loadRuntime, [loadRuntime]);
 
+  const configRetryButtonRef = useRef<HTMLButtonElement>(null);
+  const restoreConfigRetryFocus = useRef(false);
+  const configRetry = boot.kind === "recovery" ? boot.configRetry
+    : boot.kind === "boot-error" && boot.retryable ? "available" : undefined;
+  useIsomorphicLayoutEffect(() => {
+    // Boot removes the button and recovery disables it. Both can drop focus to the body.
+    if (!restoreConfigRetryFocus.current || boot.kind === "loading" || configRetry === "loading") return;
+    restoreConfigRetryFocus.current = false;
+    if (configRetry === "available" && (!document.activeElement || document.activeElement === document.body)) {
+      configRetryButtonRef.current?.focus();
+    }
+  }, [boot, configRetry]);
+
   function retryConfig() {
-    if (!client.portalIdentity?.isCurrent()) return;
+    if (!client.portalIdentity?.isCurrent() || configRetry !== "available") return;
+    restoreConfigRetryFocus.current = document.activeElement === configRetryButtonRef.current;
     // Keep recovery mounted. Retrying selection would re-read the session or replay a saved start.
-    if (boot.kind === "recovery" && boot.configRetry === "available") {
-      setBoot({ ...boot, configRetry: "loading" });
-    } else if (boot.kind === "boot-error" && boot.retryable) {
-      setBoot({ kind: "loading" });
-    } else return;
+    setBoot(boot.kind === "recovery" ? { ...boot, configRetry: "loading" } : { kind: "loading" });
     loadRuntime();
   }
 
@@ -1646,13 +1656,19 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       </Root>
     );
   }
+  const configRetryButton = configRetry ? (
+    <Button ref={configRetryButtonRef} variant="secondary" loading={configRetry === "loading"} onClick={retryConfig}>
+      {th(boot.kind === "recovery" ? "retryConfig" : "retry")}
+    </Button>
+  ) : null;
   if (boot.kind === "boot-error") {
     return (
       <Root className={inProductShell ? undefined : "page-container"}>
         <div className={styles.content}>
           {inProductShell ? null : <div className={styles.utilityRow}><LanguageSwitcher /></div>}
-          <ErrorState message={th(boot.retryable ? "configUnavailable" : "unavailable", { product: title })}
-            onRetry={boot.retryable ? retryConfig : undefined} />
+          <ErrorState message={th(boot.retryable ? "configUnavailable" : "unavailable", { product: title })}>
+            {configRetryButton}
+          </ErrorState>
         </div>
       </Root>
     );
@@ -1702,9 +1718,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
             {!busy && quotaSnapshot.status === "checking" ? <p role="status">{th("quotaChecking")}</p> : null}
             {recoveryOnly ? <>
               <p role="status">{th(boot.configRetry === "loading" ? "loading" : boot.configRetry ? "configUnavailable" : "unavailable", { product: title })}</p>
-              {boot.configRetry ? <Button variant="secondary" loading={boot.configRetry === "loading"} onClick={retryConfig}>
-                {th("retryConfig")}
-              </Button> : null}
+              {configRetryButton}
             </> : null}
           </div>
         </div>

@@ -1,8 +1,8 @@
-import type { ButtonHTMLAttributes } from "react";
+import type { ComponentPropsWithRef } from "react";
 import { Spinner } from "./Spinner";
 import styles from "./Button.module.css";
 
-export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
+export type ButtonProps = ComponentPropsWithRef<"button"> & {
   variant?: "primary" | "secondary";
   /** Disables the button and shows a spinner ahead of its label, without changing the label
    * itself -- callers own the phase-specific label text (see `ProductRunPage`). */

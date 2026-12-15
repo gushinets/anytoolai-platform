@@ -397,3 +397,33 @@ and repeat the checks in Chromium.
   and Task Finder 7. Cancelling on a linked diagnosis sent no selection request.
   Accepting recorded one action. An intercepted 404 left the old diagnosis
   readable and only a fresh check enabled another selection.
+
+## Review round 10 — keyboard focus after repeated settings failures
+
+1. Reproduce a delayed second HTTP 503 with and without a recovered result.
+   Cover keyboard activation, moving focus to Language and activation without
+   focus. Keep the settings request independent from session and result retries.
+2. Share the retry control and its focus request across both settings error
+   views. Remember whether the control had focus before loading. On settlement,
+   consume the request once and restore lost focus only if retry remains available.
+3. Check repeated Enter in Chromium across all six pages and with recovered
+   results. Run the web and shared UI tests, type checks, lint, production build
+   and documentation checks.
+
+- Three tests reproduced focus loss before the fix on a fresh page, a pending
+  replay and an accepted session. All nine cases now pass, including moving
+  focus to Language and activating a button that did not have focus. The same
+  retry control handles remounting and re-enabling after a settings request.
+- Chromium reproduced the issue on all six fresh product pages and restored
+  Send-Ready and ProposalAI results. All 22 checks with intercepted responses
+  passed after the fix. Enter retried only the settings request, including
+  after HTTP 408 and 429. Moving focus to Language preserved it there.
+  Four additional checks paired a failed result read with failed settings.
+  Each keyboard retry sent only the request for the selected control.
+- All 1,604 web-mirror tests across 45 files and 55 shared-ui tests passed.
+  TypeScript, ESLint, production build, architecture and configuration checks
+  passed.
+- All 61 product smoke cases passed in Chromium on the isolated API, worker
+  and PostgreSQL stack with a fake provider and targeted interceptions.
+  Send-Ready passed 9, ProposalAI 12, Brief Decoder 13, Acceptance Builder 13,
+  Client Update Writer 7 and Task Finder 7.

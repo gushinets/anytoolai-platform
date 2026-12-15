@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { persistPaidStartRecovery, readPaidStartRecovery } from "@anytoolai/ce-kit";
 import { createPlatformApiClient } from "../src/lib/apiClient";
@@ -28,14 +28,16 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 function setup(
-  kind: "pending" | "accepted", runtime: () => Response,
+  kind: "fresh" | "pending" | "accepted", runtime: () => Response | Promise<Response>,
   output: Record<string, unknown> = {}, failure?: "start" | "poll" | "artifact",
 ) {
   const client = createPlatformApiClient();
   const persistence = getPaidPersistence(client)!;
-  persistPaidStartRecovery(persistence, kind === "pending"
-    ? { version: 1, kind, owner, ...TEST_PRODUCT_IDS, idempotencyKey: "original_key", request }
-    : { version: 1, kind, owner, ...TEST_PRODUCT_IDS, scenarioSessionId: "session_1" });
+  if (kind !== "fresh") {
+    persistPaidStartRecovery(persistence, kind === "pending"
+      ? { version: 1, kind, owner, ...TEST_PRODUCT_IDS, idempotencyKey: "original_key", request }
+      : { version: 1, kind, owner, ...TEST_PRODUCT_IDS, scenarioSessionId: "session_1" });
+  }
   let polls = 0;
   let reads = 0;
   fetcher.mockImplementation(async (url, init) => {
@@ -134,6 +136,48 @@ it.each([
   fireEvent.click(retry);
   await screen.findByText("Generated result text.");
   expect(starts).toHaveLength(kind === "accepted" ? 0 : failure === "start" ? 3 : 1);
+});
+
+it.each((["fresh", "pending", "accepted"] as const).flatMap(kind =>
+  ["lost", "moved", "unfocused"].map(focus => ({ kind, focus })),
+))("restores only lost settings retry focus after a second 503 ($kind, $focus)", async ({ kind, focus }) => {
+  let finish!: (response: Response) => void;
+  const delayed = new Promise<Response>(resolve => { finish = resolve; });
+  const unavailable = () => errorResponse(503, "runtime_unavailable");
+  let attempts = 0;
+  const { client } = setup(kind, () => {
+    if (++attempts === 1) return unavailable();
+    return attempts === 2 ? delayed : runtimeConfigResponse(TEST_PRODUCT_IDS);
+  });
+  render(<ProductRunPage client={client} definition={testProductDefinition} />);
+  const name = kind === "fresh" ? "Try again" : "Retry loading settings";
+  if (kind !== "fresh") await screen.findByText("Generated result text.");
+  const retry = await screen.findByRole<HTMLButtonElement>("button", { name });
+  const reads = paths.length;
+  expect(document.activeElement).not.toBe(retry);
+  if (focus !== "unfocused") retry.focus();
+  else if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  fireEvent.click(retry);
+  await waitFor(() => expect(attempts).toBe(2));
+  if (kind === "fresh") expect(retry.isConnected).toBe(false);
+  else expect(retry.disabled).toBe(true);
+  const language = screen.getByLabelText("Language");
+  if (focus === "moved") language.focus();
+  else if (document.activeElement === retry) {
+    // jsdom can keep focus on a disabled button after Chromium would have dropped it.
+    document.body.tabIndex = -1;
+    document.body.focus();
+    document.body.removeAttribute("tabindex");
+  }
+  await act(async () => finish(unavailable()));
+  const next = screen.getByRole<HTMLButtonElement>("button", { name });
+  expect(next.disabled).toBe(false);
+  expect(document.activeElement).toBe(focus === "lost" ? next : focus === "moved" ? language : document.body);
+  fireEvent.click(next);
+  await waitFor(() => expect(screen.getByLabelText<HTMLTextAreaElement>("Text").disabled).toBe(false));
+  expect(screen.queryByRole("button", { name })).toBeNull();
+  expect(paths.slice(reads)).toEqual(Array(2).fill(`/v1/products/${TEST_PRODUCT_IDS.productId}/runtime-config`));
+  if (kind !== "fresh") expect(screen.getByText("Generated result text.")).toBeTruthy();
 });
 
 it.each(["pending", "accepted"] as const)("retries only configuration after recovering a saved %s run", async (kind) => {
