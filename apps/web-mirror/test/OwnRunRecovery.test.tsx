@@ -96,15 +96,20 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     });
   }
 
-  async function completeFirstRun() {
-    const first = replacementClient(true);
-    const original = render(<Page client={first.client} />);
+  async function fillGuestForm(client: PlatformApiClient) {
+    const original = render(<Page client={client} />);
     if (scenario.radio) {
       await screen.findByLabelText("Progress notes");
       fireEvent.click(screen.getByRole("radio", { name: scenario.radio }));
     }
     const label = scenario.fields[0]![0];
     for (const [field, value] of scenario.fields) fireEvent.change(await screen.findByLabelText(field), { target: { value } });
+    return { original, label };
+  }
+
+  async function completeFirstRun() {
+    const first = replacementClient(true);
+    const { original, label } = await fillGuestForm(first.client);
     fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
     await screen.findByText("New own result.");
     expect(readProductDraft(draftKey)?.run?.scenarioSessionId).toBe("session_1");
@@ -125,22 +130,92 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     }
   }
 
+  async function openSecondDocumentDuringStart() {
+    const first = makeClientWithDeferredCalls(queues(), { [r.START]: 1 });
+    const { original, label } = await fillGuestForm(first.client);
+    const input = readProductDraft(draftKey)!.values;
+    const startedAtMs = Date.now();
+    const now = vi.spyOn(Date, "now").mockReturnValue(startedAtMs);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
+    } finally {
+      now.mockRestore();
+    }
+    await waitFor(() => expect(first.calls.some(call => call.key === r.START)).toBe(true));
+    fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
+    original.container.remove();
+
+    const other = render(<Page client={makeClient(queues()).client} />);
+    await screen.findByLabelText(label);
+    async function acceptAndReload() {
+      other.unmount();
+      document.body.append(original.container);
+      fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+      first.resolveCall(r.START, 0, startResponse());
+      await screen.findByText("New own result.");
+      original.unmount();
+      const fresh = makeClient(queues());
+      render(<Page client={fresh.client} />);
+      return fresh;
+    }
+    return { label, input, startedAtMs, acceptAndReload };
+  }
+
+  it("binds a delayed start to its original input without overwriting a later document's edit", async () => {
+    const { label, input, startedAtMs, acceptAndReload } = await openSecondDocumentDuringStart();
+    const text = `  ${scenario.replacement}  `;
+    fireEvent.change(screen.getByLabelText(label), { target: { value: text } });
+    const edited = readProductDraft(draftKey)!.values;
+    expect(edited).not.toEqual(input);
+    const fresh = await acceptAndReload();
+    await screen.findByText("New own result.");
+    expect(screen.getByLabelText<HTMLTextAreaElement>(label).value).toBe(text);
+    expect(readProductDraft(draftKey)).toEqual({ values: edited, run: { scenarioSessionId: "session_1", input, startedAtMs } });
+    expect(screen.getByText("Created from previous details")).toBeTruthy();
+    expect(fresh.calls.filter(call => call.key === r.SESSION || call.key === r.RESULT || call.key.endsWith("/start"))
+      .map(call => call.key)).toEqual([r.SESSION, r.RESULT]);
+  });
+
+  function missEdit(label: string | RegExp, failure: "read" | "write") {
+    const before = readProductDraft(draftKey);
+    const fault = failure === "read" ? blockDraftReads(draftKey) : blockDraftWrites(draftKey, "all");
+    const text = `  ${scenario.replacement}  `;
+    try {
+      fireEvent.change(screen.getByLabelText(label), { target: { value: text } });
+      expect(fault.mock.calls.some(([key]) => key === draftKey)).toBe(true);
+    } finally {
+      fault.mockRestore();
+    }
+    expect(readProductDraft(draftKey)).toEqual(before);
+    return text;
+  }
+
+  it.each(["read", "write", "client navigation"])("retries a missed edit on exit without submitting after failed removal (%s)", async failure => {
+    const { original, label } = await completeFirstRun();
+    failReset(false);
+    const text = missEdit(label, failure === "write" ? "write" : "read");
+    expect(readProductDraft(draftKey)?.run?.scenarioSessionId).toBe("session_1");
+    if (failure !== "client navigation") {
+      fireEvent(window, new PageTransitionEvent("pagehide", { persisted: false }));
+      expect(readProductDraft(draftKey)).toEqual({ values: scenario.expectedValues(text) });
+    }
+    original.unmount();
+    const fresh = makeClient(queues());
+    render(<Page client={fresh.client} />);
+    await screen.findByLabelText(label);
+    await act(async () => {});
+    expectCleanForm(text);
+    expect(readProductDraft(draftKey)).toEqual({ values: scenario.expectedValues(text) });
+    expectNoRunRequests(fresh.calls);
+  });
+
   it.each(["read", "write", "read after reset"])("accepts live fields after missing the last edit (%s)", async failure => {
     const { original, label } = await completeFirstRun();
     if (failure === "read after reset") {
       failReset(false);
       for (const [field, value] of scenario.fields.slice(1)) fireEvent.change(screen.getByLabelText(field), { target: { value } });
     }
-    const before = readProductDraft(draftKey);
-    const storage = failure === "write" ? blockDraftWrites(draftKey, "all") : blockDraftReads(draftKey);
-    const text = `  ${scenario.replacement}  `;
-    try {
-      fireEvent.change(screen.getByLabelText(label), { target: { value: text } });
-      expect(storage.mock.calls.some(([key]) => key === draftKey)).toBe(true);
-    } finally {
-      storage.mockRestore();
-    }
-    expect(readProductDraft(draftKey)).toEqual(before);
+    const text = missEdit(label, failure === "write" ? "write" : "read");
     fireEvent.submit(screen.getByRole("form"));
     await screen.findByText("Replacement result.");
     const saved = readProductDraft(draftKey);
@@ -290,6 +365,32 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
   });
 
   if (scenario.radio) {
+    it("keeps the mode chosen by a later document while a start is in flight", async () => {
+      const { acceptAndReload } = await openSecondDocumentDuringStart();
+      const other = mode === "update" ? "Reply Draft" : "Update";
+      fireEvent.click(screen.getByRole("radio", { name: other }));
+      const label = other === "Update" ? "Progress notes" : "Client message";
+      fireEvent.change(await screen.findByLabelText(label), { target: { value: "Newer mode" } });
+      const fresh = await acceptAndReload();
+      expect((await screen.findByLabelText<HTMLTextAreaElement>(label)).value).toBe("Newer mode");
+      expectNoRunRequests(fresh.calls);
+      expect(readProductDraft(draftKey)?.run?.scenarioSessionId).toBe("session_1");
+    });
+
+    it("retries an inactive mode's edit without selecting it or rewriting its sibling", async () => {
+      const { label } = await completeFirstRun();
+      failReset(false);
+      const text = missEdit(label, "read");
+      const other = mode === "update" ? "Reply Draft" : "Update";
+      fireEvent.click(screen.getByRole("radio", { name: other }));
+      const field = await screen.findByLabelText(other === "Update" ? "Progress notes" : "Client message");
+      fireEvent.change(field, { target: { value: "Sibling draft" } });
+      const writes = vi.spyOn(Storage.prototype, "setItem");
+      fireEvent(window, new PageTransitionEvent("pagehide"));
+      expect(writes.mock.calls.map(([key]) => key)).toEqual([draftKey]);
+      expect(readProductDraft(draftKey)).toEqual({ values: scenario.expectedValues(text) });
+    });
+
     it("reconciles an inactive mode before another document writes its run", async () => {
       const { first, label } = await completeFirstRun();
       failReset(true);

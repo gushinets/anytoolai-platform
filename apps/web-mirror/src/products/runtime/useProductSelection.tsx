@@ -6,7 +6,7 @@ import { ErrorState } from "../../components/ErrorState";
 import { useHostT, useProductT } from "../../i18n";
 import { getPaidPersistence } from "../../lib/portalSession";
 import { forgetAttachSession, forgetChosenAttachSession, isChosenAttachSession, readAttachSessionId, type AttachProps } from "./attachSession";
-import { productDraftKey, readProductDraft, readProductDraftScenario, saveProductDraftScenario, type DraftRecovery } from "./draftStorage";
+import { productDraftKey, readProductDraftScenario, reconcileDraft, saveProductDraftScenario, type DraftRecovery } from "./draftStorage";
 import { callSafely } from "./callSafely";
 import styles from "../../components/cardStack.module.css";
 
@@ -29,13 +29,14 @@ function useVisitDrafts(client: PlatformApiClient, scenarios: readonly Selection
     if (!drafts.size) return;
     function reconcile() {
       if (client.portalIdentity && !client.portalIdentity.isCurrent()) return;
-      // This is the last chance to identify a predecessor before another document can replace it.
-      for (const draft of drafts.values()) {
-        if (draft.pending) readProductDraft(draft.key, draft);
-      }
+      for (const draft of drafts.values()) reconcileDraft(draft.key, draft);
     }
     window.addEventListener("pagehide", reconcile);
-    return () => window.removeEventListener("pagehide", reconcile);
+    return () => {
+      window.removeEventListener("pagehide", reconcile);
+      // The All tools link leaves the product without unloading the document.
+      reconcile();
+    };
   }, [client, drafts]);
   return drafts;
 }

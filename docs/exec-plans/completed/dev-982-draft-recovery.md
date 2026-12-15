@@ -72,8 +72,10 @@ used component tests with deferred API responses.
 | 2026-12-14 | Select the validated stored run during the value write. | A separate cleanup may fail. |
 | 2026-12-15 | Retain only the IDs this visit superseded or retired per mode. | Another document can save a valid binding while the page is cached. An ID mismatch alone says nothing about which session is newer. |
 | 2026-12-15 | Record an unresolved change only when reading and resetting or replacing the key both failed. | An empty key, an unavailable key and a successful overwrite have different recovery guarantees. |
-| 2026-12-15 | Write the live form on fresh acceptance. Preserve stored fields on paid replay. | The last field edit can fail to persist, and a replay can carry older inputs. |
+| 2026-12-15 | Save submitted fields when storage has no later edit. Preserve stored fields on paid replay. | The last field edit can fail to persist, and a replay can carry older inputs. |
 | 2026-12-15 | Check pending keys at pagehide at the product visit level. | A document can leave with pending resets in inactive modes. The next document may replace their bindings. |
+| 2026-12-15 | Compare the fields and binding at dispatch and acceptance separately. | A cached form can still hold the submitted values after another document edited the draft or accepted a run. |
+| 2026-12-15 | Retain a missed edit per mode and retry on pagehide and product unmount. | A reload may occur before the next submission. The All tools link also unmounts the product without pagehide. |
 
 ## Progress log
 
@@ -94,6 +96,10 @@ used component tests with deferred API responses.
 | 2026-12-15 | All 19 production browser cases passed. The focused and frontend suites hit timeouts while running together with Chrome. All 542 focused tests passed separately with unchanged timeouts. | Repeat frontend-check separately. |
 | 2026-12-15 | The ce-kit ESLint test timed out during parallel workspace tests and passed alone in 2.83 seconds. | Run frontend-check with `npm_config_workspace_concurrency=1` and `VITEST_MAX_WORKERS=1`. |
 | 2026-12-15 | The sequential frontend check passed with 1,549 web host tests, 349 Atom Lab browser tests, API type verification and production builds. Architecture, documentation and whitespace checks passed. | None. |
+| 2026-12-15 | Reproduced 12 failures on 03a6c32d across four forms. The earlier tests waited for acceptance before navigating, or submitted again before reloading. | Check independently ordered edits and responses. |
+| 2026-12-15 | All 12 production browser cases passed with pagehide. Chrome still lost an Update edit when leaving through All tools in the same document. | Test both navigation paths. |
+| 2026-12-15 | All 16 production browser cases and 35 targeted tests passed. Type checking and lint passed again for the final changes. | Complete the frontend and documentation checks. |
+| 2026-12-15 | Frontend check passed with 1,582 web host tests, 349 Atom Lab browser tests, API type verification and production builds. Architecture, documentation and whitespace checks passed. | None. |
 
 ## Review follow-up – history navigation
 
@@ -218,3 +224,34 @@ All 19 reloads restored the exact fields and fetched B and its artifact once eac
 The saved binding retained B's input and start time. No reload fetched A or started
 a new session. Component tests covered continued read failures and paid replay with
 independently edited fields, including a failed draft read at acceptance.
+
+## Delayed acceptance and missed edits
+
+- [x] Reproduce a late acceptance after another document edits the draft, and a missed edit followed directly by reload.
+- [x] Give edits and accepted sessions independent ownership. Keep failed edits per draft and retry them before navigation.
+- [x] Check concurrent edits, failures, retries, resets, paid recovery and inactive modes across the four forms.
+- [x] Verify the production browser journeys and document the persistence boundaries.
+
+Chrome 156.0.8078.73 exercised the production build on base `03a6c32d` with
+Git blobs `d1fdbac8` (draftStorage), `e1b39b01` (ProductRunPage) and
+`4b5a9f95` (useProductSelection). The guest checks used the local API, worker,
+PostgreSQL 18 and deterministic provider.
+
+| Guest form | Delayed acceptance after Back | Missed read then reload | Missed write then reload | Missed read then All tools |
+|---|---|---|---|---|
+| ProposalAI | Pass | Pass | Pass | Pass |
+| Update | Pass | Pass | Pass | Pass |
+| Reply Draft | Pass | Pass | Pass | Pass |
+| Prepaid Request | Pass | Pass | Pass | Pass |
+
+The browser held the real start response before delivering it to the application.
+The user journey opened the directory and product in new documents in the same tab,
+edited the form, went Back twice and verified `pageshow.persisted`. After acceptance,
+reload restored the later fields and fetched the original session and artifact once
+each. The binding retained the original input and dispatch time.
+
+The other cases failed removal during New task and blocked the next edit's read or
+write for that draft alone. The tests confirmed the old record was still present
+before leaving. Reload or reopening via All tools restored the exact replacement
+text without any session or artifact request. All tools kept the same document.
+None of the 16 returns started a run. Paid cases used component tests.

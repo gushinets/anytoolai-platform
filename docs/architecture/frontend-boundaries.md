@@ -186,20 +186,30 @@ The shared runtime, not a product, owns the web side of a handoff:
   "New task" clears both. Terminal failure clears only the matching saved run and keeps the draft.
   A failed attachment preserves a different saved own run. Each mode tracks retired IDs
   for the product visit. A successful edit stores the raw fields and keeps an eligible
-  run's submitted input and start time. A fresh acceptance writes the live form fields
-  together with its run, including edits that could not be saved earlier.
+  run's submitted input and start time. Each explicit submission captures the draft
+  before sending the request. Acceptance compares the stored fields with that snapshot.
+  If they are unchanged, it can save the submitted fields even after a missed edit.
+  If another document edited the draft, its fields stay beside the accepted run's
+  original input and start time. An intervening reset or a different newly accepted
+  session takes priority over a delayed response. Returning through browser history
+  also preserves a later mode selection.
+
+  Each draft retains its latest unsaved edit in memory. At `pagehide` and when the
+  product unmounts during client navigation, the visit retries the edit against the
+  current binding. It excludes retired IDs, preserves unrelated runs and leaves other
+  modes' selections alone. A successful save or New task discards pending edits.
 
   A reset or replacement stays pending if reading and changing the key both fail. The
   first reliable read identifies the possible predecessor. A matching accepted replacement
-  stays eligible. Before history navigation, `pagehide` checks only pending keys across
-  all modes, including inactive ones. This read leaves storage unchanged and lets the
-  restored page preserve a later run written by another document in the same tab.
+  stays eligible. At page exit the visit checks unresolved changes across all modes,
+  including inactive ones. Without an unsaved edit this check only reads storage.
   A successful overwrite or deletion also resolves the pending change.
 
   If reads still fail at `pagehide`, the pending decision survives. Without an intervening
   read, v1 cannot distinguish a predecessor from another document's later write. An
-  explicit reset takes priority in that gap. If cleanup and all later saves fail before
-  reload, old data can return and newer edits can be lost.
+  explicit reset takes priority in that gap. A delayed response cannot safely overwrite
+  an unreadable draft after navigation. If cleanup and all later saves fail before
+  reload, old data can return and newer edits or the guest run can be lost.
   User text stays in tab storage, never events, URLs or logs. ProposalAI and all three
   Client Update Writer modes opt in. Handoff attachment takes precedence.
   The last selected draft scenario is stored separately under

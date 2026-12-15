@@ -99,13 +99,15 @@ it.each((["pending", "accepted"] as const).flatMap((kind) => (["guest", "paid"] 
   expect(readPaidStartRecovery(persistence, TEST_PRODUCT_IDS.productId)).toMatchObject({ kind: "accepted", scenarioSessionId: "session_1" });
 });
 
-it.each([false, true])("preserves independently edited fields when a paid replay is accepted (unreadable=%s)", async unreadable => {
+it.each([
+  { replay: true, unreadable: false }, { replay: true, unreadable: true }, { replay: false, unreadable: false },
+])("preserves independently edited fields on paid acceptance (replay=$replay, unreadable=$unreadable)", async ({ replay, unreadable }) => {
   const key = productDraftKey(TEST_PRODUCT_IDS.productId, definition.messageScope, owner);
   const persistence = getPaidPersistence(createPlatformApiClient())!;
   const frozen = { text: "Frozen input" };
   const edited = { text: "  Later editable fields  " };
   saveDraftValues(key, frozen);
-  persistPaidStartRecovery(persistence, {
+  if (replay) persistPaidStartRecovery(persistence, {
     version: 1, kind: "pending", owner, ...TEST_PRODUCT_IDS, idempotencyKey: "original_key",
     request: { ...TEST_PRODUCT_IDS, frontendId: "web_mirror", input: frozen },
   });
@@ -121,10 +123,14 @@ it.each([false, true])("preserves independently edited fields when a paid replay
   });
   try {
     open();
+    if (!replay) {
+      await screen.findByLabelText("Text");
+      fireEvent.click(screen.getByRole("button", { name: "Run" }));
+    }
     await screen.findByText("Generated result text.");
     expect(starts).toHaveLength(1);
     expect(starts[0].body).toContain(frozen.text);
-    expect(new Headers(starts[0].headers).get("Idempotency-Key")).toBe("original_key");
+    if (replay) expect(new Headers(starts[0].headers).get("Idempotency-Key")).toBe("original_key");
     if (unreadable) expect(reads).toHaveBeenCalledWith(key);
   } finally {
     reads?.mockRestore();
