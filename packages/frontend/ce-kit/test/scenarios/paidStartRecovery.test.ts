@@ -9,6 +9,21 @@ const accepted = () => Response.json({ scenario_session_id: "session_1", job_id:
 const scenarios = ["proposal_ai.generate_v1", "client_update_writer.update_v1", "client_update_writer.prepaid_request_v1", "client_update_writer.reply_draft_v1", "brief_decoder.decode_v1", "acceptance_builder.draft_v1", "acceptance_builder.check_v1"];
 function persistence(): PaidStartPersistence { return { storage: memoryTabStorage(), owner, isCurrent: () => true }; }
 
+function failVerification(saved: PaidStartPersistence, kind: "pending" | "accepted", onFailure?: (key: string) => void) {
+  const { storage } = saved;
+  const write = storage.setItem;
+  const read = vi.spyOn(storage, "getItem");
+  storage.setItem = (key, value) => {
+    write(key, value);
+    if (parsePaidStartRecovery(JSON.parse(value))?.kind !== kind) return;
+    storage.setItem = write;
+    read.mockImplementationOnce(() => {
+      onFailure?.(key);
+      throw new Error("Verification read failed");
+    });
+  };
+}
+
 describe("paid prepared starts", () => {
   it("reports persisted recovery before sending, never on late acceptance", async () => {
     const saved = persistence();
@@ -47,27 +62,64 @@ describe("paid prepared starts", () => {
     expect(await old.execute(client)).toEqual({ ok: false, error: { type: "local_error", code: "paid_recovery_pending" } });
     expect(fetchImpl).toHaveBeenCalledOnce();
   });
-  it.each(["cleared", "replaced"])("does not reclaim a %s paid start on retry or replay", async change => {
+  it.each(["cleared", "replaced"].flatMap(change => [false, true].map(unverified => ({ change, unverified }))))(
+    "does not reclaim a $change start on retry or replay (unverified=$unverified)", async ({ change, unverified }) => {
+      const saved = persistence();
+      const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(new TypeError("lost response"));
+      const client = new PlatformApiClient({ baseUrl: "https://kernel.invalid", fetchImpl });
+      const productId = "proposal_ai";
+      const original = prepareScenarioStart({ productId, scenarioId: scenarios[0], frontendId: "web_mirror", input: {} }, saved);
+      if (unverified) failVerification(saved, "pending");
+      expect((await original.execute(client)).ok).toBe(false);
+      const pending = readPaidStartRecovery(saved, productId);
+      if (pending?.kind !== "pending") throw new Error("pending expected");
+      const replay = restorePaidScenarioStart(pending, saved);
+      replay.forgetRecovery();
+      if (change === "replaced") {
+        rememberPaidResult(saved, { version: 1, kind: "accepted", owner, productId, scenarioId: scenarios[0], scenarioSessionId: "newer" });
+      }
+      const expected = readPaidStartRecovery(saved, productId);
+      for (const handle of [original, restorePaidScenarioStart(pending, saved)]) {
+        expect(await handle.execute(client)).toMatchObject({ ok: false, error: { code: "paid_recovery_pending" } });
+        expect(readPaidStartRecovery(saved, productId)).toEqual(expected);
+      }
+      expect(fetchImpl).toHaveBeenCalledTimes(unverified ? 0 : 1);
+    },
+  );
+  it("can retry a pending write whose verification failed while the same key is current", async () => {
     const saved = persistence();
-    const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(new TypeError("lost response"));
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () => accepted());
     const client = new PlatformApiClient({ baseUrl: "https://kernel.invalid", fetchImpl });
     const productId = "proposal_ai";
-    const original = prepareScenarioStart({ productId, scenarioId: scenarios[0], frontendId: "web_mirror", input: {} }, saved);
-    expect((await original.execute(client)).ok).toBe(false);
+    const handle = prepareScenarioStart({ productId, scenarioId: scenarios[0], frontendId: "web_mirror", input: {} }, saved);
+    failVerification(saved, "pending");
+    expect(await handle.execute(client)).toMatchObject({ ok: false, error: { code: "paid_storage_unavailable" } });
+    expect(fetchImpl).not.toHaveBeenCalled();
     const pending = readPaidStartRecovery(saved, productId);
     if (pending?.kind !== "pending") throw new Error("pending expected");
-    const replay = restorePaidScenarioStart(pending, saved);
-    replay.forgetRecovery();
-    if (change === "replaced") {
-      rememberPaidResult(saved, { version: 1, kind: "accepted", owner, productId, scenarioId: scenarios[0], scenarioSessionId: "newer" });
-    }
-    const expected = readPaidStartRecovery(saved, productId);
-    for (const handle of [original, restorePaidScenarioStart(pending, saved)]) {
-      expect(await handle.execute(client)).toMatchObject({ ok: false, error: { code: "paid_recovery_pending" } });
-      expect(readPaidStartRecovery(saved, productId)).toEqual(expected);
-    }
-    expect(fetchImpl).toHaveBeenCalledOnce();
+    expect((await handle.execute(client)).ok).toBe(true);
+    expect(new Headers(fetchImpl.mock.calls[0][1]?.headers).get("Idempotency-Key")).toBe(pending.idempotencyKey);
   });
+  it.each(["unchanged", "cleared", "replaced", "unreadable", "identity changed"])(
+    "binds only a confirmed accepted record after a verification error (%s)", async change => {
+      const saved = persistence();
+      const client = new PlatformApiClient({ baseUrl: "https://kernel.invalid", fetchImpl: async () => accepted() });
+      const request = { productId: "proposal_ai", scenarioId: scenarios[0], frontendId: "web_mirror", input: {} };
+      const onRecoveryAccepted = vi.fn();
+      failVerification(saved, "accepted", key => {
+        if (change === "cleared") saved.storage.removeItem(key);
+        if (change === "replaced") saved.storage.setItem(key, JSON.stringify({
+          version: 1, kind: "accepted", owner, productId: request.productId, scenarioId: request.scenarioId, scenarioSessionId: "newer",
+        }));
+        if (change === "unreadable") saved.storage.getItem = () => { throw new Error("Blocked"); };
+        if (change === "identity changed") saved.isCurrent = () => false;
+      });
+      expect((await prepareScenarioStart(request, saved).execute(client, { onRecoveryAccepted })).ok).toBe(true);
+      expect(onRecoveryAccepted).toHaveBeenCalledTimes(change === "unchanged" ? 1 : 0);
+      if (change === "cleared") expect(readPaidStartRecovery(saved, request.productId)).toBeNull();
+      if (change === "replaced") expect(readPaidStartRecovery(saved, request.productId)).toMatchObject({ scenarioSessionId: "newer" });
+    },
+  );
   it("does not let an old handle dismiss a newer accepted result", async () => {
     const saved = persistence();
     const client = new PlatformApiClient({ baseUrl: "https://kernel.invalid", fetchImpl: vi.fn(async () => accepted()) });

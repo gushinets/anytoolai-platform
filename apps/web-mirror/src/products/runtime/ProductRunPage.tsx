@@ -908,7 +908,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     startedSessionsRef.current.set(prepared, result.value.scenarioSessionId);
     if (draft && canBindDraft) {
       // Another document may have selected a different mode while this start was in flight.
-      if (!paid && !draft.submission?.leftPage) saveProductDraftScenario(productId, scenarioId, draftOwner);
+      if (!paid && draft.submission?.taskAtExit === undefined) saveProductDraftScenario(productId, scenarioId, draftOwner);
       const sessionId = result.value.scenarioSessionId;
       const previousId = activeScenarioSessionIdRef.current;
       saveDraftRun(draft.key, { scenarioSessionId: sessionId, input: activeInputRef.current, startedAtMs }, draft);

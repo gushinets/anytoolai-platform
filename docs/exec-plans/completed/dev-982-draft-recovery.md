@@ -297,3 +297,48 @@ generated API types and builds. After the last storage change the web build,
 type check, lint and all 1,628 web tests passed. All 429 shared client tests
 passed twice. An additional concurrent run hit the ESLint fixture timeout.
 The isolated rerun passed with the original timeout.
+
+## Task identity and paid write confirmation
+
+- [x] Cover delayed first starts and paid verification failures before changing the implementation.
+- [x] Identify a draft task independently of its editable values and session. Invalidate outstanding work on New task.
+- [x] Require ownership after writing a paid request, including an inconclusive verification. Confirm the exact accepted record before binding.
+- [x] Repeat guest and paid flows, check history restoration and reload, and run repository checks.
+
+On `c3ea28cb`, all 12 new form checks and three shared client regressions failed.
+The reproduction covered the first guest start, a paid pending write followed by
+a read error, and an accepted write followed by a read error. The initial solution
+also failed four cases with every storage mutation blocked during New task.
+
+A cached edit or submission now carries the task ID it observed at page exit.
+The ID is independent of the session and survives edits. Reset invalidates the
+ID and retries blocked invalidation on a successful save or exit. A paid handle
+requires its own key as soon as the pending write returns. After acceptance,
+only a confirmed record for the current identity can bind the original input
+and start time. A transient read error allows one more read.
+
+Chrome 156 ran against a production build with draft storage at `e0e4b08b`,
+ProductRunPage at `c741f33b`, paid start recovery at `3a19e1fa` and prepared
+starts at `d066f2a8`. All 28 guest cases passed with the local API, worker,
+PostgreSQL 18 and deterministic provider. The short ProposalAI profile and
+Prepaid Request notes required English for generation. Both selectors returned
+to Auto on reset. Each form covered the first delayed start with and without a
+reset, blocked removal, a complete storage outage during reset and a subsequent
+successful edit. Reload after reset sent no start, session or artifact requests.
+
+An independent set of 49 component scenarios passed twice, including paid
+retries across all seven forms. Paid tests used a simulated Portal identity
+and API responses. No live billing service was involved.
+
+Chrome also passed all 20 paid cases with simulated services and 40 guest cases
+with routed API responses. The latter include controls for continuous storage
+failure, in which the current form stays usable but the old record remains.
+One of the 16 controls lost a static chunk during a concurrent Next.js rebuild.
+All 16 passed together after the build finished.
+
+All 639 targeted web tests passed. A concurrent run timed out waiting for a
+selected result. It passed three isolated runs and the full suite. The first
+frontend check timed out opening Atom Lab. The repeat passed with the original
+timeouts, including 349 Atom Lab tests, 437 shared client tests, 1,646 web tests,
+generated API types and builds. The changed web files also passed lint and type
+checks after the reset retry change.

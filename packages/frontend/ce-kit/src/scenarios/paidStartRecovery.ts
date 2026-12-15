@@ -44,6 +44,12 @@ export function readPaidStartRecovery(persistence: PaidStartPersistence, product
 export class PaidStartRecoveryConflict extends Error {}
 
 export function persistPaidStartRecovery(persistence: PaidStartPersistence, recovery: PaidStartRecovery, expectedPendingKey?: string): void {
+  const verify = writePaidStartRecovery(persistence, recovery, expectedPendingKey);
+  verify();
+}
+
+/** Once setItem returns, another document can replay the request even if verification fails. */
+export function writePaidStartRecovery(persistence: PaidStartPersistence, recovery: PaidStartRecovery, expectedPendingKey?: string): () => void {
   if (!persistence.isCurrent() || !samePortalOwner(persistence.owner, recovery.owner)) throw new Error("paid_identity_changed");
   const current = readPaidStartRecovery(persistence, recovery.productId);
   // Only a fresh start or explicit result selection can claim an empty slot.
@@ -63,8 +69,17 @@ export function persistPaidStartRecovery(persistence: PaidStartPersistence, reco
   const key = recoveryKey(recovery.productId);
   const raw = JSON.stringify(recovery);
   persistence.storage.setItem(key, raw);
-  // Storage adapters that silently refuse writes also fail before any new paid send.
-  if (persistence.storage.getItem(key) !== raw) throw new Error("paid_storage_unavailable");
+  return function verify() {
+    let stored: string | null;
+    try {
+      stored = persistence.storage.getItem(key);
+    } catch (error) {
+      // Pending must fail before sending. After acceptance retry only the read, never the write.
+      if (recovery.kind === "pending") throw error;
+      stored = persistence.storage.getItem(key);
+    }
+    if (stored !== raw || !persistence.isCurrent()) throw new Error("paid_storage_unavailable");
+  };
 }
 
 /** Selecting a historical result must not replace an unresolved start's only replay handle. */

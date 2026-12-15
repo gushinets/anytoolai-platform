@@ -1,5 +1,5 @@
 import { StrictMode, type ComponentType } from "react";
-import type { PlatformApiClient } from "@anytoolai/ce-kit";
+import { parsePaidStartRecovery, type PlatformApiClient } from "@anytoolai/ce-kit";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPlatformApiClient } from "../src/lib/apiClient";
@@ -160,7 +160,7 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     };
   }
 
-  it.each(["guest", "paid"])("keeps a later edit on Back → regenerate → reload (%s)", async access => {
+  function visits(access: "guest" | "paid") {
     const owner = access === "paid"
       ? { tenantId: "anytoolai", region: "ru", userId: "11111111-1111-1111-1111-111111111111" } : undefined;
     if (owner) {
@@ -181,6 +181,40 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
       vi.stubGlobal("fetch", fetchImplFor(routes, calls));
       return { client: createPlatformApiClient(), calls };
     }
+    return { visit, key };
+  }
+
+  it("restores a paid draft after one failed verification read of the accepted start", async () => {
+    const { visit, key } = visits("paid");
+    const { original, label } = await fillForm(visit(true).client);
+    const input = readProductDraft(key)!.values;
+    const get = Storage.prototype.getItem;
+    let failed = false;
+    const read = vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, item) {
+      const raw = get.call(this, item);
+      if (!failed && this === sessionStorage && item === `anytoolai.paid_start.v1.${productId}` &&
+          raw && parsePaidStartRecovery(JSON.parse(raw))?.kind === "accepted") {
+        failed = true;
+        throw new Error("Verification read failed");
+      }
+      return raw;
+    });
+    const startedAtMs = submitAt(scenario.submit);
+    await screen.findByText("New own result.");
+    read.mockRestore();
+    expect(failed).toBe(true);
+    original.unmount();
+
+    const fresh = visit();
+    render(<Page client={fresh.client} />);
+    await screen.findByText("New own result.");
+    expect(fresh.calls.some(call => call.key === r.START)).toBe(false);
+    expect(screen.getByLabelText<HTMLTextAreaElement>(label).value).toBe(scenario.fields[0]![1]);
+    expect(readProductDraft(key)).toEqual({ values: input, run: { scenarioSessionId: "session_1", input, startedAtMs } });
+  });
+
+  it.each(["guest", "paid"] as const)("keeps a later edit on Back → regenerate → reload (%s)", async access => {
+    const { visit, key } = visits(access);
     const { original, label } = await fillForm(visit(true).client);
     fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
     await screen.findByText("New own result.");
@@ -200,12 +234,12 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     const fresh = visit();
     render(<Page client={fresh.client} />);
     await screen.findByText("Replacement result.");
-    expectOnlyReplacement(fresh.calls, !!owner && !!scenario.radio);
+    expectOnlyReplacement(fresh.calls, access === "paid" && !!scenario.radio);
     expect(screen.getByLabelText<HTMLTextAreaElement>(label).value).toBe(scenario.replacement);
     expect(readProductDraft(key)).toEqual({ values: edited, run: { scenarioSessionId: "session_2", input, startedAtMs } });
   });
 
-  it.each(["successful", "failed"])("respects New task and a new draft during a rewrite (%s removal)", async removal => {
+  async function openSecondDocumentDuringRewrite() {
     const first = makeClientWithDeferredCalls(replacementRoutes(), { [r.START]: 2 });
     const { original, label } = await fillForm(first.client);
     fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
@@ -215,24 +249,17 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     await waitFor(() => expect(first.calls.filter(call => call.key === r.START)).toHaveLength(2));
     const back = openOtherDocument(original, makeClient(queues()).client);
     await screen.findByText("New own result.");
-    if (removal === "failed") failReset(false);
-    else fireEvent.click(screen.getByRole("button", { name: "New task" }));
-    fireEvent.change(screen.getByLabelText(label), { target: { value: scenario.replacement } });
-    const expected = { values: scenario.expectedValues(scenario.replacement) };
-    expect(readProductDraft(draftKey)).toEqual(expected);
-    back();
-    first.resolveCall(r.START, 1, startResponse({ scenario_session_id: nextIds.scenario_session_id }));
-    await screen.findByText("Replacement result.");
-    original.unmount();
-
-    const fresh = replacementClient();
-    render(<Page client={fresh.client} />);
-    await screen.findByLabelText(label);
-    await act(async () => {});
-    expectNoRunRequests(fresh.calls);
-    expectCleanForm(scenario.replacement);
-    expect(readProductDraft(draftKey)).toEqual(expected);
-  });
+    async function acceptAndReload() {
+      back();
+      first.resolveCall(r.START, 1, startResponse({ scenario_session_id: nextIds.scenario_session_id }));
+      await screen.findByText("Replacement result.");
+      original.unmount();
+      const fresh = replacementClient();
+      render(<Page client={fresh.client} />);
+      return fresh;
+    }
+    return { label, acceptAndReload };
+  }
 
   async function openSecondDocumentDuringStart(missedEdit = false) {
     const first = makeClientWithDeferredCalls(queues(), { [r.START]: 1 });
@@ -241,7 +268,7 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     if (missedEdit) missEdit(label, "read", text);
     const startedAtMs = submitAt(scenario.submit);
     await waitFor(() => expect(first.calls.some(call => call.key === r.START)).toBe(true));
-    const back = openOtherDocument(original, makeClient(queues()).client);
+    const back = openOtherDocument(original, replacementClient().client);
     const input = readProductDraft(draftKey)!.values;
     const field = await screen.findByLabelText<HTMLTextAreaElement>(label);
     if (missedEdit) expect(field.value).toBe(text);
@@ -256,6 +283,31 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     }
     return { label, input, startedAtMs, acceptAndReload };
   }
+
+  it.each([
+    { operation: "first start", removal: "successful" },
+    { operation: "first start", removal: "failed" },
+    { operation: "rewrite", removal: "successful" },
+    { operation: "rewrite", removal: "failed" },
+  ])("respects New task during a delayed $operation ($removal removal)", async ({ operation, removal }) => {
+    const { label, acceptAndReload } = operation === "rewrite"
+      ? await openSecondDocumentDuringRewrite() : await openSecondDocumentDuringStart();
+    if (operation === "first start") {
+      fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
+      await screen.findByText("Replacement result.");
+    }
+    if (removal === "failed") failReset(false);
+    else fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    fireEvent.change(screen.getByLabelText(label), { target: { value: scenario.replacement } });
+    const expected = { values: scenario.expectedValues(scenario.replacement) };
+    expect(readProductDraft(draftKey)).toEqual(expected);
+    const fresh = await acceptAndReload();
+    await screen.findByLabelText(label);
+    await act(async () => {});
+    expectNoRunRequests(fresh.calls);
+    expectCleanForm(scenario.replacement);
+    expect(readProductDraft(draftKey)).toEqual(expected);
+  });
 
   it.each([false, true])("preserves later edits on delayed acceptance (undo missed edit=%s)", async undo => {
     const { label, input, startedAtMs, acceptAndReload } = await openSecondDocumentDuringStart(undo);

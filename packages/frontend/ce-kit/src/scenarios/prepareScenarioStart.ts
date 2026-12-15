@@ -3,7 +3,10 @@ import type { PlatformApiClient, PlatformApiRequestOptions, PlatformApiResult } 
 import { generateIdempotencyKey } from "./idempotencyKey";
 import { parseScenarioStartResponse } from "./parseScenarioSessionSnapshot";
 import type { ScenarioSessionSnapshot, ScenarioStartRequest } from "./types";
-import { clearPaidStartRecovery, PaidStartRecoveryConflict, persistPaidStartRecovery, readPaidStartRecovery, type PaidStartPersistence, type PaidStartRecovery } from "./paidStartRecovery";
+import {
+  clearPaidStartRecovery, PaidStartRecoveryConflict, persistPaidStartRecovery, readPaidStartRecovery,
+  writePaidStartRecovery, type PaidStartPersistence, type PaidStartRecovery,
+} from "./paidStartRecovery";
 import { samePortalOwner } from "../identity/portalSession";
 
 /** Independent of the client's own timeout; cancels this attempt only. */
@@ -83,9 +86,10 @@ function prepareWithKey(request: ScenarioStartRequest, restoredKey: string | und
       if (persistence) {
         if (!persistence.isCurrent()) return { ok: false, error: { type: "aborted" } };
         try {
-          persistPaidStartRecovery(persistence, { version: 1, kind: "pending", owner: persistence.owner,
+          const verify = writePaidStartRecovery(persistence, { version: 1, kind: "pending", owner: persistence.owner,
             productId: frozenRequest.productId, scenarioId: frozenRequest.scenarioId, idempotencyKey, request: frozenRequest }, expectedPendingKey);
           expectedPendingKey = idempotencyKey;
+          verify();
         } catch (error) {
           return { ok: false, error: { type: "local_error", code: error instanceof PaidStartRecoveryConflict ? "paid_recovery_pending" : "paid_storage_unavailable" } };
         }

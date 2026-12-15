@@ -40,6 +40,36 @@ describe("tab draft storage", () => {
   const replacement = { scenarioSessionId: "replacement", input: { text: "Replacement" } };
   const later = { scenarioSessionId: "later", input: { text: "Another document" } };
 
+  it.each(["same task", "new task", "removal blocked", "mutations blocked", "storage blocked", "other mode"])(
+    "checks task identity even when a cached edit and submission see identical fields (%s)", change => {
+      const recovery: DraftRecovery = { retiredIds: new Set() };
+      saveDraftValues(key, "same");
+      const writes = blockDraftWrites(key, "all");
+      try {
+        saveDraftValues(key, "missed", recovery);
+        beginDraftSubmission(key, recovery);
+        reconcileDraft(key, recovery);
+      } finally {
+        writes.mockRestore();
+      }
+      const next: DraftRecovery = { retiredIds: new Set() };
+      const deny = () => { throw new Error("Storage blocked"); };
+      if (change.endsWith("blocked")) vi.spyOn(Storage.prototype, "removeItem").mockImplementation(deny);
+      if (change === "mutations blocked" || change === "storage blocked") vi.spyOn(Storage.prototype, "setItem").mockImplementation(deny);
+      if (change === "storage blocked") vi.spyOn(Storage.prototype, "getItem").mockImplementation(deny);
+      try {
+        if (change !== "same task") clearProductDraft(change === "other mode" ? productDraftKey("proposal_ai", "other") : key, next);
+      } finally {
+        vi.restoreAllMocks();
+      }
+      saveDraftValues(key, "same", next);
+      reconcileDraft(key, recovery);
+      saveDraftRun(key, replacement, recovery);
+      const reset = change !== "same task" && change !== "other mode";
+      expect(readProductDraft(key)).toEqual(reset ? { values: "same" } : { values: "missed", run: replacement });
+    },
+  );
+
   describe.each(["empty", "fields", "run"])("initial draft with %s", initial => {
     it.each(["edit", "submit", "pagehide", "accept"].flatMap(stage => [false, true].map(edited => ({ stage, edited }))))(
       "saves fields first at $stage, then accepts the run (later edit=$edited)", ({ stage, edited }) => {

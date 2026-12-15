@@ -191,17 +191,24 @@ The shared runtime, not a product, owns the web side of a handoff:
   unmount. It discards that edit after a successful save, a conflicting field change
   or New task. Retrying an edit preserves unrelated runs and other modes' selections.
 
-  A submission records the previous session binding. Acceptance saves the run's
-  actual input and start time alongside the current fields, even when a cached page
-  regenerates from older text. A different session, a deleted draft or the loss of
-  the previous session prevents a late response from taking over. This covers
-  New task followed by new text under the same key. Returning through browser
-  history also preserves a later mode selection.
+  A submission records its predecessor's session ID. Acceptance saves the actual
+  input and start time alongside the current fields. A different session or the
+  loss of the previous session prevents a late response from taking over.
+  A first start has no predecessor, so the session ID alone cannot identify a task.
+  When a submission or missed edit survives page exit, it remembers the task ID
+  stored at `<draftKey>.task`, creating one if needed. This single marker holds
+  no form data. New task removes it independently of the draft, replacing it if
+  removal throws. If both mutations fail, the visit retries the reset on the next
+  successful save or page exit. An unresolved reset can follow the page through
+  history only if the visit identified the marker to retire. Ordinary edits leave
+  the marker alone. Cached work may write only while the same marker is readable,
+  even when the new task has identical fields.
+  Returning through browser history also preserves a later mode selection.
 
   A reset or replacement stays pending if reading and changing the key both fail. The
   first reliable read identifies the possible predecessor. A matching accepted replacement
   stays eligible. At page exit the visit checks unresolved changes across all modes,
-  including inactive ones. Without an unsaved edit this check only reads storage.
+  including inactive ones. Only a missed edit can cause this check to write fields.
   A successful overwrite or deletion also resolves the pending change.
 
   If reads still fail at `pagehide`, the pending decision survives. Without an intervening
@@ -250,8 +257,12 @@ The shared runtime, not a product, owns the web side of a handoff:
   The same pending-change rule applies per owner and mode. Replaying a frozen paid
   request preserves the latest stored editable fields. If they cannot be read, replay
   leaves the draft untouched and the accepted session remains in `paid_start`.
-  Paid retries, replay and acceptance require the matching pending idempotency key.
-  Only the response that saves the accepted operation may update its draft binding.
+  After the pending write returns, retries, replay and acceptance require the same
+  idempotency key, even if the verification read threw. A new paid send requires
+  successful verification. After acceptance, a thrown verification read gets one
+  more read without rewriting the record or repeating the request. Binding the
+  draft requires the current identity and an exact match of the accepted record,
+  including owner, product, scenario and session.
   If another document already replayed the request and chose New task, an older
   response can still display locally without recreating either recovery record.
   Unbound/older drafts offer an explicit Restore saved
