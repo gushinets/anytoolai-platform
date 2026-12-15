@@ -33,6 +33,13 @@ async function repeatAndReleaseEnter(page: Page, target: Locator) {
   await page.keyboard.up("Enter");
   await expect(target).toBeFocused();
 }
+async function expectDraftAfterHeldEnter(page: Page, action: string, expected: string) {
+  const draft = page.getByLabel("Your draft");
+  await page.getByRole("button", { name: action, exact: true }).focus();
+  await page.keyboard.down("Enter");
+  await repeatAndReleaseEnter(page, draft);
+  await expect(draft).toHaveValue(expected);
+}
 async function startAndResult(page: Page, scenario: string, submit: () => Promise<void>) {
   const started = page.waitForResponse((r) => r.url().endsWith(`/scenarios/${scenario}/start`) && r.request().method() === "POST");
   const fetched = page.waitForResponse((r) => /\/v1\/results\/[^/?]+$/.test(r.url()) && r.request().method() === "GET");
@@ -128,9 +135,7 @@ test("real two-run journey: canonical artifacts, checkpoint, explicit rewrite, c
     rewrite: { sessionId: second.scenario_session_id, jobId: second.job_id, artifactId: second.artifact.result_artifact_id },
     activatedSessions: activated,
   }) });
-  await page.getByRole("button", { name: "New task" }).press("Enter");
-  await expect(page.getByLabel("Your draft")).toHaveValue("");
-  await expect(page.getByLabel("Your draft")).toBeFocused();
+  await expectDraftAfterHeldEnter(page, "New task", "");
 
   // A real session deep link has a canonical rewrite result but no editable original draft.
   await page.goto(`${PRODUCT}?session=${encodeURIComponent(second.scenario_session_id)}`);
@@ -200,21 +205,50 @@ test("invalid draft is rejected locally and by real API", async ({ page }) => {
   expect(rejected.status()).toBe(422);
   expect(await rejected.json()).toMatchObject({ error: { code: "scenario_input_invalid" } });
 });
-test("Back before rewrite restores the canonical draft and keyboard focus without another start", async ({ page }) => {
+test("held Enter on Back preserves the full draft and a fresh check submits it unchanged", async ({ page }) => {
+  test.setTimeout(TWO_RUN_TIMEOUT_MS);
   const starts = trackScenarioStarts(page);
+  const fullDraft = DRAFT.padEnd(4_000, ".");
   await page.goto(PRODUCT);
-  await fillAndCheck(page);
+  await fillAndCheck(page, fullDraft);
   await expect(page.getByRole("radio", { name: GAP })).toBeVisible();
   await page.getByLabel("Your draft").fill("Edited after diagnosis");
   await page.getByRole("radio", { name: GAP }).press("Space");
   page.once("dialog", dialog => dialog.accept());
   await page.getByRole("button", { name: "Confirm improvement" }).press("Enter");
   await expect(page.getByRole("button", { name: "Generate rewrites" })).toBeFocused();
-  await page.getByRole("button", { name: "Back to diagnosis" }).press("Enter");
-  await expect(page.getByLabel("Your draft")).toHaveValue(DRAFT);
-  await expect(page.getByLabel("Your draft")).toBeFocused();
+  await expectDraftAfterHeldEnter(page, "Back to diagnosis", fullDraft);
   await expect(page.getByRole("radio")).toHaveCount(0);
   expect(starts).toHaveLength(1);
+  const checked = await startAndResult(page, DIAGNOSE, () => page.getByRole("button", { name: "Check draft" }).click());
+  expect(checked.input).toEqual({ source_text: fullDraft });
+  expect(starts).toHaveLength(2);
+});
+
+test("held Enter preserves the existing editor after validation and diagnosis reset", async ({ page }) => {
+  const starts = trackScenarioStarts(page);
+  await page.goto(PRODUCT);
+  await expectDraftAfterHeldEnter(page, "Check draft", "");
+  await expect(page.getByText("Your draft: required.")).toBeVisible();
+  expect(starts).toHaveLength(0);
+  await fillAndCheck(page);
+  await expect(page.getByRole("button", { name: "New task" })).toBeEnabled({ timeout: DIAGNOSIS_TIMEOUT_MS });
+  await expectDraftAfterHeldEnter(page, "New task", "");
+  expect(starts).toHaveLength(1);
+});
+
+test("discarding a missing session with held Enter leaves a blank draft ready for multiline input", async ({ page }) => {
+  const starts = trackScenarioStarts(page);
+  await page.route("**/scenario-sessions/session_missing", route => route.fulfill({ status: 404, json: { error: {
+    code: "scenario_session_not_found", message: "Session not found.", request_id: "missing_session",
+  } } }));
+  await page.goto(`${PRODUCT}?session=session_missing`);
+  await expectDraftAfterHeldEnter(page, "New task", "");
+  const draft = page.getByLabel("Your draft");
+  await page.keyboard.down("Enter");
+  await repeatAndReleaseEnter(page, draft);
+  await expect(draft).toHaveValue("\n".repeat(5));
+  expect(starts).toHaveLength(0);
 });
 
 test("a linked diagnosis protects a new draft before recording a selection", async ({ page }) => {

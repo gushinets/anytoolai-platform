@@ -8,7 +8,7 @@
 - Last updated: 2026-12-15
 - Review date: 2026-12-15
 - Blocker: three unrelated local-environment runner tests prevent full-check from passing.
-- Next action: review the keyboard regressions and previous baseline failures.
+- Next action: review the draft integrity checks and previous baseline failures.
 
 ## Goal
 
@@ -469,3 +469,47 @@ and repeat the checks in Chromium.
   PostgreSQL and fake provider, including targeted HTTP interceptions.
   Send-Ready passed 12, ProposalAI 12, Brief Decoder 13, Acceptance Builder 13,
   Client Update Writer 8 and Task Finder 7.
+
+## Review round 12 — preserve drafts across focus changes
+
+1. Reproduce Enter repeats reaching a textarea after Back, New task, validation
+   and dismissal of an unavailable session. Check the exact value after release
+   and the ability to submit a restored 4,000-character draft.
+2. Let a textarea accept repeats only when it received the first Enter keydown
+   during this focus. Clear that permission on release, blur or remount.
+   Preserve ordinary multiline editing, focus management and caller callbacks.
+3. Check all six products in Chromium, including the two mode selectors that
+   receive focus after session dismissal. Run unit tests, lint, type checks,
+   production build, smoke suites and documentation checks.
+
+### Results
+
+- Both the previous revision and the round 11 fix allowed a held Enter to edit
+  the destination textarea. The button and input checks missed the transition
+  into a multiline editor. Two shared UI tests and four Chromium cases failed
+  on the round 11 revision and passed with the new guard.
+- The shared textarea tracks whether it received the initial Enter keydown.
+  The flag survives a controlled rerender and clears on blur or Enter release.
+  A new editor starts with no active press. No document listener, timer or
+  product-specific focus change is needed.
+- Chromium verified the exact 4,000-character draft after Back and the same
+  text in the next diagnosis request. New task after diagnosis and after
+  rewrite left the editor empty. With a missing session, a fresh Enter in the
+  editor followed by four repeats still inserted five line breaks.
+- The additional six-product pass covered 20 focus transitions. Validation
+  and New task preserved the expected values on every product. After a
+  controlled HTTP 404, focus went to the mode radio in Acceptance Builder and
+  Client Update Writer and to the first textarea in the other four products.
+  Send-Ready also covered Back and resetting a completed rewrite. All six
+  editors accepted local repeats. In ProposalAI and Task Finder, changing
+  fields and returning during a press left both fields unchanged until the
+  next press.
+- All 14 additional confirmation and settings checks from round 11 passed.
+  The local API, worker, PostgreSQL and fake provider smoke run passed all
+  67 Chromium cases, including targeted HTTP interceptions. Send-Ready passed
+  14, ProposalAI 12, Brief Decoder 13, Acceptance Builder 13, Client Update
+  Writer 8 and Task Finder 7.
+- All 1,604 web-mirror tests and 59 shared UI tests passed. TypeScript,
+  ESLint, production build, configuration, architecture, documentation and
+  generated documentation checks passed. The repository-wide full check
+  was not rerun in this round.
