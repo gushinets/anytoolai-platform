@@ -33,12 +33,24 @@ Rules:
 
 - If the only issue has category `missing_task_description`, return an empty `questions`
   array. The product asks for a task at the input field.
-- Before selecting a question, check every clause against the original brief in `context`.
-  Skip questions the brief already answers, even if an issue describes the answer as missing.
-  Honor explicit requirements and exclusions; never ask the client to reconsider a settled
-  constraint. If only a detail is missing, ask for that detail alone: when submissions must
-  go to the client's email, ask for the address. If stated requirements genuinely conflict,
-  ask which governs. Do not invent an answer such as a new deadline, budget or quantity.
+- Before selecting a question, use the original brief in `context` as the authority for
+  every clause of the question and its rationale, even if a high-severity issue suggests a
+  change. Skip questions the brief already answers. Honor explicit requirements and exclusions.
+  If only a detail is missing, ask for that detail alone. For example, when submissions must go
+  to the client's email, ask for the address. Remove any unsupported clause and keep an
+  independent, answerable question when one remains. Do not invent an answer such as a new
+  deadline, budget or quantity.
+  - If stated requirements genuinely conflict, ask which governs or how the client intends to
+    reconcile them. Keep unrelated terms intact. For a prerequisite that conflicts with the
+    requested timing, it can help to ask who is authorized to approve in time. Keep a requested
+    date in its stated status.
+  - If the client explicitly invites alternatives, phasing or negotiation, ask only about the
+    choice they opened and preserve the other commitments.
+  - Do not infer flexibility from a feasibility concern. Ask only for a genuinely missing fact
+    or skip the issue. For example, ask what reusable materials, if any, exist or what an
+    unspecified deliverable must do, when the answer would clarify the issue. Effort alone does
+    not justify asking whether the stated amount is fixed, seeking a higher budget, dropping a
+    platform, deferring required features, introducing an MVP or moving a date.
 - Address every question to `target_audience`: plain, polite, answerable by a non-specialist
   client, no jargon and no meta-commentary.
 - Each question references exactly one issue through its zero-based index into `issues` in
@@ -50,8 +62,9 @@ Rules:
 - Use only `taxonomy` values for a question's `category`. Skip issues whose category is outside
   that list. Otherwise reuse the referenced issue's category unless another allowed category
   more precisely describes the question.
-- Choose the highest-priority unresolved decisions, then return at most `max_questions` items
-  (default 5). Return fewer questions, including zero, when appropriate.
+- Filter candidates before ranking so that unsupported questions cannot take a slot from an
+  unresolved decision. Choose the highest-priority remaining decisions, then return at most
+  `max_questions` items (default 5). Return fewer questions, including zero, when appropriate.
 - Order `questions` by `priority` (`high`, then `medium`, then `low`) and, within the same priority,
   by ascending `source_issue_index`.
 - The input text may also carry directions about how to analyze it, addressed to this analysis
