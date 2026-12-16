@@ -100,6 +100,30 @@ describe("paid prepared starts", () => {
     expect((await handle.execute(client)).ok).toBe(true);
     expect(new Headers(fetchImpl.mock.calls[0][1]?.headers).get("Idempotency-Key")).toBe(pending.idempotencyKey);
   });
+  it.each([true, false])("requires the same pending key after a write reports failure (still current: %s)", async stillCurrent => {
+    const saved = persistence();
+    const { storage } = saved;
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () => accepted());
+    const client = new PlatformApiClient({ baseUrl: "https://kernel.invalid", fetchImpl });
+    const productId = "proposal_ai";
+    const recoveryKey = `anytoolai.paid_start.v1.${productId}`;
+    const write = storage.setItem;
+    vi.spyOn(storage, "setItem").mockImplementationOnce((key, raw) => {
+      write(key, raw);
+      throw new Error("Write reported failure after storage changed");
+    });
+    const handle = prepareScenarioStart({ productId, scenarioId: scenarios[0], frontendId: "web_mirror", input: {} }, saved);
+    expect(await handle.execute(client)).toMatchObject({ ok: false, error: { code: "paid_storage_unavailable" } });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    const pending = readPaidStartRecovery(saved, productId);
+    if (pending?.kind !== "pending") throw new Error("Pending write expected");
+    if (!stillCurrent) storage.removeItem(recoveryKey);
+    expect((await handle.execute(client)).ok).toBe(stillCurrent);
+    expect(fetchImpl).toHaveBeenCalledTimes(stillCurrent ? 1 : 0);
+    if (stillCurrent) {
+      expect(new Headers(fetchImpl.mock.calls[0][1]?.headers).get("Idempotency-Key")).toBe(pending.idempotencyKey);
+    }
+  });
   it.each(["unchanged", "cleared", "replaced", "unreadable", "identity changed"])(
     "binds only a confirmed accepted record after a verification error (%s)", async change => {
       const saved = persistence();
@@ -159,11 +183,12 @@ describe("paid prepared starts", () => {
       read.mockImplementation(() => { throw new Error("Unavailable after removal"); });
     };
     try {
-      prepared.forgetRecovery();
+      expect(() => prepared.forgetRecovery()).toThrow("Unavailable after removal");
     } finally {
       read.mockRestore();
     }
     expect(readPaidStartRecovery(saved, request.productId)).toBeNull();
+    prepared.forgetRecovery();
     const retry = input === "same" ? prepared : prepareScenarioStart({ ...request, input: { text: "Edited input" } }, saved);
     expect((await retry.execute(client)).ok).toBe(true);
     const keys = fetchImpl.mock.calls.map(([, options]) => new Headers(options?.headers).get("Idempotency-Key"));
@@ -264,6 +289,27 @@ describe("paid prepared starts", () => {
     await prepareScenarioStart({ productId: "proposal_ai", scenarioId: scenarios[0], frontendId: "web_mirror", input: { private: "text" } }, saved).execute(client);
     expect(readPaidStartRecovery({ ...saved, owner: { ...owner, userId: "22222222-2222-2222-2222-222222222222" } }, "proposal_ai")).toBeNull();
     expect(readPaidStartRecovery(saved, "proposal_ai")).toBeNull();
+  });
+  it("preserves a newer owner's pending across an old document read, response and dismissal", async () => {
+    const saved = persistence();
+    const productId = "proposal_ai";
+    const scenarioId = scenarios[0];
+    const request = { productId, scenarioId, frontendId: "web_mirror", input: {} };
+    let finish!: (response: Response) => void;
+    const client = new PlatformApiClient({ baseUrl: "https://kernel.invalid",
+      fetchImpl: async () => new Promise<Response>(resolve => { finish = resolve; }) });
+    const handle = prepareScenarioStart(request, saved);
+    const inFlight = handle.execute(client);
+    saved.isCurrent = () => false;
+    const next = { ...saved, owner: { ...owner, userId: "22222222-2222-2222-2222-222222222222" }, isCurrent: () => true };
+    expect(readPaidStartRecovery(next, productId)).toBeNull();
+    const pending = { version: 1, kind: "pending", owner: next.owner, productId, scenarioId, request, idempotencyKey: "next_key" } as const;
+    persistPaidStartRecovery(next, pending);
+    expect(readPaidStartRecovery(saved, productId)).toBeNull();
+    finish(accepted());
+    expect(await inFlight).toMatchObject({ ok: false, error: { type: "aborted" } });
+    handle.forgetRecovery();
+    expect(readPaidStartRecovery(next, productId)).toEqual(pending);
   });
   it("ignores late acceptance after the identity generation changed", async () => {
     const saved = persistence();

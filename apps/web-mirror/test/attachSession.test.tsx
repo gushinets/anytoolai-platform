@@ -2,11 +2,12 @@
 // reload in the same tab, and forgotten only when the person moves on from the session the page showed.
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { chooseAttachSession, preferSavedOwnRun, readAttachSessionId, rememberAttachSession, useAttachSession } from "../src/products/runtime/attachSession";
+import { chooseAttachSession, preferSavedOwnRun, readActiveAttachSession, readAttachSessionId, rememberAttachSession, useAttachSession } from "../src/products/runtime/attachSession";
 import { clearProductDraft, saveDraftRun } from "../src/products/runtime/draftStorage";
 import { canAttachTarget } from "../src/products/attachTargets";
 import { draftDefinition } from "../src/products/acceptanceBuilder/AcceptanceBuilderProduct";
 import { getRegisteredProduct } from "../src/products/registry";
+import { blockDraftReads, blockDraftRemoval, blockDraftWrites } from "./support/draftRecovery";
 
 beforeEach(() => {
   window.history.replaceState(null, "", "/products/acceptance_builder?session=s%201&keep=1");
@@ -172,6 +173,71 @@ describe("useAttachSession", () => {
     expect(readAttachSessionId("acceptance_builder")).toBe("chosen");
   });
 
+  it("retries closing the original active selection only while it keeps that role", () => {
+    const productId = "acceptance_builder";
+    const key = `anytoolai.attach_session.${productId}`;
+    chooseAttachSession(productId, "D", "2026-10-01T10:05:00Z");
+    const { result } = renderHook(() => useAttachSession(productId, undefined));
+    result.current.onAttachBegin?.();
+    const refusal = blockDraftRemoval(key);
+    try {
+      result.current.onAttachEnd?.();
+      expect(refusal).toHaveBeenCalledWith(key);
+    } finally {
+      refusal.mockRestore();
+    }
+
+    chooseAttachSession(productId, "E", "2026-10-01T10:00:00Z");
+    result.current.dismissals?.flush();
+    const later = renderHook(() => useAttachSession(productId, undefined));
+    expect(later.result.current.attachSessionId).toBe("E");
+    later.result.current.onAttachBegin?.();
+    later.result.current.onAttachEnd?.();
+    expect(readAttachSessionId(productId)).toBe("D");
+  });
+
+  it("closes a previous choice after a refused link write without deleting its independent fallback", () => {
+    const productId = "acceptance_builder";
+    const key = `anytoolai.attach_session.${productId}`;
+    chooseAttachSession(productId, "D", "2026-10-01T10:00:00Z");
+    rememberAttachSession(productId, "B", "2026-10-01T10:05:00Z");
+    const { result } = renderHook(() => useAttachSession(productId, "s 1"));
+    const refusal = blockDraftWrites(key, "all");
+    try {
+      result.current.onAttachResolved?.("s 1");
+      expect(refusal).toHaveBeenCalledWith(key, expect.any(String));
+      expect(window.location.search).toContain("session=");
+    } finally {
+      refusal.mockRestore();
+    }
+
+    act(() => {
+      result.current.onAttachBegin?.();
+      result.current.onAttachEnd?.();
+      result.current.dismissals?.leaveChoice(true);
+    });
+    expect(window.location.search).toBe("?keep=1");
+    expect(readAttachSessionId(productId)).toBe("B");
+  });
+
+  it("keeps the link and previous references when attachment storage cannot be read", () => {
+    const productId = "acceptance_builder";
+    chooseAttachSession(productId, "D", "2026-10-01T10:00:00Z");
+    rememberAttachSession(productId, "B", "2026-10-01T10:05:00Z");
+    const key = `anytoolai.attach_session.${productId}`;
+    const entry = sessionStorage.getItem(key);
+    const refusal = blockDraftReads(key);
+    try {
+      const { result } = renderHook(() => useAttachSession(productId, "s 1"));
+      result.current.onAttachResolved?.("s 1");
+      rememberAttachSession(productId, "E", "2026-10-01T10:10:00Z");
+      expect(window.location.search).toContain("session=");
+    } finally {
+      refusal.mockRestore();
+    }
+    expect(sessionStorage.getItem(key)).toBe(entry);
+  });
+
   it("a session the person opens themselves replaces a newer remembered one, and a late older Accept still cannot replace it", () => {
     rememberAttachSession("acceptance_builder", "newer", "2026-10-01T10:05:00Z");
     chooseAttachSession("acceptance_builder", "chosen older", "2026-10-01T10:00:00Z");
@@ -270,6 +336,9 @@ describe("accepted own-run selection", () => {
   function saveOwnRun() {
     saveDraftRun(key, { scenarioSessionId: "own", input: { taskText: "Own task" } });
   }
+  function chooseOwnRun(sessionId: string) {
+    return preferSavedOwnRun(productId, key, sessionId, readActiveAttachSession(productId));
+  }
 
   it("prefers the saved own run over old and late attachments without deleting other accepted sessions", () => {
     chooseAttachSession(productId, "A", "2026-10-01T10:00:00Z");
@@ -277,7 +346,7 @@ describe("accepted own-run selection", () => {
     const attached = renderHook(() => useAttachSession(productId, undefined));
     act(() => attached.result.current.onAttachBegin?.());
     saveOwnRun();
-    expect(preferSavedOwnRun(productId, key, "own")).toBe(true);
+    expect(chooseOwnRun("own")).toBe(true);
     act(() => attached.result.current.onAttachEnd?.());
     // The visible fallback stays attached in memory; only reload selection changes.
     expect(attached.result.current.attachSessionId).toBe("A");
@@ -290,7 +359,7 @@ describe("accepted own-run selection", () => {
 
   it("remembers a late attachment behind an own run even when there was no previous attachment", () => {
     saveOwnRun();
-    expect(preferSavedOwnRun(productId, key, "own")).toBe(true);
+    expect(chooseOwnRun("own")).toBe(true);
     rememberAttachSession(productId, "late", "2026-10-01T10:10:00Z");
     expect(readAttachSessionId(productId)).toBeUndefined();
     clearProductDraft(key);
@@ -299,7 +368,7 @@ describe("accepted own-run selection", () => {
 
   it.each(["consent", "url"])("an explicit %s attachment open supersedes an own run", (source) => {
     saveOwnRun();
-    expect(preferSavedOwnRun(productId, key, "own")).toBe(true);
+    expect(chooseOwnRun("own")).toBe(true);
     if (source === "consent") chooseAttachSession(productId, "chosen", "2026-10-01T10:00:00Z");
     else {
       const linked = renderHook(() => useAttachSession(productId, "chosen"));
@@ -311,9 +380,9 @@ describe("accepted own-run selection", () => {
 
   it("never replaces an attachment with a missing or different stored own run", () => {
     chooseAttachSession(productId, "A", "2026-10-01T10:00:00Z");
-    expect(preferSavedOwnRun(productId, key, "own")).toBe(false);
+    expect(chooseOwnRun("own")).toBe(false);
     saveOwnRun();
-    expect(preferSavedOwnRun(productId, key, "other")).toBe(false);
+    expect(chooseOwnRun("other")).toBe(false);
     expect(readAttachSessionId(productId)).toBe("A");
   });
 

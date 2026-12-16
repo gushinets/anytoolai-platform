@@ -8,6 +8,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProposalAIProduct, proposalAiDefinition } from "../src/products/proposalAi/ProposalAIProduct";
 import { ResolvedProductRunPage, type VisitFormSnapshot } from "../src/products/runtime/ProductRunPage";
+import { createVisitPaidStart } from "../src/products/runtime/useProductSelection";
 import {
   errorResponse,
   guestIdentityResponse,
@@ -1229,7 +1230,7 @@ describe("ProposalAI missing source information (ANY-843)", () => {
     expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
     expect(onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: "scenario_completed" }));
     expect(onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: "copy_activated" }));
-    expect(JSON.parse(window.sessionStorage.getItem(draftKey)!)).toEqual({ v: 1, values: input });
+    expect(readProductDraft(draftKey)).toEqual({ values: input });
   });
 
   it("clears a previous result and uses a fresh request after correction", async () => {
@@ -1281,7 +1282,8 @@ describe("ProposalAI missing source information (ANY-843)", () => {
 
   it("retires a rejected saved run in the shared visit snapshot if storage cannot clear it", async () => {
     window.sessionStorage.setItem(draftKey, JSON.stringify({ v: 1, values: input, run: { scenarioSessionId: "session_1", input } }));
-    const draft = { key: draftKey, retiredIds: new Set<string>() };
+    const draft = { key: draftKey };
+    const paidStart = createVisitPaidStart();
     let snapshot: VisitFormSnapshot<typeof proposalAiDefinition.emptyValues> = {};
     const change = (next: typeof snapshot | null) => { snapshot = next === null ? {} : { ...snapshot, ...next }; };
     const selection = { kind: "form", scenarioId: IDS.scenarioId } as const;
@@ -1289,24 +1291,23 @@ describe("ProposalAI missing source information (ANY-843)", () => {
     try {
       const first = makeClient(responses());
       const page = render(<ResolvedProductRunPage client={first.client} definition={proposalAiDefinition}
-        selection={selection} draft={draft} initialVisitForm={snapshot} onVisitFormChange={change} />);
+        selection={selection} draft={draft} paidStart={paidStart} initialVisitForm={snapshot} onVisitFormChange={change} />);
       await screen.findByText(PROPOSAL_AI_MESSAGES.en.validation.missing_task_description);
       expect(first.calls.filter((call) => call.key === ROUTES.SESSION)).toHaveLength(1);
-      expect(draft.retiredIds).toEqual(new Set(["session_1"]));
-      expect(JSON.parse(window.sessionStorage.getItem(draftKey)!)).toMatchObject({ run: { scenarioSessionId: "session_1" } });
+      expect(readProductDraft(draftKey)).toEqual({ values: input, run: { scenarioSessionId: "session_1", input } });
       page.unmount();
       const second = makeClient(responses());
       render(<ResolvedProductRunPage client={second.client} definition={proposalAiDefinition}
-        selection={selection} draft={draft} initialVisitForm={snapshot} onVisitFormChange={change} />);
+        selection={selection} draft={draft} paidStart={paidStart} initialVisitForm={snapshot} onVisitFormChange={change} />);
       await screen.findByText(PROPOSAL_AI_MESSAGES.en.validation.missing_task_description);
-      expect(second.calls.some((call) => call.key === ROUTES.SESSION || call.key === ROUTES.START)).toBe(false);
+      expectNoRunRequests(second.calls);
     } finally {
       storage.mockRestore();
     }
 
     const taskText = "  Write a product description for a bakery.  ";
     fireEvent.change(screen.getByLabelText(/^Describe the task/), { target: { value: taskText } });
-    expect(JSON.parse(window.sessionStorage.getItem(draftKey)!)).toEqual({ v: 1, values: { ...input, taskText } });
+    expect(readProductDraft(draftKey)).toEqual({ values: { ...input, taskText } });
     cleanup();
     const fresh = makeClient(responses());
     render(<ProposalAIProduct client={fresh.client} />);

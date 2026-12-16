@@ -1491,15 +1491,9 @@ it.each(["healthy", "remove", "remove and write"] as const)("New task clears onl
     fireEvent.click(screen.getByRole("radio", { name: "Reply Draft" }));
     await screen.findByLabelText("Client message");
     fireEvent.click(screen.getByRole("radio", { name: "Update" }));
-    if (failure === "remove and write") {
-      await screen.findByLabelText("Progress notes");
-      expect(screen.queryByText("New result.")).toBeNull();
-      expect((screen.getByLabelText("Progress notes") as HTMLTextAreaElement).value).toBe("New note");
-      expect(made.calls.filter((call) => call.key === "GET /v1/scenario-sessions/session_2")).toHaveLength(1);
-    } else {
-      await screen.findByText("New result.");
-      expect(made.calls.filter((call) => call.key === "GET /v1/scenario-sessions/session_2")).toHaveLength(2);
-    }
+    await screen.findByText("New result.");
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Progress notes").value).toBe("New note");
+    expect(made.calls.filter((call) => call.key === "GET /v1/scenario-sessions/session_2")).toHaveLength(2);
     expect(made.calls.filter((call) => call.key === r.SESSION)).toHaveLength(1);
     expect(made.calls.filter((call) => call.key.endsWith("/start"))).toHaveLength(2);
   } finally {
@@ -1513,7 +1507,7 @@ const updateKey = productDraftKey(MODE_IDS.update.productId, "update");
 async function editAndReloadUpdate(tone: string) {
   const progressNotes = "  Corrected progress notes  ";
   fireEvent.change(screen.getByLabelText("Progress notes"), { target: { value: progressNotes } });
-  expect(JSON.parse(window.sessionStorage.getItem(updateKey)!)).toEqual({ v: 1, values: { progressNotes, tone } });
+  expect(readProductDraft(updateKey)).toEqual({ values: { progressNotes, tone } });
   cleanup();
   const next = makeClient({
     ...bootAndHappyPathRoutes(MODE_IDS.update, { text: "Retired result." }).queues,
@@ -1580,10 +1574,12 @@ it("keeps a sibling run through a failed reset, mode round trip, edit and reload
   fireEvent.click(screen.getByRole("button", { name: "Write update" }));
   await screen.findByText("Original update.");
   const removal = blockDraftRemoval(updateKey);
+  const writes = blockDraftWrites(updateKey, "all");
   try {
     fireEvent.click(screen.getByRole("button", { name: "New task" }));
     expect(readProductDraft(updateKey)?.run?.scenarioSessionId).toBe("session_1");
   } finally {
+    writes.mockRestore();
     removal.mockRestore();
   }
   fireEvent.click(screen.getByRole("radio", { name: "Reply Draft" }));
@@ -1652,7 +1648,7 @@ it.each(["missing session", "invalid input"] as const)("retires a saved run with
     [r.QUOTA]: Array.from({ length: 8 }, () => quotaResponse(ids)),
     [r.SESSION]: [errorResponse(404, "scenario_session_not_found")],
   });
-  const storage = blockDraftRemoval(key);
+  const storage = blockDraftWrites(key, "all");
   try {
     render(<ClientUpdateWriterProduct client={made.client} />);
     await screen.findByLabelText("Progress notes");

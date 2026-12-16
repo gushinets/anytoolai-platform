@@ -187,36 +187,27 @@ The shared runtime, not a product, owns the web side of a handoff:
   scenario session in the tab's `sessionStorage`
   (`anytoolai.product_draft.<productId>.<messageScope>`). Reload resumes polling without a new start.
   "New task" clears both. Terminal failure clears only the matching saved run and keeps the draft.
-  A failed attachment preserves a different saved own run. Each mode tracks retired IDs
-  for the product visit. A successful edit stores the raw fields and keeps an eligible
-  run's submitted input and start time. Only edits supply editable fields. The visit
-  retries the latest missed edit on submission, acceptance, `pagehide` and product
-  unmount. It discards that edit after a successful save, a conflicting field change
-  or New task. Retrying an edit preserves unrelated runs and other modes' selections.
+  A failed attachment preserves a different saved own run. The same v1 record
+  also holds an opaque task ID and a revision for the editable fields. Older records
+  remain readable. The first edit or submission can establish the task ID before
+  a session exists. Only an edit changes the field revision, even if the user
+  changes a field back to its original value.
 
-  A submission records its predecessor's session ID. Acceptance saves the actual
-  input and start time alongside the current fields. A different session or the
-  loss of the previous session prevents a late response from taking over.
-  A first start has no predecessor, so the session ID alone cannot identify a task.
-  The opaque marker at `<draftKey>.task` identifies the current task for that
-  owner, product and mode. Acceptance saves the marker in the optional v1
-  `task` field in the same write as the run. Ordinary edits keep that association.
-  Older drafts without a marker remain readable. The marker contains no user text
-  and cannot by itself restore a run or start a request.
+  Each mode remembers its latest unsaved edit and pending change to the run for
+  the product visit. Edits preserve the stored run. Acceptance preserves the
+  current fields and binds the session to its submitted input and start time.
+  When a read or write fails, the next edit, submission or acceptance retries
+  outstanding changes. Page exit and product unmount retry them for every mode.
+  A terminal failure of an unsaved replacement also retires the run it displaced.
+  New task drops pending work and removes the draft. If deletion fails, it tries
+  to write an empty task to the same key.
 
-  New task and replacement retire the displayed and stored session IDs, except
-  for a replay of the same accepted session. New task removes the marker separately
-  from the draft, replacing it if removal throws. An unreadable, unwritable
-  replacement also ends the old marker. The visit retries a failed marker change
-  on a successful save or at page exit. A thrown read gets one retry.
-
-  At page exit the visit checks outstanding work in all modes. If a draft still
-  cannot be read, the old document can retire an unknown session only when it
-  confirmed the old marker was invalidated and the binding carries that exact
-  marker. It cannot discard another task's binding or an untagged binding on Back.
-  A late response needs both the same active marker and a matching predecessor.
-  A missed edit also checks that the stored fields have not changed. Returning
-  through history preserves a later mode selection.
+  A failed read does not prove that the slot is empty. Across navigation a delayed
+  acceptance needs the same known task and predecessor, including the case where
+  that task had no previous run. A delayed edit needs the same task and field
+  revision. The visit can use its last confirmed observation, but cannot infer
+  ownership from the first record it sees on Back. A fresh edit applies to the
+  current record and keeps another document's newer run.
 
   If cleanup and all later saves fail before reload, old data can return and
   newer edits or the guest run can be lost. When ownership cannot be established
@@ -232,9 +223,10 @@ The shared runtime, not a product, owns the web side of a handoff:
 - Once an own start and its scenario selection are confirmed saved, the per-product attachment
   entry records a preferred own-run reference (draft key and session id). The route lets draft
   recovery resume that run immediately, including while an old attached result is still displayed.
-  Rejected/ambiguous starts retain the previous attachment; failed persistence delays its
-  retirement until the new result commits. Only the replaced attachment reference is retired;
-  other pending attachments remain fallbacks. A late
+  Until the binding is saved the previous attachment is still recoverable. A delayed
+  save follows the same rule as an immediate save. A newer explicit selection or
+  a different selected mode keeps priority. Only the replaced attachment reference
+  is retired. Other pending attachments remain fallbacks. A late
   background Accept cannot replace the preferred own run, while an explicit attachment open can.
   Clearing or losing the referenced saved run releases its priority over remaining attachments.
 - The web host owns the configured Portal consumer audience. Next derives public
@@ -268,13 +260,18 @@ The shared runtime, not a product, owns the web side of a handoff:
   and scenario. An accepted result can still have a pending record if saving the
   session ID failed. Only the original prepared request can remove its own pending
   key. A restored result can remove only its matching accepted session.
-  A new paid send requires successful verification. If the first write leaves
-  the slot unchanged, the user can retry it. A verified or potentially stored
-  request, including a write whose verification read threw, requires the same
-  idempotency key on retry, replay and acceptance. A confirmed release after
-  definitive rejection frees the slot. Retrying that key cancels any outstanding
-  removal for the rejection. Page exit ends those retries because a different page
-  can reuse the key while the first page is in the browser's history cache.
+  A paid request may be sent only after its pending record is verified. If a
+  failed first write provably left the slot unchanged, a new attempt is safe.
+  Otherwise a potentially stored request requires the same idempotency key and
+  frozen body on retry. Only its matching pending record can become accepted.
+
+  A definite capacity rejection allows edits when that attempt is the only one
+  that could have executed. The product visit retries a failed release even if
+  the user switches modes. At page exit another document can replay any pending
+  operation still in storage. From then on a late rejection cannot release the
+  shared key, even if it arrives before the other document's successful response.
+  The original page can retry that operation with the submitted input while
+  preserving later field edits. A proven key conflict still ends that request.
   After acceptance, a thrown verification read gets one
   more read without rewriting the record or repeating the request. Binding the
   draft requires the current identity and an exact match of the accepted record,
@@ -322,10 +319,12 @@ The shared runtime, not a product, owns the web side of a handoff:
   failed. An invalid link preserves previous recovery and attachment selection.
   A background attachment is not an explicit choice; a terminal background result
   yields to a saved different mode. Existing `active` records retain their priority
-  until explicitly left; a new own paid submission leaves the previous choice and URL
-  after persisting pending recovery, before sending. Failed persistence keeps the old
-  result reachable; automatic replay/retry and late responses do not change the choice. Storage versions and
-  the prepared-start replay path are unchanged.
+  until explicitly left. The route retains the confirmed active selection even
+  when it displays a different session from an unsaved link. A new explicit paid
+  submission leaves that choice and URL once the pending write is confirmed,
+  before sending. A failed write keeps the old result reachable. Background
+  replays and late responses do not select a result. Retrying a failed dismissal
+  checks the original role and ID, so a newer choice and its fallback survive.
 - The SDK polls in bounded 600-second windows. The web runtime renews a window only after a healthy
   `started`/`running` snapshot, continuing the same session. Every awaited window checks abort,
   active session and current paid identity; a read failure retries the accepted session without

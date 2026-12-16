@@ -16,6 +16,8 @@ export type PreparedScenarioStartExecuteOptions = Pick<
 > & {
   /** Called synchronously after pending recovery is verified in storage, before this attempt sends. */
   onRecoveryPersisted?: () => void;
+  /** The pending write may be visible to another document, even though this attempt cannot send. */
+  onRecoveryUnverified?: () => void;
   /** Only the response that committed the pending-to-accepted transition can bind a paid draft. */
   onRecoveryAccepted?: () => void;
 };
@@ -88,7 +90,10 @@ function prepareWithKey(request: ScenarioStartRequest, restoredKey: string | und
             productId: frozenRequest.productId, scenarioId: frozenRequest.scenarioId, idempotencyKey, request: frozenRequest }, expectedPendingKey);
           expectedPendingKey = idempotencyKey;
         } catch (error) {
-          if (error instanceof PaidStartUnverified) expectedPendingKey = idempotencyKey;
+          if (error instanceof PaidStartUnverified) {
+            expectedPendingKey = idempotencyKey;
+            options?.onRecoveryUnverified?.();
+          }
           return { ok: false, error: { type: "local_error", code: error instanceof PaidStartRecoveryConflict ? "paid_recovery_pending" : "paid_storage_unavailable" } };
         }
         options?.onRecoveryPersisted?.();

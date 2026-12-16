@@ -38,7 +38,7 @@ function decodeRecovery(raw: string | null, productId: string): PaidStartRecover
 export function readPaidStartRecovery(persistence: PaidStartPersistence, productId: string): PaidStartRecovery | null {
   const recovery = decodeRecovery(persistence.storage.getItem(recoveryKey(productId)), productId);
   if (recovery && !samePortalOwner(recovery.owner, persistence.owner)) {
-    clearPaidStartRecovery(persistence.storage, productId);
+    if (persistence.isCurrent()) clearPaidStartRecovery(persistence.storage, productId);
     return null;
   }
   return recovery;
@@ -53,13 +53,14 @@ export function forgetPaidStart(
   const key = recoveryKey(target.productId);
   const raw = persistence.storage.getItem(key);
   const saved = decodeRecovery(raw, target.productId);
-  if (!saved || !samePortalOwner(saved.owner, persistence.owner) || saved.scenarioId !== target.scenarioId) return false;
+  // An earlier removal can succeed while its verification read is unavailable.
+  if (!saved) return true;
+  if (!samePortalOwner(saved.owner, persistence.owner) || saved.scenarioId !== target.scenarioId) return false;
   if (saved.kind === "pending" ? saved.idempotencyKey !== target.idempotencyKey : saved.scenarioSessionId !== target.scenarioSessionId) return false;
   persistence.storage.removeItem(key);
-  // Verify a dismissed result even if acceptance never replaced the pending record.
-  // A definite rejection must release the key even if a subsequent read would fail.
-  if (target.scenarioSessionId !== undefined && persistence.storage.getItem(key) === raw) throw new Error("paid_storage_unavailable");
-  return true;
+  const remaining = persistence.storage.getItem(key);
+  if (remaining === raw) throw new Error("paid_storage_unavailable");
+  return remaining === null;
 }
 
 export class PaidStartRecoveryConflict extends Error {}
@@ -71,12 +72,9 @@ export function persistPaidStartRecovery(persistence: PaidStartPersistence, reco
   const previous = persistence.storage.getItem(key);
   const current = decodeRecovery(previous, recovery.productId);
   if (current && !samePortalOwner(current.owner, persistence.owner)) throw new Error("paid_identity_changed");
-  // Only a fresh start or explicit result selection can claim an empty slot.
   const pendingKey = current?.kind === "pending" ? current.idempotencyKey : undefined;
-  if (expectedPendingKey !== undefined && pendingKey !== expectedPendingKey) {
-    throw new PaidStartRecoveryConflict("paid_recovery_pending");
-  }
-  if (pendingKey !== undefined && pendingKey !== (recovery.kind === "pending" ? recovery.idempotencyKey : expectedPendingKey)) {
+  if ((expectedPendingKey !== undefined && pendingKey !== expectedPendingKey) ||
+    (pendingKey !== undefined && pendingKey !== (recovery.kind === "pending" ? recovery.idempotencyKey : expectedPendingKey))) {
     throw new PaidStartRecoveryConflict("paid_recovery_pending");
   }
   if (current?.kind === "pending" && recovery.kind === "pending" &&
@@ -86,7 +84,17 @@ export function persistPaidStartRecovery(persistence: PaidStartPersistence, reco
     throw new PaidStartRecoveryConflict("paid_recovery_pending");
   }
   const raw = JSON.stringify(recovery);
-  persistence.storage.setItem(key, raw);
+  try {
+    persistence.storage.setItem(key, raw);
+  } catch (error) {
+    if (recovery.kind === "pending") {
+      // A reported failure alone cannot prove that the pending request was never exposed.
+      let unchanged = false;
+      try { unchanged = persistence.storage.getItem(key) === previous; } catch { /* The write is unverified. */ }
+      if (!unchanged) throw new PaidStartUnverified("paid_storage_unavailable");
+    }
+    throw error;
+  }
   let stored: string | null;
   try {
     stored = persistence.storage.getItem(key);

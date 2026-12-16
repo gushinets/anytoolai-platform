@@ -1,10 +1,11 @@
 import { expect, vi } from "vitest";
 
-export function blockDraftReads(key: string, failures = Infinity) {
+export function blockDraftReads(key: string, failures = Infinity, when = (_raw: string | null) => true) {
   const get = Storage.prototype.getItem;
   return vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, item) {
-    if (this === window.sessionStorage && item === key && failures-- > 0) throw new Error("Read blocked");
-    return get.call(this, item);
+    const raw = get.call(this, item);
+    if (this === window.sessionStorage && item === key && when(raw) && failures-- > 0) throw new Error("Read blocked");
+    return raw;
   });
 }
 
