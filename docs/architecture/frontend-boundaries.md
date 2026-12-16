@@ -211,9 +211,10 @@ The shared runtime, not a product, owns the web side of a handoff:
   to write an empty task to the same key.
   All draft changes are read back, including deletion. If verification fails,
   the next read can match either the prior revision or the attempted revision.
-  Each comparison uses a single task's identifiers. An unverified deletion can
-  also leave an empty slot during the same visit. Fields, submitted input and
-  start time are restored together from one draft observation.
+  Each comparison uses a single task's identifiers. If deletion also fails
+  verification, keep both revisions. A missing key is a third possible outcome
+  only during the same visit. A read error cannot confirm deletion.
+  Restore fields, submitted input and start time from one draft observation.
 
   A failed read does not prove that the slot is empty. Across navigation a delayed
   acceptance needs the same known task and predecessor, including the case where
@@ -350,7 +351,14 @@ The shared runtime, not a product, owns the web side of a handoff:
   submission leaves that choice and URL once the pending write is confirmed,
   before sending. A failed write keeps the old result reachable. Background
   replays and late responses do not select a result. Retrying a failed dismissal
-  checks the original role and ID, so a newer choice and its fallback survive.
+  checks the original role, ID and revision, so a newer choice and its fallback survive.
+  On return from the browser's back/forward cache, the active selection becomes
+  the one a new own request can supersede. A displayed link and any request
+  prepared before navigation retain their original selection. If the selection
+  was unreadable on return, check again before preparing the new paid request.
+  If it is still unreadable, offer Retry before sending. Retrying with unchanged
+  input reuses the prepared request. Editing after a definite rejection creates
+  a new request with its own selection and idempotency key.
 - The SDK polls in bounded 600-second windows. The web runtime renews a window only after a healthy
   `started`/`running` snapshot, continuing the same session. Every awaited window checks abort,
   active session and current paid identity; a read failure retries the accepted session without

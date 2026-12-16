@@ -98,9 +98,14 @@ function useVisitRecovery(client: PlatformApiClient, scenarios: readonly Selecti
       if (reconcile()) setPaidStartExitCount(count => count + 1);
       dismissals.leave();
     }
+    function onPageShow(event: PageTransitionEvent) {
+      if (event.persisted && client.portalIdentity?.isCurrent()) dismissals.resume();
+    }
+    window.addEventListener("pageshow", onPageShow);
     window.addEventListener("pagehide", onPageHide);
     return () => {
       window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pageshow", onPageShow);
       // The All tools link leaves the product without unloading the document.
       reconcile();
     };

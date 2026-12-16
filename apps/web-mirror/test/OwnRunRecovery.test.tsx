@@ -711,6 +711,119 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     history.replaceState(null, "", `/products/${productId}?session=${sessionId}`);
   }
 
+  it.each(["guest", "paid"] as const)(
+    "retires an unverified %s run when both reset writes fail",
+    async access => {
+      const { visit, key } = visits(access);
+      const { original, label } = await fillForm(visit(true).client);
+      const reads = blockDraftReads(key, Infinity, raw => raw?.includes('"session_1"') === true);
+      fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
+      await screen.findByText("New own result.");
+      expect(reads.mock.results.some(result => result.type === "throw")).toBe(true);
+
+      const remove = blockDraftRemoval(key);
+      const fallback = blockDraftWrites(key, "all");
+      fireEvent.click(screen.getByRole("button", { name: "New task" }));
+      expect(remove).toHaveBeenCalledWith(key);
+      expect(fallback).toHaveBeenCalledWith(key, expect.any(String));
+      reads.mockRestore();
+      remove.mockRestore();
+      fallback.mockRestore();
+      expect(readProductDraft(key)?.run?.scenarioSessionId).toBe("session_1");
+      fireEvent.change(screen.getByLabelText(label), { target: { value: scenario.replacement } });
+      expect(readProductDraft(key)).toEqual({ values: scenario.expectedValues(scenario.replacement) });
+      original.unmount();
+      await expectFreshForm(visit, key, label);
+    },
+  );
+
+  it.each([
+    { access: "guest", action: "reset" },
+    { access: "paid", action: "reset" },
+    { access: "paid", action: "rewrite" },
+    { access: "paid", action: "rewrite restored" },
+    { access: "paid", action: "retry selection" },
+    { access: "paid", action: "retry pending" },
+  ] as const)("restores a new $access start after Back from a link ($action)", async ({ access, action }) => {
+    const { visit, key } = visits(access);
+    const first = visit(true);
+    const { original, label } = await fillForm(first.client);
+    fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
+    await screen.findByText("New own result.");
+    let page = original;
+    if (action === "rewrite restored") {
+      original.unmount();
+      page = render(<Page client={visit().client} />);
+      await screen.findByText("New own result.");
+    }
+    const linked = visit();
+    const back = openOtherDocument(page, linked.client, () => writeResultUrl("attached"), "attached");
+    await screen.findByText("Old attached result.");
+    expect(location.search).toBe("");
+    expect(readAttachSessionId(productId)).toBe("attached");
+
+    const reads = action === "retry selection" ? blockDraftReads(linkKey) : undefined;
+    back();
+    const rewrite = action.startsWith("rewrite");
+    if (!rewrite) fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    for (const [field, value] of scenario.fields) {
+      fireEvent.change(screen.getByLabelText(field), { target: { value: field === label ? scenario.replacement : value } });
+    }
+    const writes = action === "retry pending" ? blockDraftWrites(paidKey, "all") : undefined;
+    fireEvent.click(screen.getByRole("button", { name: rewrite ? scenario.rewrite : scenario.submit }));
+    if (reads || writes) {
+      const retry = await screen.findByRole("button", { name: "Try again" });
+      expect([...first.calls, ...linked.calls].filter(call => call.key === r.START)).toHaveLength(1);
+      if (reads) expect(reads.mock.results.some(result => result.type === "throw")).toBe(true);
+      if (writes) {
+        expect(writes).toHaveBeenCalledWith(paidKey, expect.any(String));
+        expect(screen.getByLabelText<HTMLTextAreaElement>(label).disabled).toBe(true);
+      }
+      reads?.mockRestore();
+      writes?.mockRestore();
+      expect(readAttachSessionId(productId)).toBe("attached");
+      fireEvent.click(retry);
+    }
+    await screen.findByText("Replacement result.");
+    page.unmount();
+    const saved = readProductDraft(key);
+    expect(saved?.run).toMatchObject({ scenarioSessionId: "session_2", input: saved?.values });
+    const fresh = visit();
+    render(<Page client={fresh.client} />);
+    await screen.findByText("Replacement result.");
+    expect(screen.getByLabelText<HTMLTextAreaElement>(label).value).toBe(scenario.replacement);
+    expectOnlyReplacement(fresh.calls, access === "paid" && Boolean(scenario.radio));
+    expect(fresh.calls.map(call => call.key)).not.toContain("GET /v1/results/attached_result");
+    expect(readProductDraft(key)).toEqual(saved);
+  });
+
+  it("treats an edited paid retry after a definite rejection and Back as a new request", async () => {
+    const { visit } = visits("paid");
+    const first = visit(false, false, routes => {
+      routes[r.START]!.unshift(errorResponse(429, "quota_capacity_reserved"));
+    });
+    const { original, label } = await fillForm(first.client);
+    fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
+    await screen.findByText("Capacity is temporarily in use. Please try again shortly.");
+    const back = openOtherDocument(original, visit().client, () => writeResultUrl("attached"), "attached");
+    await screen.findByText("Old attached result.");
+    back();
+    expect(screen.getByLabelText<HTMLTextAreaElement>(label).disabled).toBe(false);
+    fireEvent.change(screen.getByLabelText(label), { target: { value: scenario.replacement } });
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByText("Replacement result.");
+    const starts = first.calls.filter(call => call.key === r.START);
+    expect(starts).toHaveLength(2);
+    for (const start of starts) expect(idempotencyKeyOf(start)).toBeTruthy();
+    expect(idempotencyKeyOf(starts[1]!)).not.toBe(idempotencyKeyOf(starts[0]!));
+    original.unmount();
+    const fresh = visit();
+    render(<Page client={fresh.client} />);
+    await screen.findByText("Replacement result.");
+    expect(screen.getByLabelText<HTMLTextAreaElement>(label).value).toBe(scenario.replacement);
+    expectOnlyReplacement(fresh.calls, Boolean(scenario.radio));
+  });
+
   async function rememberOwnResultLink(visit: ReturnType<typeof visits>["visit"]) {
     const label = await completeOwnResult(visit);
     writeResultUrl("session_1");

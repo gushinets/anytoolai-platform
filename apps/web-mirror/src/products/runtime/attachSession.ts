@@ -188,6 +188,7 @@ export function createSessionDismissals(productId: string, linkedId?: string) {
   let unverifiedRevision: string | undefined;
   const initial = linkedId ? null : selectionOf(prior);
   let live = true;
+  let onReturn: StoredAttach | null | undefined;
 
   // Unknown ownership can be established during this visit, never from a later
   // document's first readable record, even if it reopened the same session.
@@ -211,8 +212,7 @@ export function createSessionDismissals(productId: string, linkedId?: string) {
       pending.add(remove);
     }
   }
-  function removeAttachment(id?: string) {
-    let entry: StoredAttach | null | undefined;
+  function removeAttachment(id?: string, entry?: StoredAttach | null) {
     dismiss(() => {
       if (entry === undefined) entry = observe();
       if (entry === undefined && (live || unverifiedRevision)) throw new Error("attachment_storage_unavailable");
@@ -235,6 +235,16 @@ export function createSessionDismissals(productId: string, linkedId?: string) {
       return selectionOf(observe());
     },
     leave() { live = false; },
+    resume() { onReturn = readEntry(productId); },
+    // A cached page keeps its original authority over a displayed link. A new
+    // own start can supersede the choice observed at return, never a later one.
+    // Null means we still cannot establish that choice. Retry before posting.
+    preparePaidStart(displayedId?: string) {
+      if (live || (displayedId && displayedId === (linkedId ?? initial?.id))) return () => removeAttachment();
+      const entry = onReturn === undefined ? readEntry(productId) : onReturn;
+      if (entry === undefined) return null;
+      return entry?.active ? () => removeAttachment(undefined, entry) : undefined;
+    },
     confirmLink(id: string, rememberMode?: () => void) {
       const basis = observe();
       if (id !== linkedId || basis === undefined) return false;
@@ -250,8 +260,8 @@ export function createSessionDismissals(productId: string, linkedId?: string) {
     attachment(id: string) {
       if (!linkedId || linkedId === id) removeAttachment(id);
     },
-    leaveChoice(fromNewStart = false) {
-      if (fromNewStart || linkedId === undefined) removeAttachment();
+    leaveChoice() {
+      if (linkedId === undefined) removeAttachment();
       else if (prior?.active === linkedId) removeAttachment(linkedId);
     },
     replace(

@@ -196,6 +196,36 @@ describe("useAttachSession", () => {
     expect(readAttachSessionId(productId)).toBe("D");
   });
 
+  it.each(["original", "reselected", "newer link", "deferred removal"])(
+    "limits a paid start after Back to the active revision at return (%s)",
+    change => {
+      const productId = "client_update_writer";
+      const key = `anytoolai.attach_session.${productId}`;
+      const { result } = renderHook(() => useAttachSession(productId, undefined));
+      const visit = result.current.dismissals!;
+      const older = visit.preparePaidStart();
+      visit.leave();
+      chooseAttachSession(productId, "B", "2026-10-01T10:00:00Z");
+      visit.resume();
+      older?.();
+      expect(readAttachSessionId(productId)).toBe("B");
+      if (change === "reselected") chooseAttachSession(productId, "B", "2026-10-01T10:01:00Z");
+      const retire = visit.preparePaidStart();
+      if (change === "newer link") chooseAttachSession(productId, "D", "2026-10-01T10:02:00Z");
+      if (change === "original") rememberAttachSession(productId, "fallback", "2026-10-01T10:03:00Z");
+      const blocked = change === "deferred removal" ? blockDraftRemoval(key) : undefined;
+      retire?.();
+      if (blocked) {
+        expect(blocked).toHaveBeenCalledWith(key);
+        blocked.mockRestore();
+        chooseAttachSession(productId, "B", "2026-10-01T10:04:00Z");
+        visit.flush();
+      }
+      const expected = change === "original" ? "fallback" : change === "newer link" ? "D" : "B";
+      expect(readAttachSessionId(productId)).toBe(expected);
+    },
+  );
+
   it("closes a previous choice after a refused link write without deleting its independent fallback", () => {
     const productId = "acceptance_builder";
     const key = `anytoolai.attach_session.${productId}`;
@@ -214,7 +244,7 @@ describe("useAttachSession", () => {
     act(() => {
       result.current.onAttachBegin?.();
       result.current.onAttachEnd?.();
-      result.current.dismissals?.leaveChoice(true);
+      result.current.dismissals?.preparePaidStart("s 1")?.();
     });
     expect(window.location.search).toBe("?keep=1");
     expect(readAttachSessionId(productId)).toBe("B");
@@ -241,7 +271,7 @@ describe("useAttachSession", () => {
       expect(location.search).toContain("session=");
       result.current.onAttachBegin?.();
       result.current.onAttachEnd?.();
-      if (prior === "D") result.current.dismissals?.leaveChoice(true);
+      if (prior === "D") result.current.dismissals?.preparePaidStart("s 1")?.();
     } finally {
       read.mockRestore();
       write.mockRestore();

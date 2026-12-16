@@ -477,7 +477,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     resumed: boolean;
   } | null>(null);
   const guestChoiceRef = useRef<string | null | undefined>(undefined);
-  const explicitPaidStartRef = useRef<PreparedScenarioStart | null>(null);
+  const explicitPaidStartRef = useRef<{ prepared: PreparedScenarioStart; retire?: () => void } | null>(null);
   // Reading an attached result does not require the identity needed to continue to a new run.
   const checkpointTarget = boot.kind === "ready" && !identityUnavailable && phase.kind === "result" &&
     displayedResult?.checkpointId ? displayedResult : null;
@@ -881,10 +881,11 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       signal: controller?.signal, timeoutMs: START_TIMEOUT_MS,
       onRecoveryPersisted: () => {
         rememberPrepared();
-        if (explicitPaidStartRef.current !== prepared) return;
+        const start = explicitPaidStartRef.current;
+        if (start?.prepared !== prepared) return;
         explicitPaidStartRef.current = null;
         callSafely(onAttachEndRef.current);
-        dismissals?.leaveChoice(true);
+        start.retire?.();
       },
       onRecoveryUnverified: rememberPrepared,
       onRecoveryAccepted: () => { verified = true; },
@@ -1296,7 +1297,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // editable in that phase) must actually reach the backend, not be silently discarded by a retry
   // that reused the stale prepared request; only truly unchanged values reuse the same
   // PreparedScenarioStart/Idempotency-Key (see prepareScenarioStart()'s own ANY-150 contract).
-  function submitCurrentValues(selectOwnStart: boolean) {
+  function submitCurrentValues() {
     if (client.portalIdentity && !client.portalIdentity.isCurrent()) return;
     // guestId undefined here means either the initial identity fetch never succeeded, or (after a
     // guest_identity_not_found self-heal) the refresh itself failed -- prepareScenarioStart() would
@@ -1333,10 +1334,17 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     }
     paidStart.releaseRejected();
     draft?.beforeStart?.();
-    if (selectOwnStart) draft?.mode?.select(scenarioId);
     if (reusesStart) {
       activeInputRef.current = pendingStart.input;
       beginStart(pendingStart);
+      return;
+    }
+    // Edited values on Retry create a new request. An unchanged retry above
+    // keeps the original request's choice, including across navigation.
+    const retire = paid ? dismissals?.preparePaidStart(displayedResult?.scenarioSessionId) : undefined;
+    if (retire === null) {
+      setPendingStart(null);
+      setPhase({ kind: "retryable-error", reason: "storageUnavailable" });
       return;
     }
     const prepared = prepareScenarioStart({
@@ -1346,18 +1354,19 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       input: definition.toInput(values),
       ...(paid ? {} : { guestId }),
     }, paidPersistence);
-    if (draft) beginDraftSubmission(draft.key, draft);
-    if (selectOwnStart) {
-      if (paid) explicitPaidStartRef.current = prepared;
-      else guestChoiceRef.current = readActiveAttachSession(productId);
+    if (draft) {
+      draft.mode?.select(scenarioId);
+      beginDraftSubmission(draft.key, draft);
     }
+    if (paid) explicitPaidStartRef.current = { prepared, retire };
+    else guestChoiceRef.current = readActiveAttachSession(productId);
     activeInputRef.current = values;
     beginStart({ prepared, input: values, outputSchema: boot.outputSchema });
   }
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    submitCurrentValues(true);
+    submitCurrentValues();
   }
 
   function resumePolling(scenarioSessionId: string) {
@@ -1371,6 +1380,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // can continue without editable values; starting from the form cannot.
   function resolveRetryAction(): (() => void) | undefined {
     if (phase.kind !== "retryable-error") return undefined;
+    if (phase.reason === "storageUnavailable" && !pendingStart) return submitCurrentValues;
     if (phase.reason === "savedOperationPending") {
       return () => window.location.reload();
     }
@@ -1386,7 +1396,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     if (resumed !== null) {
       return () => resumePolling(resumed);
     }
-    return canStartFromValues ? () => submitCurrentValues(false) : undefined;
+    return canStartFromValues ? submitCurrentValues : undefined;
   }
 
   function handleRetry() {

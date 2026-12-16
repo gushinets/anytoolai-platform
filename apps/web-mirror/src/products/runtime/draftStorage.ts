@@ -9,6 +9,7 @@ export type StoredRun = { scenarioSessionId: string; input: unknown; startedAtMs
 export type StoredDraft = { values?: unknown; run?: StoredRun };
 type DraftRecord = StoredDraft & { task?: string; fieldsVersion?: string };
 type DraftRead = DraftRecord | typeof UNAVAILABLE;
+const EMPTY: DraftRecord = Object.freeze({});
 
 type DraftStamp = { task?: string; fieldsVersion?: string; predecessor?: string };
 type Basis = { stamp?: DraftStamp; proposed?: DraftStamp; live: boolean };
@@ -143,6 +144,7 @@ function parseDraft(raw: string | null): DraftRecord | undefined {
 
 function read(key: string): DraftRead {
   const raw = readTabValue(key);
+  if (raw === null) return EMPTY;
   return raw === undefined ? UNAVAILABLE : parseDraft(raw) ?? {};
 }
 
@@ -176,6 +178,9 @@ function matchingReset(reset: Reset | undefined, current: DraftRead): Reset | un
   if (!reset || current === UNAVAILABLE) return reset;
   const now = stampOf(current);
   if (reset.onlyRun && now.predecessor !== reset.onlyRun) return undefined;
+  // Removal can land even if verification and fallback both fail. Keep the
+  // proposed run intact in case the original write landed and removal did not.
+  if (reset.basis.live && current === EMPTY) return reset;
   return matches(reset.basis, now, "predecessor", "fieldsVersion")
     ? { task: reset.task, basis: knownBasis(reset.basis, now) } : undefined;
 }
@@ -275,8 +280,6 @@ function flush(key: string, recovery: DraftRecovery, draft: ResolvedDraft, actio
   const saved = changed ? persist(key, next, removeFirst) : current;
   if (saved === UNAVAILABLE) {
     const proposed = stampOf(next);
-    // The removal itself can land before both verification and fallback fail.
-    if (removeFirst && reset) reset.basis.proposed = {};
     if (!reset) recovery.observed = { live: true, stamp: now, proposed };
     if (matchingSubmission) recovery.submission = { live: submission.live, stamp: now, proposed };
     if (target?.basis) target.basis.proposed = proposed;

@@ -464,7 +464,7 @@ it.each([false, true])("a missing old recovery does not hide selected C (single 
   expect(starts).toHaveLength(0);
 });
 
-it.each(["later choice", "start retry"])("a refused link write preserves selection ownership through %s", async change => {
+it.each(["later choice", "Back to the unsaved link", "start retry"])("a refused link write preserves selection ownership through %s", async change => {
   const key = `anytoolai.attach_session.${productId}`;
   chooseAttachSession(productId, "D", "2026-11-13T00:00:00Z");
   const refusal = blockDraftWrites(key, "all");
@@ -478,8 +478,11 @@ it.each(["later choice", "start retry"])("a refused link write preserves selecti
   }
   fireEvent.change(screen.getByLabelText("Progress notes"), { target: { value: "A newer own start" } });
   fireEvent.click(screen.getByRole("radio", { name: /warm/i }));
-  if (change === "later choice") {
+  if (change !== "start retry") {
+    const restored = change === "Back to the unsaved link";
+    if (restored) fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
     chooseAttachSession(productId, "E", "2026-11-12T00:00:00Z");
+    if (restored) fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
     fireEvent.click(screen.getByRole("button", { name: "Write update" }));
   } else {
     const paidKey = `anytoolai.paid_start.v1.${productId}`;
@@ -500,7 +503,7 @@ it.each(["later choice", "start retry"])("a refused link write preserves selecti
   page.unmount();
   sessions.length = 0;
   open();
-  await screen.findByText(change === "later choice" ? "Result E" : "Result A");
+  await screen.findByText(change === "start retry" ? "Result A" : "Result E");
   expect(sessions).not.toContain("C");
   expect(sessions).not.toContain("D");
   expect(starts).toHaveLength(1);
