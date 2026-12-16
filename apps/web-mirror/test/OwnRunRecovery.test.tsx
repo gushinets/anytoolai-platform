@@ -149,8 +149,9 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
   }
 
   // Same tab storage, independent visit state. The original component stays mounted in BFCache.
-  function openOtherDocument(original: ReturnType<typeof render>, client: PlatformApiClient) {
+  function openOtherDocument(original: ReturnType<typeof render>, client: PlatformApiClient, afterExit?: () => void) {
     fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
+    afterExit?.();
     original.container.remove();
     const other = render(<Page client={client} />);
     return function back() {
@@ -212,6 +213,46 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     expect(fresh.calls.some(call => call.key === r.START)).toBe(false);
     expect(screen.getByLabelText<HTMLTextAreaElement>(label).value).toBe(scenario.fields[0]![1]);
     expect(readProductDraft(key)).toEqual({ values: input, run: { scenarioSessionId: "session_1", input, startedAtMs } });
+  });
+
+  it.each(["guest", "paid"] as const)("keeps a later run when reset stays unreadable through page exit (%s)", async access => {
+    const { visit, key } = visits(access);
+    const { original, label } = await fillForm(visit(true).client);
+    fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
+    await screen.findByText("New own result.");
+    const removal = blockDraftRemoval(key);
+    const reads = blockDraftReads(key);
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    expect(removal).toHaveBeenCalledWith(key);
+    reads.mockClear();
+    const back = openOtherDocument(original, visit().client, () => {
+      expect(reads).toHaveBeenCalledWith(key);
+      reads.mockRestore();
+      removal.mockRestore();
+    });
+
+    // The paid operation was dismissed independently of its draft.
+    if (access === "guest") await screen.findByText("New own result.");
+    for (const [field, value] of scenario.fields) fireEvent.change(await screen.findByLabelText(field), {
+      target: { value: field === label ? scenario.replacement : value },
+    });
+    const input = readProductDraft(key)!.values;
+    const startedAtMs = submitAt(access === "guest" ? scenario.rewrite : scenario.submit);
+    await screen.findByText("Replacement result.");
+    const run = { scenarioSessionId: "session_2", input, startedAtMs };
+    expect(readProductDraft(key)?.run).toEqual(run);
+    back();
+    const text = "  Updated after Back.  ";
+    fireEvent.change(screen.getByLabelText(label), { target: { value: text } });
+    original.unmount();
+    const fresh = visit();
+    render(<Page client={fresh.client} />);
+    await screen.findByLabelText(label);
+    await act(async () => {});
+    expectOnlyReplacement(fresh.calls, access === "paid" && !!scenario.radio);
+    expect(await screen.findByText("Replacement result.")).toBeTruthy();
+    expect(screen.getByLabelText<HTMLTextAreaElement>(label).value).toBe(text);
+    expect(readProductDraft(key)).toEqual({ values: scenario.expectedValues(text), run });
   });
 
   it.each(["guest", "paid"] as const)("keeps a later edit on Back → regenerate → reload (%s)", async access => {

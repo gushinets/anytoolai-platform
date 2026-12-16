@@ -208,6 +208,40 @@ describe("tab draft storage", () => {
   }
 
   describe.each(["reset", "replace"] as const)("%s", change => {
+    it.each(["original", "new", "legacy", "unknown owner", "unreadable on Back"])(
+      "only retires the original binding after an unreadable exit (%s)", candidate => {
+        saveDraftRun(key, run);
+        const recovery = attemptChange(change, true, true);
+        const reads = blockDraftReads(key);
+        try {
+          reconcileDraft(key, recovery);
+        } finally {
+          reads.mockRestore();
+        }
+        if (candidate === "legacy") {
+          sessionStorage.setItem(key, JSON.stringify({ v: 1, run: later }));
+        } else if (candidate !== "original") {
+          const blocked = candidate === "unknown owner" ? blockDraftReads(`${key}.task`) : undefined;
+          try {
+            saveDraftRun(key, later);
+          } finally {
+            blocked?.mockRestore();
+          }
+        }
+        if (candidate === "unreadable on Back") {
+          const blocked = blockDraftReads(key);
+          try {
+            saveDraftValues(key, "edited", recovery);
+          } finally {
+            blocked.mockRestore();
+          }
+          expect(readProductDraft(key)?.run).toEqual(later);
+          reconcileDraft(key, recovery);
+        } else saveDraftValues(key, "edited", recovery);
+        expect(readProductDraft(key)).toEqual({ values: "edited", run: candidate === "original" ? undefined : later });
+      },
+    );
+
     it.each([
       { unreadable: false, blocked: false },
       { unreadable: false, blocked: true },

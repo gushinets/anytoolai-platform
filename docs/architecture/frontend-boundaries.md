@@ -198,29 +198,29 @@ The shared runtime, not a product, owns the web side of a handoff:
   input and start time alongside the current fields. A different session or the
   loss of the previous session prevents a late response from taking over.
   A first start has no predecessor, so the session ID alone cannot identify a task.
-  When a submission or missed edit survives page exit, it remembers the task ID
-  stored at `<draftKey>.task`, creating one if needed. This single marker holds
-  no form data. New task removes it independently of the draft, replacing it if
-  removal throws. If both mutations fail, the visit retries the reset on the next
-  successful save or page exit. An unresolved reset can follow the page through
-  history only if the visit identified the marker to retire. Ordinary edits leave
-  the marker alone. If a draft or task read throws, the browser retries the read
-  once. A missing or changed marker is definitive. After navigation, a delayed
-  response needs both the same marker and a matching session to update the draft.
-  If either check remains unavailable, the response can display only on that page.
-  Returning through browser history also preserves a later mode selection.
+  The opaque marker at `<draftKey>.task` identifies the current task for that
+  owner, product and mode. Acceptance saves the marker in the optional v1
+  `task` field in the same write as the run. Ordinary edits keep that association.
+  Older drafts without a marker remain readable. The marker contains no user text
+  and cannot by itself restore a run or start a request.
 
-  A reset or replacement stays pending if reading and changing the key both fail. The
-  first reliable read identifies the possible predecessor. A matching accepted replacement
-  stays eligible. At page exit the visit checks unresolved changes across all modes,
-  including inactive ones. Only a missed edit can cause this check to write fields.
-  A successful overwrite or deletion also resolves the pending change.
+  New task and replacement retire the displayed and stored session IDs, except
+  for a replay of the same accepted session. New task removes the marker separately
+  from the draft, replacing it if removal throws. An unreadable, unwritable
+  replacement also ends the old marker. The visit retries a failed marker change
+  on a successful save or at page exit. A thrown read gets one retry.
 
-  If reads still fail at `pagehide`, the pending decision survives. Without an intervening
-  read, v1 cannot distinguish a predecessor from another document's later write. An
-  explicit reset takes priority in that gap. A delayed response cannot safely overwrite
-  an unreadable draft after navigation. If cleanup and all later saves fail before
-  reload, old data can return and newer edits or the guest run can be lost.
+  At page exit the visit checks outstanding work in all modes. If a draft still
+  cannot be read, the old document can retire an unknown session only when it
+  confirmed the old marker was invalidated and the binding carries that exact
+  marker. It cannot discard another task's binding or an untagged binding on Back.
+  A late response needs both the same active marker and a matching predecessor.
+  A missed edit also checks that the stored fields have not changed. Returning
+  through history preserves a later mode selection.
+
+  If cleanup and all later saves fail before reload, old data can return and
+  newer edits or the guest run can be lost. When ownership cannot be established
+  across navigation, the stored run takes priority over an unresolved cleanup.
   User text stays in tab storage, never events, URLs or logs. ProposalAI and all three
   Client Update Writer modes opt in. Handoff attachment takes precedence.
   The last selected draft scenario is stored separately under

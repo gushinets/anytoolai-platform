@@ -414,3 +414,58 @@ The frontend check passed, including 1,703 web tests, 439 client tests, 349
 Atom Lab browser tests, generated API type checks and builds. A concurrent
 repeat of the client tests timed out on the ESLint fixture. The entire package
 passed again in isolation with the original timeout.
+
+## Ownership across navigation
+
+- [x] Reproduce a reset whose draft read and removal fail through page exit, followed by another document's acceptance and a cached edit in all four guest and paid forms.
+- [x] Give each operation a known target. Bound unresolved work to its document and carry only identified ownership across navigation. Keep submitted input separate from editable values.
+- [x] Recheck all 17 review cases and the five acceptance criteria, including unrelated modes, terminal outcomes, paid retries, links and repeated browser reloads.
+
+### Coverage by review round
+
+| Review | Cases | Required behavior on reload |
+| --- | ---: | --- |
+| 1 | 1 | Editing an older page keeps the newer session and its original input. |
+| 2 | 1 | A reset in the active tab still applies when reading and removing the draft both fail. |
+| 3 | 2 | A missed edit reaches the replacement run. Exiting a reset page cannot revoke a later document's run. |
+| 4 | 2 | Delayed acceptance preserves newer fields. Page exit retries a missed edit without a new submission. |
+| 5 | 3 | Regeneration preserves later edits. An undo after a successful retry stays undone. A reset followed by edits supersedes a delayed rewrite. |
+| 6 | 3 | Reset also supersedes a delayed first start. Paid retry requires the original pending key after an uncertain write. A verified accepted session restores the form. |
+| 7 | 3 | A transient task read retries. A failed paid dismissal retries against the same session. A confirmed missing first write allows retry. |
+| 8 | 2 | Dismissal can still identify an accepted operation stored as pending. Clearing a link retries against only the original session. |
+
+The additional history case keeps the read failure active through page exit.
+The next page accepts B in the same mode. On Back, the older page edits its
+reset form. Reload must restore that edit together with B's original input,
+time and result. The guest must poll only B. The paid form must restore its
+fields automatically from the matching binding without another start.
+
+### Acceptance evidence
+
+| Criterion | Check |
+| --- | --- |
+| Transient storage failures | The shared storage and route tests inject removal and write failures, edit, then remount with the same storage before another submission. |
+| Correct fields and network behavior | Chrome checks all four forms after reset and after failed or expired sessions, missing artifacts, unavailable results and invalid results. Reload must restore exact fields and issue no retired session or artifact GET and no start POST. |
+| Valid execution and sibling recovery | Mode round trips preserve sibling drafts. Running and completed sessions retain the submitted input and start time. A deliberate replacement recovers independently. |
+| Controls and persistent failure | The local API, worker, PostgreSQL 18 and deterministic provider exercise guest resets, temporary faults and replacement. Simulated responses cover paid identity and repeatable timing. A blocked guest draft still permits generation. Paid requests require durable recovery before sending. |
+| Existing consumers | ProposalAI and the three Client Update Writer modes are the only opt-ins. Brief Decoder and Acceptance Builder keep their existing behavior. |
+
+### Verification results
+
+On `7ff460ff` all eight new route cases failed. With task ownership recorded on
+the binding, all eight pass. Ten additional storage cases cover reset and
+replacement across page exit with the same, newer, legacy or unreadable binding.
+
+Verified 400 successful Chrome 156 cases, including repetitions, with 100 per
+form. The set includes 40 runs against the local deterministic API and 360 with
+simulated services. The paid cases used a test Portal identity without billing.
+Four timed-out control navigations were repeated. The terminal checks first
+counted Next.js's empty route announcer as an alert. After inspecting it, both
+passes verified that no application alert or nonempty announcement remained.
+
+The frontend check passed lint, types and 439 client tests. One unrelated
+Atom Lab test timed out after 348 passed. That test passed three times with
+the original timeout. The remaining steps passed separately, including 1,721
+web tests, generated API type verification and workspace builds. A separate
+repeat passed all 499 tests across seven recovery suites and all 36 paid
+start tests.

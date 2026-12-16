@@ -906,9 +906,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       // Another document may have selected a different mode while this start was in flight.
       if (!paid && draft.submission?.taskAtExit === undefined) saveProductDraftScenario(productId, scenarioId, draftOwner);
       const sessionId = result.value.scenarioSessionId;
-      const previousId = activeScenarioSessionIdRef.current;
-      saveDraftRun(draft.key, { scenarioSessionId: sessionId, input: activeInputRef.current, startedAtMs }, draft);
-      if (previousId && previousId !== sessionId) draft.retiredIds.add(previousId);
+      saveDraftRun(draft.key, { scenarioSessionId: sessionId, input: activeInputRef.current, startedAtMs }, draft, activeScenarioSessionIdRef.current);
       if (!paid && readProductDraftScenario(productId) === scenarioId && preferSavedOwnRun(productId, draft.key, sessionId)) {
         // Reload follows the accepted own run even while the old result remains on screen.
         if (displayedResult?.attached) callSafely(onAttachEndRef.current);
@@ -1469,8 +1467,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     setValues(definition.emptyValues);
     // A failed deletion must not resurrect the old draft or run during this visit.
     if (draft) {
-      draft.retiredIds.add(phase.scenarioSessionId);
-      clearProductDraft(draft.key, draft);
+      clearProductDraft(draft.key, draft, phase.scenarioSessionId);
     }
     onVisitFormChange?.(draft ? { values: definition.emptyValues, rejectedInput: null } : null);
     setManualDraft(null);
