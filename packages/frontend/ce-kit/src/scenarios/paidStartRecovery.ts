@@ -28,10 +28,10 @@ export function parsePaidStartRecovery(value: unknown): PaidStartRecovery | null
   } };
 }
 
-function decodeRecovery(raw: string | null, productId: string): PaidStartRecovery | null {
+function decodeRecovery(raw: string | null, productId?: string): PaidStartRecovery | null {
   if (!raw) return null;
   const recovery = parsePaidStartRecovery(JSON.parse(raw));
-  if (!recovery || recovery.productId !== productId) throw new Error("paid_recovery_invalid");
+  if (!recovery || (productId !== undefined && recovery.productId !== productId)) throw new Error("paid_recovery_invalid");
   return recovery;
 }
 
@@ -66,45 +66,56 @@ export function forgetPaidStart(
 export class PaidStartRecoveryConflict extends Error {}
 export class PaidStartUnverified extends Error {}
 
-export function persistPaidStartRecovery(persistence: PaidStartPersistence, recovery: PaidStartRecovery, expectedPendingKey?: string): void {
-  if (!persistence.isCurrent() || !samePortalOwner(persistence.owner, recovery.owner)) throw new Error("paid_identity_changed");
+function samePendingRequest(a: ScenarioStartRequest, b: ScenarioStartRequest): boolean {
+  return a.productId === b.productId && a.scenarioId === b.scenarioId && a.frontendId === b.frontendId &&
+    a.sourceFrontendInstanceId === b.sourceFrontendInstanceId && JSON.stringify(a.input) === JSON.stringify(b.input);
+}
+
+type Pending = PaidStartRecovery & { kind: "pending" };
+
+/** Returns false when this session was already confirmed. Prepared starts also verify the frozen request. */
+export function persistPaidStartRecovery(
+  persistence: PaidStartPersistence, recovery: PaidStartRecovery, expected?: string | Pending,
+): boolean {
+  const { storage, owner } = persistence;
+  if (!persistence.isCurrent() || !samePortalOwner(owner, recovery.owner)) throw new PaidStartRecoveryConflict("paid_identity_changed");
   const key = recoveryKey(recovery.productId);
-  const previous = persistence.storage.getItem(key);
-  const current = decodeRecovery(previous, recovery.productId);
-  if (current && !samePortalOwner(current.owner, persistence.owner)) throw new Error("paid_identity_changed");
+  const previous = storage.getItem(key);
+  const current = decodeRecovery(previous);
+  if (current && (current.productId !== recovery.productId || !samePortalOwner(current.owner, owner))) throw new PaidStartRecoveryConflict("paid_identity_changed");
+  if (current?.kind === "accepted" && recovery.kind === "accepted" && current.scenarioId === recovery.scenarioId &&
+      current.scenarioSessionId === recovery.scenarioSessionId) return false;
+  const pending = typeof expected === "object" ? expected : recovery.kind === "pending" ? recovery : undefined;
+  const expectedKey = typeof expected === "object" ? expected.idempotencyKey : expected;
   const pendingKey = current?.kind === "pending" ? current.idempotencyKey : undefined;
-  if ((expectedPendingKey !== undefined && pendingKey !== expectedPendingKey) ||
-    (pendingKey !== undefined && pendingKey !== (recovery.kind === "pending" ? recovery.idempotencyKey : expectedPendingKey))) {
-    throw new PaidStartRecoveryConflict("paid_recovery_pending");
-  }
-  if (current?.kind === "pending" && recovery.kind === "pending" &&
-    (current.scenarioId !== recovery.scenarioId || current.request.frontendId !== recovery.request.frontendId ||
-      current.request.sourceFrontendInstanceId !== recovery.request.sourceFrontendInstanceId ||
-      JSON.stringify(current.request.input) !== JSON.stringify(recovery.request.input))) {
+  if ((expectedKey !== undefined && expectedKey !== pendingKey) ||
+      (pendingKey !== undefined && pendingKey !== (pending?.idempotencyKey ?? expectedKey)) ||
+      (current?.kind === "pending" && pending && !samePendingRequest(current.request, pending.request))) {
     throw new PaidStartRecoveryConflict("paid_recovery_pending");
   }
   const raw = JSON.stringify(recovery);
   try {
-    persistence.storage.setItem(key, raw);
+    storage.setItem(key, raw);
   } catch (error) {
     if (recovery.kind === "pending") {
       // A reported failure alone cannot prove that the pending request was never exposed.
       let unchanged = false;
-      try { unchanged = persistence.storage.getItem(key) === previous; } catch { /* The write is unverified. */ }
+      try { unchanged = storage.getItem(key) === previous; } catch { /* The write is unverified. */ }
       if (!unchanged) throw new PaidStartUnverified("paid_storage_unavailable");
     }
     throw error;
   }
   let stored: string | null;
   try {
-    stored = persistence.storage.getItem(key);
+    stored = storage.getItem(key);
   } catch {
     // An unverified pending request may already be replayable. Never send it here.
     if (recovery.kind === "pending") throw new PaidStartUnverified("paid_storage_unavailable");
-    stored = persistence.storage.getItem(key);
+    stored = storage.getItem(key);
   }
-  if (stored !== raw && stored === previous) throw new Error("paid_storage_unavailable");
+  if (stored === previous && stored !== raw) throw new Error("paid_storage_unavailable");
   if (stored !== raw || !persistence.isCurrent()) throw new PaidStartUnverified("paid_storage_unavailable");
+  return true;
 }
 
 /** Selecting a historical result must not replace an unresolved start's only replay handle. */

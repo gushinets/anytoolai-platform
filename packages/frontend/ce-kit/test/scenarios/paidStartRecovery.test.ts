@@ -343,3 +343,93 @@ describe("paid prepared starts", () => {
     expect(parsePaidStartRecovery(value)).toBeNull();
   });
 });
+
+describe("confirming a paid start after acceptance", () => {
+  const request = { productId: "proposal_ai", scenarioId: scenarios[0], frontendId: "web_mirror", input: { text: "Frozen input" } };
+  const key = `anytoolai.paid_start.v1.${request.productId}`;
+
+  function setup() {
+    const saved = persistence();
+    const handle = prepareScenarioStart(request, saved);
+    const fetchImpl = vi.fn(async () => accepted());
+    const client = new PlatformApiClient({ baseUrl: "https://kernel.invalid", fetchImpl });
+    return { saved, storage: saved.storage, handle, fetchImpl, client };
+  }
+
+  it("supports the existing pending-key transition for direct SDK callers", () => {
+    const saved = persistence();
+    const base = { version: 1, owner, productId: request.productId, scenarioId: request.scenarioId } as const;
+    persistPaidStartRecovery(saved, { ...base, kind: "pending", request, idempotencyKey: "original" });
+    const result = { ...base, kind: "accepted", scenarioSessionId: "session_1" } as const;
+    expect(() => persistPaidStartRecovery(saved, result, "other")).toThrow("paid_recovery_pending");
+    persistPaidStartRecovery(saved, result, "original");
+    expect(readPaidStartRecovery(saved, request.productId)).toEqual(result);
+  });
+
+  it.each(["verification", "silent refusal"])("recovers from failed %s without another POST", async failure => {
+    const { saved, storage, handle, client, fetchImpl } = setup();
+    const onRecoveryAccepted = vi.fn();
+    const write = storage.setItem;
+    const read = storage.getItem;
+    let unreadable = false;
+    const writes = vi.spyOn(storage, "setItem").mockImplementation((name, raw) => {
+      if (parsePaidStartRecovery(JSON.parse(raw))?.kind === "accepted") {
+        if (failure === "silent refusal") return;
+        unreadable = true;
+      }
+      write(name, raw);
+    });
+    storage.getItem = name => {
+      if (unreadable) throw new Error("storage unavailable");
+      return read(name);
+    };
+    expect((await handle.execute(client, { onRecoveryAccepted })).ok).toBe(true);
+    expect(onRecoveryAccepted).not.toHaveBeenCalled();
+    expect(() => handle.confirmRecovery()).toThrow();
+    unreadable = false;
+    writes.mockImplementation(write);
+    writes.mockClear();
+    expect(handle.confirmRecovery()).toBe(true);
+    expect(handle.confirmRecovery()).toBe(true);
+    expect(writes).toHaveBeenCalledTimes(failure === "silent refusal" ? 1 : 0);
+    expect(readPaidStartRecovery(saved, request.productId)).toMatchObject({ kind: "accepted", scenarioSessionId: "session_1" });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it.each(["cleared", "owner", "product", "scenario", "session", "identity"])(
+    "does not reclaim a changed accepted reference (%s)", async change => {
+      const { storage, saved, handle, client } = setup();
+      expect((await handle.execute(client)).ok).toBe(true);
+      const current = readPaidStartRecovery(saved, request.productId);
+      if (current?.kind !== "accepted") throw new Error("Expected an accepted start");
+      if (change === "cleared") storage.removeItem(key);
+      if (change === "owner") storage.setItem(key, JSON.stringify({ ...current, owner: { ...owner, region: "eu" } }));
+      if (change === "product") storage.setItem(key, JSON.stringify({ ...current, productId: "brief_decoder" }));
+      if (change === "scenario") storage.setItem(key, JSON.stringify({ ...current, scenarioId: "proposal_ai.other_v1" }));
+      if (change === "session") storage.setItem(key, JSON.stringify({ ...current, scenarioSessionId: "session_2" }));
+      if (change === "identity") saved.isCurrent = () => false;
+      const stored = storage.getItem(key);
+      expect(handle.confirmRecovery()).toBe(false);
+      expect(storage.getItem(key)).toBe(stored);
+    },
+  );
+
+  it.each(["request", "idempotencyKey"])("preserves a pending start with a different %s", async field => {
+    const { storage, saved, handle, client } = setup();
+    const write = storage.setItem;
+    const writes = vi.spyOn(storage, "setItem").mockImplementation((name, raw) => {
+      if (parsePaidStartRecovery(JSON.parse(raw))?.kind === "accepted") throw new Error("Unavailable");
+      write(name, raw);
+    });
+    expect((await handle.execute(client)).ok).toBe(true);
+    writes.mockRestore();
+    const pending = readPaidStartRecovery(saved, request.productId);
+    if (pending?.kind !== "pending") throw new Error("Expected a pending start");
+    const replacement = field === "request"
+      ? { ...pending, request: { ...request, input: { text: "Changed input" } } }
+      : { ...pending, idempotencyKey: "new_key" };
+    storage.setItem(key, JSON.stringify(replacement));
+    expect(handle.confirmRecovery()).toBe(false);
+    expect(readPaidStartRecovery(saved, request.productId)).toEqual(replacement);
+  });
+});

@@ -6,12 +6,15 @@ import { ErrorState } from "../../components/ErrorState";
 import { useHostT, useProductT } from "../../i18n";
 import { getPaidPersistence } from "../../lib/portalSession";
 import { createSessionDismissals, readAttachmentSelection, type AttachProps } from "./attachSession";
-import { productDraftKey, readProductDraftScenarioChoice, reconcileDraft, saveProductDraftScenario, type DraftRecovery } from "./draftStorage";
+import {
+  createModeChoice, productDraftKey, readProductDraftScenarioChoice, reconcileDraft,
+  retryDraftChanges, scenarioFromChoice, type DraftRecovery,
+} from "./draftStorage";
 import { callSafely } from "./callSafely";
 import styles from "../../components/cardStack.module.css";
 
 type SelectionScenario = { productId: string; scenarioId: string; messageScope: string; draft?: unknown };
-export type VisitDraft = DraftRecovery & { key: string };
+export type VisitDraft = DraftRecovery & { key: string; mode?: ReturnType<typeof createModeChoice>; beforeStart?: () => void };
 
 export function createVisitPaidStart() {
   type Rejection = "definite" | "key-conflict";
@@ -19,9 +22,13 @@ export function createVisitPaidStart() {
   const uncertain = new WeakSet<PreparedScenarioStart>();
   const sessions = new WeakMap<PreparedScenarioStart, string>();
 
-  function releaseRejected(rejection = exposed?.rejection) {
+  function settle(rejection = exposed?.rejection) {
     const start = exposed;
-    if (!start || !rejection || (rejection === "definite" && uncertain.has(start.prepared))) return;
+    if (!start || (rejection === "definite" && uncertain.has(start.prepared))) return;
+    if (!rejection) {
+      if (sessions.has(start.prepared)) callSafely(() => { start.prepared.confirmRecovery(); });
+      return;
+    }
     try {
       start.prepared.forgetRecovery();
       exposed = undefined;
@@ -41,9 +48,9 @@ export function createVisitPaidStart() {
       exposed = undefined;
       return prepared;
     },
-    releaseRejected,
+    releaseRejected: settle,
     leave() {
-      releaseRejected();
+      settle();
       // Another document can replay any pending operation still exposed when this page leaves.
       if (!exposed || sessions.has(exposed.prepared) || uncertain.has(exposed.prepared)) return false;
       uncertain.add(exposed.prepared);
@@ -61,22 +68,30 @@ function useVisitRecovery(client: PlatformApiClient, scenarios: readonly Selecti
   ));
   const [paidStart] = useState(createVisitPaidStart);
   const [, setPaidStartExitCount] = useState(0);
-  const [drafts] = useState(() => {
+  const [{ drafts, choice }] = useState(() => {
     const entries = new Map<string, VisitDraft>();
+    const choice = createModeChoice(scenarios[0].productId, client.portalIdentity?.owner);
+    function beforeStart() {
+      for (const draft of entries.values()) if (draft.binding?.target?.confirm) retryDraftChanges(draft.key, draft);
+      dismissals.flush();
+    }
     for (const { productId, scenarioId, messageScope, draft } of scenarios) {
       if (!draft) continue;
       const key = productDraftKey(productId, messageScope, client.portalIdentity?.owner);
-      entries.set(scenarioId, { key });
+      entries.set(scenarioId, { key, mode: choice, beforeStart });
     }
-    return entries;
+    return { drafts: entries, choice };
   });
 
   useEffect(() => {
     function reconcile() {
       if (client.portalIdentity && !client.portalIdentity.isCurrent()) return false;
-      dismissals.flush();
+      // On a hard navigation pagehide is the final chance to bind the confirmed session.
+      const exposed = paidStart.leave();
+      choice.retry(true);
       for (const draft of drafts.values()) reconcileDraft(draft.key, draft);
-      return paidStart.leave();
+      dismissals.flush();
+      return exposed;
     }
     function onPageHide() {
       if (reconcile()) setPaidStartExitCount(count => count + 1);
@@ -87,7 +102,7 @@ function useVisitRecovery(client: PlatformApiClient, scenarios: readonly Selecti
       // The All tools link leaves the product without unloading the document.
       reconcile();
     };
-  }, [client, drafts, dismissals, paidStart]);
+  }, [client, drafts, dismissals, paidStart, choice]);
   return { drafts, dismissals, paidStart };
 }
 
@@ -122,7 +137,8 @@ export function useProductSelection(client: PlatformApiClient, scenarios: readon
     if (!current()) return;
     const owner = client.portalIdentity?.owner;
     const savedChoice = readProductDraftScenarioChoice(productId, owner);
-    const saved = scenarios.find((s) => s.draft && s.scenarioId === savedChoice);
+    const savedId = scenarioFromChoice(savedChoice);
+    const saved = scenarios.find((s) => s.draft && s.scenarioId === savedId);
     const linkedId = attachFromUrl && !discardedRef.current ? attachSessionId : undefined;
     const readRemembered = () => discardedRef.current ? null : readAttachmentSelection(productId);
     const remembered = linkedId ? null : readRemembered();
@@ -181,11 +197,7 @@ export function useProductSelection(client: PlatformApiClient, scenarios: readon
         const session = await load(linkedId);
         if (!session || !current()) return;
         if (savedChoice !== undefined && readProductDraftScenarioChoice(productId, owner) === savedChoice) {
-          const rememberMode = () => {
-            if (scenarios.find((s) => s.scenarioId === session.scenarioId)?.draft) {
-              saveProductDraftScenario(productId, session.scenarioId, owner);
-            }
-          };
+          const rememberMode = () => drafts.get(session.scenarioId)?.mode?.select(session.scenarioId);
           if (attach.onAttachResolved) callSafely(() => attach.onAttachResolved?.(linkedId, rememberMode));
           else rememberMode();
         }
@@ -232,14 +244,13 @@ export function useProductSelection(client: PlatformApiClient, scenarios: readon
     }
     void resolve();
     return () => controller.abort();
-  }, [client, attachSessionId, attachFromUrl, attempt, dismissals]);
+  }, [client, attachSessionId, attachFromUrl, attempt, dismissals, drafts]);
 
   function selectForm(scenarioId: string) {
     if (client.portalIdentity && !client.portalIdentity.isCurrent()) return;
     paidStart.releaseRejected();
     controllerRef.current?.abort();
-    const scenario = latest.current.scenarios.find((s) => s.scenarioId === scenarioId)!;
-    if (scenario.draft) saveProductDraftScenario(scenario.productId, scenarioId, client.portalIdentity?.owner);
+    drafts.get(scenarioId)?.mode?.select(scenarioId);
     // A protected running operation may have temporarily hidden an older explicit result.
     // Choosing a form now also leaves that old choice; background accepted sessions stay recoverable.
     if (client.portalIdentity) dismissals.leaveChoice();

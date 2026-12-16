@@ -18,7 +18,7 @@ export type PreparedScenarioStartExecuteOptions = Pick<
   onRecoveryPersisted?: () => void;
   /** The pending write may be visible to another document, even though this attempt cannot send. */
   onRecoveryUnverified?: () => void;
-  /** Only the response that committed the pending-to-accepted transition can bind a paid draft. */
+  /** Called when this response commits the pending-to-accepted transition. */
   onRecoveryAccepted?: () => void;
 };
 
@@ -34,6 +34,8 @@ export type PreparedScenarioStartExecuteOptions = Pick<
 export type PreparedScenarioStart = {
   /** Forget only this operation after a definitive outcome; unresolved sends must retain recovery. */
   readonly forgetRecovery: () => void;
+  /** Confirm the accepted recovery in storage. Throws if storage is unavailable. */
+  readonly confirmRecovery: () => boolean;
   execute(
     client: PlatformApiClient,
     options?: PreparedScenarioStartExecuteOptions,
@@ -56,6 +58,10 @@ function prepareWithKey(request: ScenarioStartRequest, restoredKey: string | und
   const idempotencyKey = restoredKey ?? generateIdempotencyKey();
   let expectedPendingKey = restoredKey;
   const frozenRequest = structuredClone(request);
+  const pendingRecovery = persistence && {
+    version: 1, kind: "pending", owner: { ...persistence.owner }, productId: frozenRequest.productId,
+    scenarioId: frozenRequest.scenarioId, idempotencyKey, request: frozenRequest,
+  } as const;
   let acceptedSessionId: string | undefined;
   // Snapshotted once, here, rather than read from `request` inside `execute()`: a retry must
   // resend exactly the same payload as the original submission even if the caller mutates (or
@@ -71,7 +77,20 @@ function prepareWithKey(request: ScenarioStartRequest, restoredKey: string | und
   };
   const compatibleBody = compatibleInput ? { ...body, input: structuredClone(compatibleInput) } : undefined;
 
+  function confirm() {
+    if (!persistence || !pendingRecovery || !acceptedSessionId) return false;
+    try {
+      const committed = persistPaidStartRecovery(persistence, { version: 1, kind: "accepted", owner: pendingRecovery.owner,
+        productId: frozenRequest.productId, scenarioId: frozenRequest.scenarioId, scenarioSessionId: acceptedSessionId }, pendingRecovery);
+      return committed ? "committed" : "confirmed";
+    } catch (error) {
+      if (error instanceof PaidStartRecoveryConflict) return false;
+      throw error;
+    }
+  }
+
   return {
+    confirmRecovery: () => Boolean(confirm()),
     forgetRecovery() {
       if (persistence && forgetPaidStart(persistence, {
         productId: frozenRequest.productId, scenarioId: frozenRequest.scenarioId, idempotencyKey, scenarioSessionId: acceptedSessionId,
@@ -83,11 +102,10 @@ function prepareWithKey(request: ScenarioStartRequest, restoredKey: string | und
       if (client.portalIdentity && (!persistence || !samePortalOwner(client.portalIdentity.owner, persistence.owner))) {
         return { ok: false, error: { type: "local_error", code: "paid_storage_unavailable" } };
       }
-      if (persistence) {
+      if (persistence && pendingRecovery) {
         if (!persistence.isCurrent()) return { ok: false, error: { type: "aborted" } };
         try {
-          persistPaidStartRecovery(persistence, { version: 1, kind: "pending", owner: persistence.owner,
-            productId: frozenRequest.productId, scenarioId: frozenRequest.scenarioId, idempotencyKey, request: frozenRequest }, expectedPendingKey);
+          persistPaidStartRecovery(persistence, pendingRecovery, expectedPendingKey);
           expectedPendingKey = idempotencyKey;
         } catch (error) {
           if (error instanceof PaidStartUnverified) {
@@ -120,17 +138,17 @@ function prepareWithKey(request: ScenarioStartRequest, restoredKey: string | und
         }
       }
       if (persistence && !persistence.isCurrent()) return { ok: false, error: { type: "aborted" } };
-      if (persistence && result.ok) {
+      if (persistence && pendingRecovery && result.ok) {
         acceptedSessionId = result.value.scenarioSessionId;
+        let committed: boolean;
         try {
-          persistPaidStartRecovery(persistence, { version: 1, kind: "accepted", owner: persistence.owner,
-            productId: frozenRequest.productId, scenarioId: frozenRequest.scenarioId, scenarioSessionId: result.value.scenarioSessionId }, idempotencyKey);
+          committed = confirm() === "committed";
         } catch {
           // Acceptance already happened. Retain the current descriptor if storage failed or
           // a newer operation owns it; this response still opens its accepted result.
           return result;
         }
-        options?.onRecoveryAccepted?.();
+        if (committed) options?.onRecoveryAccepted?.();
       }
       return result;
     },

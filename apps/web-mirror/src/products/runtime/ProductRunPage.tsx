@@ -37,10 +37,10 @@ import { LanguageSwitcher, PORTAL_ACCOUNT_PRODUCTS_TITLES, useHostT, useProductT
 import { getClientStorage } from "./clientStorage";
 import { getPaidPersistence } from "../../lib/portalSession";
 import { webBaseUrlFromProductLocation } from "../../lib/hostUrls";
-import { preferSavedOwnRun, readActiveAttachSession, type AttachProps } from "./attachSession";
+import { readActiveAttachSession, type AttachProps } from "./attachSession";
 import {
-  beginDraftSubmission, clearProductDraft, observeDraft, readProductDraft, readProductDraftScenario, removeDraftRun,
-  retryDraftChanges, saveDraftRun, saveDraftValues, saveProductDraftScenario,
+  beginDraftSubmission, clearProductDraft, observeDraft, readProductDraft, removeDraftRun,
+  retryDraftChanges, saveDraftRun, saveDraftValues,
 } from "./draftStorage";
 import { callSafely } from "./callSafely";
 import { ProductSelectionStatus, useProductSelection, type ProductSelection, type VisitDraft, type VisitPaidStart } from "./useProductSelection";
@@ -340,7 +340,6 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   const attachSessionId = selection.kind === "session" ? selection.sessionId : undefined;
   const { Fields, Result } = definition;
   const paid = client.portalIdentity !== undefined;
-  const draftOwner = client.portalIdentity?.owner;
   const [paidPersistence] = useState(() => getPaidPersistence(client));
   const [recoveryState] = useState(() => {
     try {
@@ -458,13 +457,14 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   const explicitPaidStartRef = useRef<PreparedScenarioStart | null>(null);
   const previousDisplayedRef = useRef(displayedResult);
   useEffect(() => {
-    // Guest forms without a stored draft can close the result they replaced at commit.
-    if (!paid && !draft && previousDisplayedRef.current?.attached && displayedResult && !displayedResult.attached &&
-      guestChoiceRef.current !== undefined && readActiveAttachSession(definition.productId) === guestChoiceRef.current) {
-      callSafely(onAttachEndRef.current);
+    if (!paid && previousDisplayedRef.current?.attached && displayedResult && !displayedResult.attached) {
+      if (draft) dismissals?.flush();
+      else if (guestChoiceRef.current !== undefined && readActiveAttachSession(definition.productId) === guestChoiceRef.current) {
+        callSafely(onAttachEndRef.current);
+      }
     }
     previousDisplayedRef.current = displayedResult;
-  }, [definition.productId, displayedResult, draft, onAttachEndRef, paid]);
+  }, [definition.productId, displayedResult, dismissals, draft, onAttachEndRef, paid]);
   useEffect(() => {
     if (phase.kind === "paid-access-denied" || (phase.kind === "retryable-error" && phase.reason === "paidAccessUnavailable")) {
       resultHeadingRef.current?.focus();
@@ -609,6 +609,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     }
   }, [definition]);
   function retireDraftRun(sessionId: string) {
+    if (draft && !paid && !attachActiveRef.current) callSafely(onAttachEndRef.current);
     if (draft) removeDraftRun(draft.key, sessionId, draft);
   }
 
@@ -799,7 +800,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     const controller = controllerRef.current;
     const submittedInput = activeInputRef.current;
     const guestChoice = guestChoiceRef.current;
-    let canBindDraft = !paid;
+    let verified = false;
     const rememberPrepared = () => paidStart.expose(prepared);
     const startOptions = {
       signal: controller?.signal, timeoutMs: START_TIMEOUT_MS,
@@ -811,7 +812,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
         dismissals?.leaveChoice(true);
       },
       onRecoveryUnverified: rememberPrepared,
-      onRecoveryAccepted: () => { canBindDraft = true; },
+      onRecoveryAccepted: () => { verified = true; },
     };
     let result = await prepared.execute(client, startOptions);
     // One automatic retry of an ambiguous failure (network, timeout, 5xx). It reuses the prepared
@@ -908,14 +909,14 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       return;
     }
     startedSessions.set(prepared, result.value.scenarioSessionId);
-    if (draft && canBindDraft) {
+    if (draft) {
+      draft.mode?.retry();
       const sessionId = result.value.scenarioSessionId;
-      saveDraftRun(draft.key, { scenarioSessionId: sessionId, input: submittedInput, startedAtMs }, draft, paid ? undefined : () => {
-        if (readProductDraftScenario(productId) === scenarioId && preferSavedOwnRun(productId, draft.key, sessionId, guestChoice)) {
-          if (displayedResult?.attached) callSafely(() => onAttachEnd?.(displayedResult.scenarioSessionId));
-        }
-      });
-    } else if (draft) retryDraftChanges(draft.key, draft);
+      const select = () => dismissals?.replace(draft.key, sessionId, guestChoice,
+        () => draft.mode?.isSelected(scenarioId), () => callSafely(onAttachEndRef.current));
+      saveDraftRun(draft.key, { scenarioSessionId: sessionId, input: submittedInput, startedAtMs }, draft,
+        paid ? undefined : select, paid ? { confirm: prepared.confirmRecovery, verified } : undefined);
+    }
     setPhase({ kind: "running", scenarioSessionId: result.value.scenarioSessionId });
     void runPoll(result.value.scenarioSessionId);
   }
@@ -1279,7 +1280,8 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       return;
     }
     paidStart.releaseRejected();
-    if (draft && selectOwnStart) saveProductDraftScenario(productId, scenarioId, draftOwner);
+    draft?.beforeStart?.();
+    if (selectOwnStart) draft?.mode?.select(scenarioId);
     if (reusesStart) {
       activeInputRef.current = pendingStart.input;
       beginStart(pendingStart.prepared);
@@ -1466,8 +1468,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     activeScenarioSessionIdRef.current = null;
     activeInputRef.current = null;
     attachActiveRef.current = false;
-    if (displayedResult?.attached) {
-      // Leaving the attached result itself ("New task" after an own run says nothing about an attach).
+    if (displayedResult?.attached || (draft && !paid)) {
       callSafely(onAttachEndRef.current);
     }
     if (paid) dismissals?.leaveChoice();
@@ -1500,12 +1501,9 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     setValues(next);
     onVisitFormChange?.({ values: next });
     paidStart.releaseRejected();
+    draft?.mode?.select(scenarioId);
+    if (draft) saveDraftValues(draft.key, next, draft);
     dismissals?.flush();
-    if (draft) {
-      // Saving the draft can confirm an earlier guest binding and immediately select it.
-      saveProductDraftScenario(productId, scenarioId, draftOwner);
-      saveDraftValues(draft.key, next, draft);
-    }
     // Previously invalid fields stay live after correction, until New task resets the form.
     setFieldErrors(liveFieldErrors(next));
   }
@@ -1550,7 +1548,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
             onVisitFormChange?.({ values: manualDraft });
             setFieldErrors(liveFieldErrors(manualDraft));
             setManualDraft(null);
-            if (draft) saveProductDraftScenario(productId, scenarioId, draftOwner);
+            draft?.mode?.select(scenarioId);
           }}>{th("workspace.restoreDraft")}</Button>
         ) : null}
         <Fields values={values} errors={fieldErrors} disabled={locked || identityUnavailable || recoveryOnly} onChange={updateField} />

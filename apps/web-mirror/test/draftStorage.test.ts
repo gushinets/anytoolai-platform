@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  beginDraftSubmission, clearProductDraft, observeDraft, productDraftKey, readProductDraft, readProductDraftScenario,
+  beginDraftSubmission, clearProductDraft, createModeChoice, observeDraft, productDraftKey, readProductDraft, readProductDraftScenario,
   reconcileDraft, removeDraftRun, retryDraftChanges, saveDraftRun, saveDraftValues, saveProductDraftScenario, type DraftRecovery,
 } from "../src/products/runtime/draftStorage";
 import { blockDraftReads, blockDraftRemoval, blockDraftWrites } from "./support/draftRecovery";
@@ -573,6 +573,36 @@ describe("tab draft storage", () => {
     expect(readProductDraftScenario("client_update_writer")).toBe("client_update_writer.reply_draft_v1");
     expect(readProductDraftScenario("proposal_ai")).toBe("proposal_ai.generate_v1");
   });
+
+  it("recognizes an already selected mode while only the revision write is blocked", () => {
+    const product = "client_update_writer";
+    const reply = "client_update_writer.reply_draft_v1";
+    const choice = createModeChoice(product);
+    choice.select(reply);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("Full"); });
+    choice.select(reply);
+    expect(choice.isSelected(reply)).toBe(true);
+    choice.select("client_update_writer.update_v1");
+    expect(choice.isSelected("client_update_writer.update_v1")).toBeUndefined();
+  });
+
+  it.each([undefined, { tenantId: "anytoolai", region: "ru", userId: "11111111-1111-1111-1111-111111111111" }])(
+    "reads a legacy mode and preserves a later explicit choice after a failed save (owner=%j)", owner => {
+      const product = "client_update_writer";
+      const reply = "client_update_writer.reply_draft_v1";
+      const key = owner
+        ? `anytoolai.paid_draft.v1.${JSON.stringify([owner.tenantId, owner.region, owner.userId])}.scenario.${product}`
+        : `anytoolai.product_draft_scenario.${product}`;
+      sessionStorage.setItem(key, reply);
+      expect(readProductDraftScenario(product, owner)).toBe(reply);
+      const earlier = createModeChoice(product, owner);
+      vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => { throw new Error("Full"); });
+      earlier.select("client_update_writer.update_v1");
+      createModeChoice(product, owner).select(reply);
+      earlier.retry();
+      expect(readProductDraftScenario(product, owner)).toBe(reply);
+    },
+  );
 
   it("retries a transient read of an unsent draft and its selected scenario", () => {
     const productId = "client_update_writer";

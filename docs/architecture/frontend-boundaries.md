@@ -215,18 +215,25 @@ The shared runtime, not a product, owns the web side of a handoff:
   User text stays in tab storage, never events, URLs or logs. ProposalAI and all three
   Client Update Writer modes opt in. Handoff attachment takes precedence.
   The last selected draft scenario is stored separately under
-  `anytoolai.product_draft_scenario.<productId>`. Multi-mode pages resolve it against their current
-  opt-in definitions before mounting a form, so reload opens the correct mode without briefly
-  polling another mode's saved run. Explicit mode selection, field edits, own starts and verified
-  result links remember that scenario; background restoration does not replace it. New task clears
-  the current mode's fields/run and retains the mode selection; other modes keep separate drafts.
+  `anytoolai.product_draft_scenario.<productId>`. The value is `scenarioId|revision`.
+  Readers also accept a plain scenario ID from older clients. On rollback an older
+  client can open the default mode until the user selects the saved mode again.
+  The fields remain under their original keys.
+  Multi-mode pages validate the scenario against current opt-in definitions before
+  mounting a form. Explicit mode selection, field edits, own starts and verified
+  links each record a new revision. A missed save can be retried on acceptance
+  or exit. A later selection wins even if the person chose the same mode again.
+  New task clears only the current mode's fields and run, retaining the selected mode.
 - Once an own start and its scenario selection are confirmed saved, the per-product attachment
   entry records a preferred own-run reference (draft key and session id). The route lets draft
   recovery resume that run immediately, including while an old attached result is still displayed.
   Until the binding is saved the previous attachment is still recoverable. A delayed
-  save follows the same rule as an immediate save. A newer explicit selection or
-  a different selected mode keeps priority. Only the replaced attachment reference
-  is retired. Other pending attachments remain fallbacks. A late
+  save follows the same rule as an immediate save. A guest replacement retires
+  the old attachment and selects the saved draft in a single attachment write.
+  Each explicit link selection has a revision so a missed verification can be
+  retried without clearing a later selection of the same session. Once the draft
+  wins or a newer selection takes precedence, the original link leaves the URL.
+  Other pending attachments remain fallbacks. A late
   background Accept cannot replace the preferred own run, while an explicit attachment open can.
   Clearing or losing the referenced saved run releases its priority over remaining attachments.
 - The web host owns the configured Portal consumer audience. Next derives public
@@ -272,10 +279,12 @@ The shared runtime, not a product, owns the web side of a handoff:
   shared key, even if it arrives before the other document's successful response.
   The original page can retry that operation with the submitted input while
   preserving later field edits. A proven key conflict still ends that request.
-  After acceptance, a thrown verification read gets one
-  more read without rewriting the record or repeating the request. Binding the
-  draft requires the current identity and an exact match of the accepted record,
-  including owner, product, scenario and session.
+  After acceptance, a thrown verification read gets one more read. If verification
+  still fails, the visit can confirm the operation on edit, submission or exit
+  without another POST. It can finish a pending write only for the same key and
+  frozen request. Binding the draft requires a current identity and an exact match
+  of owner, product, scenario and accepted session. On page exit the visit settles
+  the operation before saving the drafts, including when no component unmount follows.
   If another document already replayed the request and chose New task, an older
   response can still display locally without recreating either recovery record.
   Unbound/older drafts offer an explicit Restore saved

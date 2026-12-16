@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from "react";
+import { generateIdempotencyKey } from "@anytoolai/ce-kit";
 import { ATTACH_SESSION_PARAM } from "../../lib/hostUrls";
-import { readProductDraft } from "./draftStorage";
+import { readProductDraft, storedRunId } from "./draftStorage";
 
 const storageKey = (productId: string) => `anytoolai.attach_session.${productId}`;
 
@@ -10,9 +11,10 @@ type StoredAttach = {
   id?: string;
   rank: number;
   active?: string;
+  revision?: string;
   draft?: { key: string; scenarioSessionId: string };
 };
-type AttachmentTarget = { role: "active" | "fallback"; id: string };
+type AttachmentTarget = { role: "active" | "fallback"; id: string; revision?: string };
 
 /**
  * An ISO timestamp as a rank in microseconds; anything unparseable ranks lowest. The backend stamps
@@ -47,7 +49,7 @@ function storedEntry(productId: string): StoredAttach | undefined {
     if (typeof parsed !== "object" || parsed === null) {
       return undefined;
     }
-    const { id, rank, active, draft } = parsed as { id?: unknown; rank?: unknown; active?: unknown; draft?: unknown };
+    const { id, rank, active, revision, draft } = parsed as { id?: unknown; rank?: unknown; active?: unknown; revision?: unknown; draft?: unknown };
     let ownRun: StoredAttach["draft"];
     if (typeof draft === "object" && draft !== null) {
       const value = draft as { key?: unknown; scenarioSessionId?: unknown };
@@ -61,6 +63,7 @@ function storedEntry(productId: string): StoredAttach | undefined {
       id: typeof id === "string" ? id : undefined,
       rank: typeof rank === "number" ? rank : 0,
       active: typeof active === "string" ? active : undefined,
+      revision: typeof revision === "string" ? revision : undefined,
       draft: ownRun,
     };
   } catch {
@@ -89,7 +92,7 @@ function writeEntry(productId: string, entry: StoredAttach): boolean | undefined
 
 function targetOf(entry?: StoredAttach | null, id = entry?.active ?? entry?.id): AttachmentTarget | undefined {
   if (id === undefined) return undefined;
-  if (entry?.active === id) return { role: "active", id };
+  if (entry?.active === id) return { role: "active", id, revision: entry.revision };
   if (entry?.id === id) return { role: "fallback", id };
   return undefined;
 }
@@ -110,11 +113,11 @@ export function readAttachSessionId(productId: string): string | undefined {
 
 /** Only explicit selection competes with a guest run. Background handoffs can update the fallback. */
 export function readActiveAttachSession(productId: string): string | null | undefined {
-  return activeOf(readEntry(productId));
+  return activeOf(readEntry(productId, true));
 }
 
 function activeOf(entry: StoredAttach | null | undefined) {
-  return entry === undefined ? undefined : entry?.active ?? null;
+  return entry === undefined ? undefined : entry?.revision ?? entry?.active ?? null;
 }
 
 function readForChoice(productId: string, expected: string | null | undefined) {
@@ -122,14 +125,35 @@ function readForChoice(productId: string, expected: string | null | undefined) {
   return activeOf(entry) === expected ? entry : undefined;
 }
 
-/** Select only a persisted own run; keep other accepted attachments as fallbacks. */
+function withoutAttachment(current: StoredAttach, id?: string): StoredAttach {
+  const next = { ...current };
+  if (current.active === id) {
+    delete next.active;
+    delete next.revision;
+  }
+  if (current.id === id) {
+    delete next.id;
+    next.rank = 0;
+  }
+  return next;
+}
+
 export function preferSavedOwnRun(
   productId: string, key: string, scenarioSessionId: string, activeChoice: string | null | undefined,
-): boolean {
-  if (readProductDraft(key)?.run?.scenarioSessionId !== scenarioSessionId) return false;
-  const current = readForChoice(productId, activeChoice);
-  return current !== undefined &&
-    writeEntry(productId, { ...current, rank: current?.rank ?? 0, draft: { key, scenarioSessionId } }) === true;
+  replaced?: AttachmentTarget,
+): boolean | undefined {
+  const saved = storedRunId(key);
+  const current = readEntry(productId);
+  if (saved === undefined || current === undefined) return undefined;
+  if (saved !== scenarioSessionId) return false;
+  if (!current?.active && current?.draft?.key === key && current.draft.scenarioSessionId === scenarioSessionId) return true;
+  // Reads may stay blocked through submission. Only the exact revision written by
+  // this visit can stand in for the missing observation, even for the same ID.
+  const active = activeOf(current);
+  if (active !== activeChoice && active !== replaced?.revision) return false;
+  const next = withoutAttachment(current ?? { rank: 0 }, current?.active ?? replaced?.id);
+  next.draft = { key, scenarioSessionId };
+  return writeEntry(productId, next) === true ? true : undefined;
 }
 
 /**
@@ -159,29 +183,24 @@ export function chooseAttachSession(productId: string, scenarioSessionId: string
   return current !== undefined && writeActive(productId, scenarioSessionId, toRank(timestamp), current) === true;
 }
 
-function writeActive(productId: string, scenarioSessionId: string, rank: number, current: StoredAttach | null) {
+function writeActive(productId: string, scenarioSessionId: string, rank: number, current: StoredAttach | null, revision = generateIdempotencyKey()) {
   const newest = current?.id === undefined || rank > current.rank ? { id: scenarioSessionId, rank } : { id: current.id, rank: current.rank };
-  return writeEntry(productId, { ...newest, active: scenarioSessionId });
+  return writeEntry(productId, { ...newest, active: scenarioSessionId, revision });
 }
 
 /** Remove only this reference. A later selection or background handoff survives. */
-function forgetAttachment(productId: string, { role, id }: AttachmentTarget): void {
+function forgetAttachment(productId: string, target: AttachmentTarget): void {
   const current = storedEntry(productId);
-  if (!current || targetOf(current, id)?.role !== role) return;
-  const next = { ...current };
-  if (role === "active") next.active = undefined;
-  if (current.id === id) {
-    next.id = undefined;
-    next.rank = 0;
-  }
-  if (writeEntry(productId, next) !== true) throw new Error("attachment_storage_unavailable");
+  const actual = targetOf(current, target.id);
+  if (!current || actual?.role !== target.role || actual.revision !== target.revision) return;
+  if (writeEntry(productId, withoutAttachment(current, target.id)) !== true) throw new Error("attachment_storage_unavailable");
 }
 
 /** Keep the original guarded removal while the outcome still belongs to this visit. */
 export function createSessionDismissals(productId: string, linkedId?: string) {
   const pending = new Set<() => void>();
   const entry = readEntry(productId);
-  let priorChoice = activeOf(entry);
+  let prior = entry;
   let observed = targetOf(entry, linkedId);
   let canObserveLink = linkedId !== undefined && entry === undefined;
   function dismiss(remove: () => void) {
@@ -194,8 +213,10 @@ export function createSessionDismissals(productId: string, linkedId?: string) {
   }
   function removeAttachment(target: AttachmentTarget) {
     if (observed?.id === target.id && observed.role === target.role) observed = undefined;
-    if (priorChoice === target.id && target.role === "active") priorChoice = null;
-    dismiss(() => forgetAttachment(productId, target));
+    dismiss(() => {
+      forgetAttachment(productId, target);
+      if (prior?.active === target.id && prior.revision === target.revision) prior = null;
+    });
   }
   return {
     dismiss,
@@ -203,29 +224,45 @@ export function createSessionDismissals(productId: string, linkedId?: string) {
       if (!canObserveLink) return;
       canObserveLink = false;
       const current = readEntry(productId, true);
-      priorChoice = activeOf(current);
+      prior = current;
       observed = targetOf(current, linkedId);
     },
     observeAttachment(target: AttachmentTarget | null | undefined) {
       if (target !== undefined) observed = target ?? undefined;
     },
     confirmLink(id: string, rememberMode?: () => void) {
-      const current = readForChoice(productId, priorChoice);
+      const current = readForChoice(productId, activeOf(prior));
       if (id !== linkedId || current === undefined) return false;
       rememberMode?.();
-      const verified = writeActive(productId, id, 0, current);
+      const revision = generateIdempotencyKey();
+      const verified = writeActive(productId, id, 0, current, revision);
       // If the read-back failed, this visit can still close C if C actually took this role.
-      if (verified !== false) observed = { role: "active", id };
-      if (verified === true) priorChoice = id;
+      if (verified !== false) observed = { role: "active", id, revision };
+      if (verified === true) prior = { active: id, revision, rank: 0 };
       return verified === true;
     },
     attachment(id: string) {
       if (observed?.id === id) removeAttachment(observed);
     },
     leaveChoice(fromNewStart = false) {
-      if (typeof priorChoice === "string" && (fromNewStart || linkedId === undefined || linkedId === priorChoice)) {
-        removeAttachment({ role: "active", id: priorChoice });
+      if (prior?.active && (fromNewStart || linkedId === undefined || linkedId === prior.active)) {
+        removeAttachment({ role: "active", id: prior.active, revision: prior.revision });
       }
+    },
+    replace(
+      key: string, id: string, expected: string | null | undefined,
+      isSelected: () => boolean | undefined, finish: () => void,
+    ) {
+      const replaced = observed;
+      const choice = expected === undefined ? activeOf(prior) : expected;
+      dismiss(() => {
+        const selected = isSelected() && preferSavedOwnRun(productId, key, id, choice, replaced);
+        if (selected === undefined) throw new Error("attachment_storage_unavailable");
+        if (selected) prior = null;
+        // A newer choice also supersedes this page's URL. Never delete its attachment.
+        observed = undefined;
+        finish();
+      });
     },
     flush() {
       canObserveLink = false;

@@ -19,6 +19,7 @@ type BindingTarget = {
   basis?: Basis;
   run?: StoredRun;
   onSaved?: () => void;
+  confirm?: () => boolean;
 };
 
 type BindingChange = { reset?: Reset; target?: BindingTarget };
@@ -55,9 +56,13 @@ function scenarioKey(productId: string, owner?: PortalOwner): string {
   return owner ? `${paidDraftScope(owner)}.scenario.${productId}` : `anytoolai.product_draft_scenario.${productId}`;
 }
 
-/** The caller validates the saved scenario against its current opt-in definitions. */
+/** Older choices contain only the ID. Compare the full value to detect a later re-selection. */
+export function scenarioFromChoice(choice: string | null | undefined): string | undefined {
+  return choice?.split("|", 1)[0];
+}
+
 export function readProductDraftScenario(productId: string, owner?: PortalOwner): string | undefined {
-  return readProductDraftScenarioChoice(productId, owner) ?? undefined;
+  return scenarioFromChoice(readProductDraftScenarioChoice(productId, owner));
 }
 
 /** Null is a saved absence. Undefined means the selection could not be read. */
@@ -66,12 +71,49 @@ export function readProductDraftScenarioChoice(productId: string, owner?: Portal
   return raw === UNAVAILABLE ? undefined : raw;
 }
 
-export function saveProductDraftScenario(productId: string, scenarioId: string, owner?: PortalOwner): void {
+export function saveProductDraftScenario(productId: string, scenarioId: string, owner?: PortalOwner): boolean {
+  const serialized = scenarioId + "|" + generateIdempotencyKey();
   try {
-    window.sessionStorage.setItem(scenarioKey(productId, owner), scenarioId);
+    window.sessionStorage.setItem(scenarioKey(productId, owner), serialized);
+    return readProductDraftScenarioChoice(productId, owner) === serialized;
   } catch {
-    // Storage unavailable or full: the selected mode does not survive a reload.
+    return false;
   }
+}
+
+/** A delayed save can only replace the selection observed before the failed write. */
+export function createModeChoice(productId: string, owner?: PortalOwner) {
+  const read = () => readProductDraftScenarioChoice(productId, owner);
+  let before = read();
+  let pending: string | undefined;
+  function select(id: string) {
+    const current = read();
+    if (current !== undefined) before = current;
+    pending = saveProductDraftScenario(productId, id, owner) ? undefined : id;
+    if (!pending) before = read();
+  }
+  function retry(leaving = false) {
+    if (!pending) return;
+    const current = read();
+    if (current === undefined) {
+      if (leaving && before === undefined) pending = undefined;
+    } else if (before === undefined || current === before) select(pending);
+    else pending = undefined;
+  }
+  function isSelected(id: string) {
+    const current = read();
+    if (scenarioFromChoice(current) === id) return true;
+    // A missed write can leave the previous mode in storage. A different revision
+    // means the person made another choice and the old link may be retired.
+    if (current === undefined || (pending === id && current === before)) return undefined;
+    return false;
+  }
+  return { select, retry, isSelected };
+}
+
+export function storedRunId(key: string) {
+  const current = read(key);
+  return current === UNAVAILABLE ? undefined : current.run?.scenarioSessionId ?? null;
 }
 
 function nonemptyString(value: unknown): string | undefined {
@@ -159,7 +201,7 @@ function readDraft(key: string, recovery?: DraftRecovery): ResolvedDraft {
 }
 
 /** Apply the same changes when projecting the form and when preparing a storage write. */
-function applyChanges(draft: ResolvedDraft, changes: DraftChanges) {
+function applyChanges(draft: ResolvedDraft, changes: DraftChanges, confirmed = false) {
   const { reset } = draft;
   const base = draft.base === UNAVAILABLE ? {} : draft.base;
   const now = stampOf(base);
@@ -177,7 +219,7 @@ function applyChanges(draft: ResolvedDraft, changes: DraftChanges) {
     next.values = edit.values;
     next.fieldsVersion = edit.version;
   }
-  if (keepTarget && next.run?.scenarioSessionId !== target.run?.scenarioSessionId) next.run = target.run;
+  if (keepTarget && (!target.confirm || confirmed) && next.run?.scenarioSessionId !== target.run?.scenarioSessionId) next.run = target.run;
   return {
     base, next, edit, reset,
     target: keepTarget && targetBasis ? { ...target, basis: knownBasis(targetBasis, now) } : keepTarget ? target : undefined,
@@ -220,10 +262,18 @@ function persist(key: string, record: DraftRecord, removeFirst: boolean): DraftR
   }
 }
 
-function flush(key: string, recovery: DraftRecovery, draft: ResolvedDraft, explicitReset = false): void {
+function flush(key: string, recovery: DraftRecovery, draft: ResolvedDraft, action?: "reset" | "defer"): void {
   const { current } = draft;
-  if (current === UNAVAILABLE && !explicitReset) return;
-  const { base, next, edit, reset, target } = applyChanges(draft, recovery);
+  const binding = recovery.binding;
+  let confirmed = false;
+  if (binding?.target?.confirm && action !== "defer") {
+    try {
+      confirmed = binding.target.confirm();
+      if (!confirmed) delete binding.target;
+    } catch { /* Save the fields separately until paid storage is readable. */ }
+  }
+  if (current === UNAVAILABLE && action !== "reset") return;
+  const { base, next, edit, reset, target } = applyChanges(draft, recovery, confirmed);
   const submission = recovery.submission;
   const now = stampOf(base);
   const matchingSubmission = submission && matchesSubmission(submission, now);
@@ -244,7 +294,7 @@ function flush(key: string, recovery: DraftRecovery, draft: ResolvedDraft, expli
   }
   if (saved === UNAVAILABLE) return;
   recovery.edit = undefined;
-  recovery.binding = undefined;
+  recovery.binding = target?.confirm && !confirmed ? { target: { ...target, basis: basisFor(saved) } } : undefined;
   target?.onSaved?.();
 }
 
@@ -281,14 +331,14 @@ export function reconcileDraft(key: string, recovery: DraftRecovery): void {
 }
 
 export function saveDraftRun(
-  key: string, run: StoredRun, recovery?: DraftRecovery, onSaved?: () => void,
+  key: string, run: StoredRun, recovery?: DraftRecovery, onSaved?: () => void, paid?: { confirm: () => boolean; verified: boolean },
 ): void {
   const active = recovery ?? {};
   const draft = readDraft(key, active);
   const basis = recovery ? recovery.submission : basisFor(draft.base);
   delete active.submission;
-  if (basis) active.binding = { ...active.binding, target: { id: run.scenarioSessionId, run, basis, onSaved } };
-  flush(key, active, draft);
+  if (basis) active.binding = { ...active.binding, target: { id: run.scenarioSessionId, run, basis, onSaved, confirm: paid?.confirm } };
+  flush(key, active, draft, paid && !paid.verified ? "defer" : undefined);
 }
 
 export function clearProductDraft(key: string, recovery: DraftRecovery = {}): void {
@@ -305,7 +355,7 @@ export function clearProductDraft(key: string, recovery: DraftRecovery = {}): vo
   recovery.submission = undefined;
   recovery.edit = undefined;
   recovery.binding = { reset };
-  flush(key, recovery, resolveDraft(current, reset), true);
+  flush(key, recovery, resolveDraft(current, reset), "reset");
 }
 
 /** A terminal failure affects only the matching accepted session. */
