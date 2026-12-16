@@ -80,9 +80,10 @@ separate. A fresh vulnerability database requires network access.
 `.github/dependabot.yml` disables scheduled version-update PRs for Python (`uv`), JavaScript
 (`npm`), GitHub Actions, Docker and Docker Compose. Dependabot security updates remain enabled
 in GitHub. Dependabot does not auto-merge. Its PRs must still be
-triaged by a human: assign a real Linear issue, set the title to `ANY-<number> - <summary>`, and add
-the matching URL under `## Linear issue` before the metadata check can pass. Review all affected
-manifests/locks and preserve cross-file runtime-version constraints before merging.
+triaged by a human. Assign a real Linear issue, set the title to `DEV-<number> - <summary>`, and
+add the matching URL under `## Linear issue`. Legacy `ANY` keys remain valid when the full key
+matches in the title and URL. Review all affected manifests/locks and preserve cross-file
+runtime-version constraints before merging.
 
 SonarQube Cloud analyzes the repository as one public project on the **Free** plan:
 [anytoolai-platform](https://sonarcloud.io/project/overview?id=gushinets_anytoolai-platform),

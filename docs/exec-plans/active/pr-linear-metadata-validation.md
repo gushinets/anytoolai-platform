@@ -5,9 +5,9 @@
 - State: active
 - Owner: agent
 - Created: 2026-09-03
-- Last updated: 2026-09-03
-- Review date: 2026-09-03
-- Next action: merge PR #98 after review.
+- Last updated: 2026-12-16
+- Review date: 2026-12-16
+- Next action: verify the Linear check on the draft PR before review.
 - Blocker: none
 
 ## Goal
@@ -18,7 +18,7 @@ Make PR-to-Linear issue resolution deterministic from a canonical PR title and o
 
 ### In scope
 
-- Require `ANY-<number> - <summary>` PR titles.
+- Require `DEV-<number> - <summary>` PR titles and keep existing `ANY` references valid.
 - Require one full Linear issue URL in the PR template's Linear issue section.
 - Compare the title and URL ticket identifiers in a credential-free GitHub Actions check.
 - Add focused parser and validator tests.
@@ -47,6 +47,17 @@ Make PR-to-Linear issue resolution deterministic from a canonical PR title and o
 - [x] Implement the minimum standard-library validator and make focused tests pass.
 - [x] Update the PR template and add the PR metadata workflow.
 - [x] Run focused tests and the repository baseline.
+
+## December 2026 follow-up
+
+- [x] Reproduce the rejection of matching DEV metadata.
+- [x] Accept DEV and legacy ANY keys only when the full key matches in both places.
+- [x] Run focused tests and check the open PRs without editing their metadata.
+
+The team changed its key from ANY to DEV. The validator still requires the same key and
+number in both places. The 41 focused tests passed. A read-only local run on eight open
+PRs accepted both matching DEV references and rejected the six titles without issue keys.
+The workflow uses the validator from the base branch, so the DEV change takes effect after merge.
 
 ## Validation
 
