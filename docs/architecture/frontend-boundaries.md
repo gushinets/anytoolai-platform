@@ -174,6 +174,14 @@ The shared runtime, not a product, owns the web side of a handoff:
   If storage cannot be read or the removal cannot be confirmed, the visit keeps the
   original session ID and retries on edit, page exit or product unmount. Each attempt
   preserves a different active selection and any unrelated background fallback.
+  The route and the resolver share the first attachment lookup. An unreadable key
+  gets one immediate retry. A guest without a readable selection can still edit
+  and submit a form, but an older run cannot silently replace an unknown selection.
+  If a previously known selection cannot be checked after a session lookup, the user
+  can retry resolution. A displayed link can recover its missing reference until
+  the document leaves. After that, cleanup requires a previously known reference
+  or the exact revision the visit attempted to write. Discarding an unavailable
+  link also resets any draft bound to that session, leaving other modes intact.
   Guest session/result GETs retain their existing opaque public-handle behavior without a
   guest-id parameter. Paid session/result reads require a valid delegated identity and matching
   saved execution owner; knowing the session ID does not authorize access. The session itself
@@ -201,6 +209,11 @@ The shared runtime, not a product, owns the web side of a handoff:
   A terminal failure of an unsaved replacement also retires the run it displaced.
   New task drops pending work and removes the draft. If deletion fails, it tries
   to write an empty task to the same key.
+  All draft changes are read back, including deletion. If verification fails,
+  the next read can match either the prior revision or the attempted revision.
+  Each comparison uses a single task's identifiers. An unverified deletion can
+  also leave an empty slot during the same visit. Fields, submitted input and
+  start time are restored together from one draft observation.
 
   A failed read does not prove that the slot is empty. Across navigation a delayed
   acceptance needs the same known task and predecessor, including the case where
@@ -221,7 +234,8 @@ The shared runtime, not a product, owns the web side of a handoff:
   The fields remain under their original keys.
   Multi-mode pages validate the scenario against current opt-in definitions before
   mounting a form. Explicit mode selection, field edits, own starts and verified
-  links each record a new revision. A missed save can be retried on acceptance
+  links record a new revision. Consecutive attempts while reads are blocked
+  share a revision until the visit can verify the choice. A missed save can be retried on acceptance
   or exit. A later selection wins even if the person chose the same mode again.
   New task clears only the current mode's fields and run, retaining the selected mode.
 - Once an own start and its scenario selection are confirmed saved, the per-product attachment
@@ -256,6 +270,9 @@ The shared runtime, not a product, owns the web side of a handoff:
   the draft binding. It runs after hydration independently of runtime-config success,
   once and without overwriting edits. Paid submission retries any missed edit before
   sending. A successful save drops the retired binding for that owner and mode.
+  Selection passes the original pending request to the runtime. An unreadable
+  paid operation offers a retry before any automatic recovery or new submission.
+  The SDK still verifies ownership and the frozen request before replay.
   Submitting a cached form with no missed edit leaves the current fields intact.
   If storage stays unavailable through reload, the old draft can remain and edits may be lost.
   The same pending-change rule applies per owner and mode. Replaying a frozen paid

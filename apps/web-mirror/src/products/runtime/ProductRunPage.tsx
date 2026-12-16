@@ -26,7 +26,6 @@ import {
   nextAction,
   pollScenarioSession,
   prepareScenarioStart,
-  readPaidStartRecovery,
   restorePaidScenarioStart,
   refreshGuestIdentity,
   type AsyncStorage,
@@ -45,7 +44,7 @@ import { getPaidPersistence } from "../../lib/portalSession";
 import { webBaseUrlFromProductLocation } from "../../lib/hostUrls";
 import { readActiveAttachSession, type AttachProps } from "./attachSession";
 import {
-  beginDraftSubmission, clearProductDraft, observeDraft, readProductDraft, removeDraftRun,
+  beginDraftSubmission, clearProductDraft, observeDraft, removeDraftRun, type StoredDraft,
   retryDraftChanges, saveDraftRun, saveDraftValues,
 } from "./draftStorage";
 import { callSafely } from "./callSafely";
@@ -370,12 +369,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   const { Fields, Result } = definition;
   const paid = client.portalIdentity !== undefined;
   const [paidPersistence] = useState(() => getPaidPersistence(client));
-  const [recoveryState] = useState(() => {
-    try {
-      return { recovery: paidPersistence ? readPaidStartRecovery(paidPersistence, definition.productId) : null, failed: false };
-    } catch { return { recovery: null, failed: true }; }
-  });
-  const recovery = selection.kind !== "form" && recoveryState.recovery?.scenarioId === definition.scenarioId ? recoveryState.recovery : null;
+  const recovery = selection.kind === "pending" ? selection : null;
   const restoredStartRef = useRef<PreparedScenarioStart | null>(null);
   const th = useHostT();
   const tp = useProductT();
@@ -622,7 +616,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // booting attach nor a handoff request is a run on screen yet.
   // A selected durable pending start is protected even before the replay effect claims it.
   // An explicitly selected historical session may have its own background pending recovery.
-  const pendingReplayBooting = selection.kind === "pending" && recovery?.kind === "pending" && restoredStartRef.current === null;
+  const pendingReplayBooting = recovery !== null && restoredStartRef.current === null;
   const locked = busy || attachBooting || pendingReplayBooting || handoffLocked;
   useIsomorphicLayoutEffect(() => {
     if (locked || !pendingErrorFocusRef.current) return;
@@ -670,13 +664,16 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     if (draft) removeDraftRun(draft.key, sessionId, draft);
   }
 
-  const restoredDraftRef = useRef(false);
+  const restoredDraftRef = useRef<StoredDraft | null>(null);
   const pendingVisitValuesRef = useRef<V | null>(null);
   const [manualDraft, setManualDraft] = useState<V | null>(null);
-  useEffect(() => {
+  // Resolve the draft before capturing the displayed form, even when it stays empty.
+  useIsomorphicLayoutEffect(() => {
     if (restoredDraftRef.current || !draft || (client.portalIdentity && !client.portalIdentity.isCurrent())) return;
-    restoredDraftRef.current = true;
     const stored = observeDraft(draft.key, draft);
+    // A read blocked during mount gets another chance before polling or replay begins.
+    if (!stored && boot.kind === "loading") return;
+    restoredDraftRef.current = stored ?? {};
     if (paid && attachSessionId && stored?.run?.scenarioSessionId === attachSessionId) {
       activeInputRef.current = parseStoredValues(stored.run.input);
     }
@@ -696,7 +693,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       // An older draft has no proof of belonging to this result. Restore only on request.
       setManualDraft(restored);
     }
-  }, [client, draft, parseStoredValues, attachSessionId, paid, selection.kind, initialVisitForm, definition.emptyValues]);
+  }, [boot.kind, client, draft, parseStoredValues, attachSessionId, paid, selection.kind, initialVisitForm, definition.emptyValues]);
   useIsomorphicLayoutEffect(() => {
     // A mode can be left during boot; only committed form values may supersede storage.
     if ((boot.kind !== "ready" && boot.kind !== "recovery") || !formRef.current ||
@@ -822,7 +819,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     const compatibleInput = definition.recoverLegacyInput?.(recovery.request.input) ?? undefined;
     const prepared = restorePaidScenarioStart(recovery, paidPersistence, compatibleInput);
     restoredStartRef.current = prepared;
-    const storedValues = !draft ? null : parseStoredValues(readProductDraft(draft.key, draft)?.values);
+    const storedValues = !draft ? null : parseStoredValues(restoredDraftRef.current?.values);
     // The submitted baseline must survive edits to the current draft and accepted-session reload.
     if (definition.parseInputValues) {
       activeInputRef.current = definition.parseInputValues(compatibleInput ?? recovery.request.input);
@@ -845,7 +842,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     attachedSessionRef.current = attachSessionId;
     setAttachBegun(true);
     attachActiveRef.current = true;
-    const ownRun = paid && draft ? readProductDraft(draft.key, draft)?.run : undefined;
+    const ownRun = paid && draft ? restoredDraftRef.current?.run : undefined;
     setRunStartedAtMs(ownRun?.scenarioSessionId === attachSessionId ? ownRun.startedAtMs ?? Date.now() : Date.now());
     setPhase({ kind: "running", scenarioSessionId: attachSessionId });
     void runPoll({ scenarioSessionId: attachSessionId, outputSchema: boot.outputSchema });
@@ -855,9 +852,9 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
 
   useEffect(() => {
     // Paid starts have one owner-bound recovery record, including unresolved requests.
-    if (paid || boot.kind !== "ready" || !draft || attachSessionId || resumeCheckedRef.current) return;
+    if (paid || boot.kind !== "ready" || !draft || selection.kind !== "form" || selection.skipResume || resumeCheckedRef.current) return;
     resumeCheckedRef.current = true;
-    const run = readProductDraft(draft.key, draft)?.run;
+    const run = restoredDraftRef.current?.run;
     if (!run) return;
     const input = parseStoredValues(run.input);
     if (input === null) {
@@ -1319,10 +1316,6 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     ) {
       return;
     }
-    if (recoveryState.failed) {
-      setPhase({ kind: "retryable-error", reason: "storageUnavailable" });
-      return;
-    }
     const errors = validateFields(values);
     for (const field in errors) {
       liveValidationFieldsRef.current.add(field);
@@ -1378,7 +1371,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // can continue without editable values; starting from the form cannot.
   function resolveRetryAction(): (() => void) | undefined {
     if (phase.kind !== "retryable-error") return undefined;
-    if (recoveryState.failed || phase.reason === "savedOperationPending") {
+    if (phase.reason === "savedOperationPending") {
       return () => window.location.reload();
     }
     const attached = attachedSessionRef.current;
@@ -1608,7 +1601,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       markEventFired(client, eventScopeKey, "form_started");
       emitEvent(onEventRef.current, { type: "form_started", guestId });
     }
-    restoredDraftRef.current = true;
+    restoredDraftRef.current = {};
     setManualDraft(null);
     const next = { ...values, [field]: value };
     setValues(next);

@@ -1,4 +1,5 @@
 import { generateIdempotencyKey, type PortalOwner } from "@anytoolai/ce-kit";
+import { readTabValue, writeTabValue } from "./recoveryStorage";
 
 const STORAGE_VERSION = 1;
 const MAX_CLOCK_SKEW_MS = 60_000;
@@ -10,9 +11,9 @@ type DraftRecord = StoredDraft & { task?: string; fieldsVersion?: string };
 type DraftRead = DraftRecord | typeof UNAVAILABLE;
 
 type DraftStamp = { task?: string; fieldsVersion?: string; predecessor?: string };
-type Basis = { stamp?: DraftStamp; live: boolean };
+type Basis = { stamp?: DraftStamp; proposed?: DraftStamp; live: boolean };
 type Edit = { basis: Basis; values: unknown; version: string };
-type Reset = { basis: Basis; task: string };
+type Reset = { basis: Basis; task: string; onlyRun?: string };
 type BindingTarget = {
   id: string;
   // Removing a session can also retire the predecessor it already displaced in this visit.
@@ -31,17 +32,6 @@ export type DraftRecovery = DraftChanges & {
   observed?: Basis;
   submission?: Basis;
 };
-
-function readRaw(key: string): string | null | typeof UNAVAILABLE {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      return window.sessionStorage.getItem(key);
-    } catch {
-      // One transient storage exception does not make the saved draft unavailable.
-    }
-  }
-  return UNAVAILABLE;
-}
 
 function paidDraftScope(owner: PortalOwner): string {
   return `anytoolai.paid_draft.v1.${JSON.stringify([owner.tenantId, owner.region, owner.userId])}`;
@@ -67,37 +57,43 @@ export function readProductDraftScenario(productId: string, owner?: PortalOwner)
 
 /** Null is a saved absence. Undefined means the selection could not be read. */
 export function readProductDraftScenarioChoice(productId: string, owner?: PortalOwner): string | null | undefined {
-  const raw = readRaw(scenarioKey(productId, owner));
-  return raw === UNAVAILABLE ? undefined : raw;
+  return readTabValue(scenarioKey(productId, owner));
 }
 
 export function saveProductDraftScenario(productId: string, scenarioId: string, owner?: PortalOwner): boolean {
-  const serialized = scenarioId + "|" + generateIdempotencyKey();
-  try {
-    window.sessionStorage.setItem(scenarioKey(productId, owner), serialized);
-    return readProductDraftScenarioChoice(productId, owner) === serialized;
-  } catch {
-    return false;
-  }
+  return createModeChoice(productId, owner).select(scenarioId);
 }
 
 /** A delayed save can only replace the selection observed before the failed write. */
 export function createModeChoice(productId: string, owner?: PortalOwner) {
   const read = () => readProductDraftScenarioChoice(productId, owner);
   let before = read();
-  let pending: string | undefined;
+  let pending: { id: string; revision: string } | undefined;
+  function selection(refresh: boolean) {
+    if (refresh || before === undefined) before = read();
+    return before;
+  }
   function select(id: string) {
     const current = read();
     if (current !== undefined) before = current;
-    pending = saveProductDraftScenario(productId, id, owner) ? undefined : id;
-    if (!pending) before = read();
+    // Consecutive choices during one outage can leave any of this visit's
+    // attempts in the slot. Another visit always uses a different revision.
+    const revision = current === undefined && pending ? pending.revision : generateIdempotencyKey();
+    const value = id + "|" + revision;
+    const saved = writeTabValue(scenarioKey(productId, owner), value) === true;
+    if (saved) before = value;
+    pending = saved ? undefined : { id, revision };
+    return saved;
+  }
+  function canRetry(current: string | null) {
+    return current === before || (pending && current?.endsWith("|" + pending.revision));
   }
   function retry(leaving = false) {
     if (!pending) return;
     const current = read();
     if (current === undefined) {
       if (leaving && before === undefined) pending = undefined;
-    } else if (before === undefined || current === before) select(pending);
+    } else if (before === undefined || canRetry(current)) select(pending.id);
     else pending = undefined;
   }
   function isSelected(id: string) {
@@ -105,10 +101,10 @@ export function createModeChoice(productId: string, owner?: PortalOwner) {
     if (scenarioFromChoice(current) === id) return true;
     // A missed write can leave the previous mode in storage. A different revision
     // means the person made another choice and the old link may be retired.
-    if (current === undefined || (pending === id && current === before)) return undefined;
+    if (current === undefined || (pending?.id === id && canRetry(current))) return undefined;
     return false;
   }
-  return { select, retry, isSelected };
+  return { select, retry, isSelected, selection };
 }
 
 export function storedRunId(key: string) {
@@ -146,8 +142,8 @@ function parseDraft(raw: string | null): DraftRecord | undefined {
 }
 
 function read(key: string): DraftRead {
-  const raw = readRaw(key);
-  return raw === UNAVAILABLE ? raw : parseDraft(raw) ?? {};
+  const raw = readTabValue(key);
+  return raw === undefined ? UNAVAILABLE : parseDraft(raw) ?? {};
 }
 
 function stampOf(record: DraftRecord): DraftStamp {
@@ -155,7 +151,7 @@ function stampOf(record: DraftRecord): DraftStamp {
 }
 
 function basisFor(current: DraftRead, observed?: Basis): Basis {
-  return { live: true, stamp: current === UNAVAILABLE ? observed?.stamp : stampOf(current) };
+  return current === UNAVAILABLE ? { ...observed, live: true } : { live: true, stamp: stampOf(current) };
 }
 
 // A new user action can use the current document's observations when reading fails.
@@ -164,31 +160,29 @@ function actionBasis(current: DraftRead, recovery: DraftRecovery): Basis {
   return basisFor(current, observed?.live ? observed : undefined);
 }
 
-function sameTask(basis: Basis, now: DraftStamp) {
-  return basis.stamp ? (basis.live || basis.stamp.task !== undefined) && basis.stamp.task === now.task : basis.live;
-}
-
-function matchesSubmission(basis: Basis, now: DraftStamp) {
-  return sameTask(basis, now) && (!basis.stamp || basis.stamp.predecessor === now.predecessor);
-}
-
-function matchesFields(basis: Basis, now: DraftStamp) {
-  return !basis.stamp || basis.stamp.fieldsVersion === now.fieldsVersion;
+// A write followed by an unreadable slot can leave either revision in storage.
+// Check each as a unit so fields from different tasks can never prove ownership.
+function matches(basis: Basis, now: DraftStamp, ...parts: ("predecessor" | "fieldsVersion")[]) {
+  const agrees = (stamp: DraftStamp) => (basis.live || stamp.task !== undefined) &&
+    stamp.task === now.task && parts.every(part => stamp[part] === now[part]);
+  return (basis.stamp ? agrees(basis.stamp) : basis.live) || (basis.proposed !== undefined && agrees(basis.proposed));
 }
 
 function knownBasis(basis: Basis, now: DraftStamp): Basis {
-  return { ...basis, stamp: basis.stamp ?? now };
+  return { live: basis.live, stamp: now };
 }
 
 function matchingReset(reset: Reset | undefined, current: DraftRead): Reset | undefined {
   if (!reset || current === UNAVAILABLE) return reset;
   const now = stampOf(current);
-  return matchesSubmission(reset.basis, now) && matchesFields(reset.basis, now)
-    ? { ...reset, basis: knownBasis(reset.basis, now) } : undefined;
+  if (reset.onlyRun && now.predecessor !== reset.onlyRun) return undefined;
+  return matches(reset.basis, now, "predecessor", "fieldsVersion")
+    ? { task: reset.task, basis: knownBasis(reset.basis, now) } : undefined;
 }
 
 function resolveDraft(current: DraftRead, pendingReset?: Reset): ResolvedDraft {
   const reset = matchingReset(pendingReset, current);
+  if (current === UNAVAILABLE && reset?.onlyRun) return { current, base: current, reset };
   return { current, base: reset ? { task: reset.task } : current, reset };
 }
 
@@ -209,9 +203,9 @@ function applyChanges(draft: ResolvedDraft, changes: DraftChanges, confirmed = f
   const target = changes.binding?.target;
   const targetBasis = target?.basis;
   const keepTarget = target && (target.id === now.predecessor
-    ? !target.run || (targetBasis && sameTask(targetBasis, now))
-    : targetBasis && matchesSubmission(targetBasis, now));
-  if (edit && (!sameTask(edit.basis, now) || !matchesFields(edit.basis, now))) edit = undefined;
+    ? !target.run || (targetBasis && matches(targetBasis, now))
+    : targetBasis && matches(targetBasis, now, "predecessor"));
+  if (edit && !matches(edit.basis, now, "fieldsVersion")) edit = undefined;
 
   const next = { ...base };
   if (edit) {
@@ -246,17 +240,10 @@ export function observeDraft(key: string, recovery: DraftRecovery): StoredDraft 
 }
 
 function persist(key: string, record: DraftRecord, removeFirst: boolean): DraftRead {
-  if (removeFirst) {
-    try {
-      window.sessionStorage.removeItem(key);
-      return {};
-    } catch {
-      // Keep the new task identity in the same slot if deletion is blocked.
-    }
-  }
+  if (removeFirst && writeTabValue(key, null)) return {};
+  // Keep the new task identity in the same slot if deletion is blocked.
   try {
-    window.sessionStorage.setItem(key, JSON.stringify({ v: STORAGE_VERSION, ...record }));
-    return record;
+    return writeTabValue(key, JSON.stringify({ v: STORAGE_VERSION, ...record })) ? record : UNAVAILABLE;
   } catch {
     return UNAVAILABLE;
   }
@@ -276,7 +263,7 @@ function flush(key: string, recovery: DraftRecovery, draft: ResolvedDraft, actio
   const { base, next, edit, reset, target } = applyChanges(draft, recovery, confirmed);
   const submission = recovery.submission;
   const now = stampOf(base);
-  const matchingSubmission = submission && matchesSubmission(submission, now);
+  const matchingSubmission = submission && matches(submission, now, "predecessor");
 
   recovery.edit = edit;
   recovery.binding = reset || target ? { reset, target } : undefined;
@@ -286,13 +273,17 @@ function flush(key: string, recovery: DraftRecovery, draft: ResolvedDraft, actio
   const removeFirst = Boolean(reset && !edit && !next.run && !matchingSubmission);
   const changed = reset || edit || next.run !== base.run || needsTask;
   const saved = changed ? persist(key, next, removeFirst) : current;
-  const observed = saved === UNAVAILABLE && !reset ? current : saved;
-  if (observed !== UNAVAILABLE) recovery.observed = basisFor(observed);
-  if (matchingSubmission) {
-    const stamp = saved === UNAVAILABLE ? submission.stamp ?? now : stampOf(saved);
-    recovery.submission = { ...submission, stamp };
+  if (saved === UNAVAILABLE) {
+    const proposed = stampOf(next);
+    // The removal itself can land before both verification and fallback fail.
+    if (removeFirst && reset) reset.basis.proposed = {};
+    if (!reset) recovery.observed = { live: true, stamp: now, proposed };
+    if (matchingSubmission) recovery.submission = { live: submission.live, stamp: now, proposed };
+    if (target?.basis) target.basis.proposed = proposed;
+    return;
   }
-  if (saved === UNAVAILABLE) return;
+  recovery.observed = basisFor(saved);
+  if (matchingSubmission) recovery.submission = knownBasis(submission, stampOf(saved));
   recovery.edit = undefined;
   recovery.binding = target?.confirm && !confirmed ? { target: { ...target, basis: basisFor(saved) } } : undefined;
   target?.onSaved?.();
@@ -341,21 +332,23 @@ export function saveDraftRun(
   flush(key, active, draft, paid && !paid.verified ? "defer" : undefined);
 }
 
-export function clearProductDraft(key: string, recovery: DraftRecovery = {}): void {
+export function clearProductDraft(key: string, recovery: DraftRecovery = {}, onlyRun?: string): void {
   const current = read(key);
+  if (onlyRun && current !== UNAVAILABLE && current.run?.scenarioSessionId !== onlyRun) return;
   const priorReset = recovery.binding?.reset;
   const observed = recovery.observed;
   const observedPriorReset = observed?.live && observed.stamp?.task === priorReset?.task;
   // Consecutive resets of an unreadable draft still target the same physical record.
   const basis = current === UNAVAILABLE && priorReset && (priorReset.basis.live || observedPriorReset)
     ? { ...priorReset.basis, live: true } : actionBasis(current, recovery);
-  const reset = { basis, task: generateIdempotencyKey() };
+  const reset = { basis, task: generateIdempotencyKey(), onlyRun };
   // The explicit reset owns the slot now, even when we cannot read it.
   recovery.observed = undefined;
   recovery.submission = undefined;
   recovery.edit = undefined;
   recovery.binding = { reset };
-  flush(key, recovery, resolveDraft(current, reset), "reset");
+  // A link without a known scenario can target only its matching draft.
+  if (!onlyRun || current !== UNAVAILABLE) flush(key, recovery, resolveDraft(current, reset), "reset");
 }
 
 /** A terminal failure affects only the matching accepted session. */

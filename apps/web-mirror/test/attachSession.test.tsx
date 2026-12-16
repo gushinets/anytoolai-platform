@@ -1,7 +1,7 @@
 // The route-level handling of `?session=`: read once, removed from the address bar, restored for a
 // reload in the same tab, and forgotten only when the person moves on from the session the page showed.
 import { act, renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chooseAttachSession, preferSavedOwnRun, readActiveAttachSession, readAttachSessionId, rememberAttachSession, useAttachSession } from "../src/products/runtime/attachSession";
 import { clearProductDraft, saveDraftRun } from "../src/products/runtime/draftStorage";
 import { canAttachTarget } from "../src/products/attachTargets";
@@ -218,6 +218,37 @@ describe("useAttachSession", () => {
     });
     expect(window.location.search).toBe("?keep=1");
     expect(readAttachSessionId(productId)).toBe("B");
+  });
+
+  it.each([
+    { prior: "s 1", applied: false, reselected: false },
+    { prior: "D", applied: false, reselected: false },
+    { prior: "s 1", applied: true, reselected: false },
+    { prior: "s 1", applied: true, reselected: true },
+  ])("closes only this visit's unverified choice over $prior (applied=$applied, reselected=$reselected)", ({
+    prior, applied, reselected,
+  }) => {
+    const productId = "acceptance_builder";
+    const key = `anytoolai.attach_session.${productId}`;
+    const timestamp = "2026-10-01T10:00:00Z";
+    chooseAttachSession(productId, prior, timestamp);
+    const { result } = renderHook(() => useAttachSession(productId, "s 1"));
+    const write = applied ? vi.spyOn(Storage.prototype, "setItem") : blockDraftWrites(key, "all");
+    const read = blockDraftReads(key, Infinity, () => write.mock.calls.some(([item]) => item === key));
+    try {
+      result.current.onAttachResolved?.("s 1");
+      expect(read.mock.results.some(result => result.type === "throw")).toBe(true);
+      expect(location.search).toContain("session=");
+      result.current.onAttachBegin?.();
+      result.current.onAttachEnd?.();
+      if (prior === "D") result.current.dismissals?.leaveChoice(true);
+    } finally {
+      read.mockRestore();
+      write.mockRestore();
+    }
+    if (reselected) chooseAttachSession(productId, "s 1", timestamp);
+    result.current.dismissals?.flush();
+    expect(readAttachSessionId(productId)).toBe(reselected ? "s 1" : undefined);
   });
 
   it("keeps the link and previous references when attachment storage cannot be read", () => {

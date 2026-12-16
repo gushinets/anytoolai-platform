@@ -10,10 +10,10 @@ import { PROPOSAL_AI_MESSAGES } from "../src/products/proposalAi/messages";
 import { ClientUpdateWriterProduct } from "../src/products/clientUpdateWriter/ClientUpdateWriterProduct";
 import { CLIENT_UPDATE_WRITER_MESSAGES } from "../src/products/clientUpdateWriter/messages";
 import { chooseAttachSession, rememberAttachSession, useAttachSession, readAttachSessionId, type AttachProps } from "../src/products/runtime/attachSession";
-import { productDraftKey, readProductDraft, readProductDraftScenario, saveDraftRun } from "../src/products/runtime/draftStorage";
+import { productDraftKey, readProductDraft, readProductDraftScenario, saveDraftRun, saveDraftValues } from "../src/products/runtime/draftStorage";
 import { blockDraftReads, blockDraftRemoval, blockDraftWrites, expectNoRunRequests } from "./support/draftRecovery";
 import { makeRender } from "./support/renderWithI18n";
-import { type CapturedCall, errorResponse, fetchImplFor, guestIdentityResponse, idempotencyKeyOf, makeClient, makeClientWithDeferredCalls, quotaResponse,
+import { type CapturedCall, type RouteQueues, errorResponse, fetchImplFor, guestIdentityResponse, idempotencyKeyOf, makeClient, makeClientWithDeferredCalls, quotaResponse,
   resultResponse, routesFor, runtimeConfigResponse, sessionResponse, startResponse } from "./fixtures/platformResponses";
 
 const cases: Array<{
@@ -178,9 +178,10 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
         accessToken: "t".repeat(43), expiresAt: "2099-01-01T00:00:00Z" });
     }
     const key = productDraftKey(productId, mode, owner);
-    function visit(includeFirst = false, linked = false) {
+    function visit(includeFirst = false, linked = false, extend?: (routes: RouteQueues) => void) {
       const routes = replacementRoutes(includeFirst);
       if (linked) routes[r.SESSION]!.push(sessionResponse({ scenario_id: ids.scenarioId }));
+      extend?.(routes);
       if (!owner) return makeClient(routes);
       // Paid multi-mode products resolve the session's scenario before polling it.
       if (scenario.radio) {
@@ -681,6 +682,295 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     expectCleanForm(scenario.replacement);
     expect(readProductDraft(key)).toEqual({ values: scenario.expectedValues(scenario.replacement) });
   }
+
+  async function completeOwnResult(visit: ReturnType<typeof visits>["visit"]) {
+    const { original, label } = await fillForm(visit(true).client);
+    fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
+    await screen.findByText("New own result.");
+    original.unmount();
+    return label;
+  }
+
+  it.each(["guest", "paid"] as const)("retries an unreadable %s draft before restoring its run", async access => {
+    const { visit, key } = visits(access);
+    const label = await completeOwnResult(visit);
+    const saved = readProductDraft(key);
+    // The guest attachment first checks whether the preferred run still exists.
+    let remaining = access === "guest" ? 1 : 0;
+    const blocked = blockDraftReads(key, 2, () => remaining-- <= 0);
+    const fresh = visit();
+    render(<Page client={fresh.client} />);
+    await screen.findByText("New own result.");
+    expect(blocked.mock.results.filter(result => result.type === "throw")).toHaveLength(2);
+    expect(screen.getByLabelText<HTMLTextAreaElement>(label).value).toBe(scenario.fields[0]![1]);
+    expect(fresh.calls.some(call => call.key === r.START)).toBe(false);
+    expect(readProductDraft(key)).toEqual(saved);
+  });
+
+  function writeResultUrl(sessionId: string) {
+    history.replaceState(null, "", `/products/${productId}?session=${sessionId}`);
+  }
+
+  async function rememberOwnResultLink(visit: ReturnType<typeof visits>["visit"]) {
+    const label = await completeOwnResult(visit);
+    writeResultUrl("session_1");
+    const linked = render(<Page client={visit(false, true).client} sessionId="session_1" />);
+    await screen.findByText("New own result.");
+    expect(location.search).toBe("");
+    linked.unmount();
+    expect(readAttachSessionId(productId)).toBe("session_1");
+    return label;
+  }
+
+  it("recognizes the submitted task when saving missed fields succeeds but verification fails", async () => {
+    const { visit, key } = visits("guest");
+    writeResultUrl("attached");
+    const page = render(<Page client={visit(true).client} sessionId="attached" />);
+    await screen.findByText("Old attached result.");
+    const writes = blockDraftWrites(key, "all");
+    for (const [field, value] of scenario.fields) fireEvent.change(screen.getByLabelText(field), { target: { value } });
+    writes.mockRestore();
+    expect(readProductDraft(key)).toBeUndefined();
+    const reads = blockDraftReads(key, 2, raw => raw !== null);
+    fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
+    await screen.findByText("New own result.");
+    expect(reads.mock.results.filter(result => result.type === "throw")).toHaveLength(2);
+    reads.mockRestore();
+    page.unmount();
+
+    const fresh = visit();
+    render(<Page client={fresh.client} />);
+    await screen.findByText("New own result.");
+    expect(fresh.calls.some(call => call.key === attachedRoute || call.key === r.START)).toBe(false);
+    expect(screen.getByLabelText<HTMLTextAreaElement>(scenario.fields[0]![0]).value).toBe(scenario.fields[0]![1]);
+  });
+
+  it.each(([
+    { access: "guest", blockRemoval: false },
+    { access: "paid", blockRemoval: false },
+    { access: "paid", blockRemoval: true },
+  ] as const).flatMap(setup => (["404", "404 with unreadable drafts", "missing scenario"] as const).map(failure => ({ ...setup, failure }))))(
+    "discards a matching $access link ($failure, removal blocked=$blockRemoval)",
+    async ({ access, blockRemoval, failure }) => {
+      const { visit, key } = visits(access);
+      const label = await completeOwnResult(visit);
+      writeResultUrl("session_1");
+      const linked = visit(false, false, routes => {
+        routes[r.SESSION] = [failure.startsWith("404") ? errorResponse(404, "scenario_session_not_found")
+          : sessionResponse({ scenario_id: undefined })];
+      });
+      const siblingMode = mode === "update" ? "reply_draft" : "update";
+      const sibling = scenario.radio ? productDraftKey(productId, siblingMode, linked.client.portalIdentity?.owner) : undefined;
+      const siblingInput = siblingMode === "update" ? { progressNotes: "Separate draft" } : { clientMessage: "Separate draft" };
+      if (sibling) {
+        saveDraftValues(sibling, siblingInput);
+        saveDraftRun(sibling, { scenarioSessionId: "session_2", input: siblingInput });
+      }
+      const siblingBefore = sibling ? readProductDraft(sibling) : undefined;
+      if (sibling) expect(siblingBefore?.run?.scenarioSessionId).toBe("session_2");
+
+      const page = render(<Page client={linked.client} sessionId="session_1" />);
+      const discard = await screen.findByRole("button", { name: "New task" });
+      expect(linked.calls.filter(call => call.key === r.SESSION)).toHaveLength(1);
+      const beforeDiscard = linked.calls.length;
+      const remove = blockRemoval ? blockDraftRemoval(paidKey) : undefined;
+      const read = failure === "404 with unreadable drafts" ? blockDraftReads(key, 2) : undefined;
+      fireEvent.click(discard);
+      await screen.findByLabelText(label);
+      await act(async () => {});
+      expect(location.search).toBe("");
+      expectCleanForm("");
+      if (read) {
+        expect(read.mock.results.filter(result => result.type === "throw")).toHaveLength(2);
+        read.mockRestore();
+      } else expect(readProductDraft(key)?.run).toBeUndefined();
+      expectNoRunRequests(linked.calls.slice(beforeDiscard));
+      if (remove) {
+        expect(remove).toHaveBeenCalledWith(paidKey);
+        expect(paidRecoveryKind()).toBe("accepted");
+        remove.mockRestore();
+      }
+      fireEvent.change(screen.getByLabelText(label), { target: { value: scenario.replacement } });
+      expect(paidRecoveryKind()).toBeUndefined();
+      expectNoRunRequests(linked.calls.slice(beforeDiscard));
+      page.unmount();
+      await expectFreshForm(visit, key, label);
+      if (sibling) expect(readProductDraft(sibling)).toEqual(siblingBefore);
+    },
+  );
+
+  it.each((["guest", "paid"] as const).flatMap(access =>
+    (["healthy", "before reset", "before edit"] as const).map(recovers => ({ access, recovers })),
+  ))("dismisses a reopened $access result when its attachment reads recover $recovers", async ({ access, recovers }) => {
+    const { visit, key } = visits(access);
+    const label = await rememberOwnResultLink(visit);
+
+    writeResultUrl("session_1");
+    const reads = recovers === "healthy" ? undefined : blockDraftReads(linkKey);
+    const reopened = render(<Page client={visit(false, true).client} sessionId="session_1" />);
+    await screen.findByText("New own result.");
+    if (reads) {
+      expect(reads).toHaveBeenCalledWith(linkKey);
+      expect(location.search).toBe("?session=session_1");
+    }
+    if (recovers === "before reset") reads?.mockRestore();
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    expectCleanForm("");
+    if (recovers === "before edit") reads?.mockRestore();
+    fireEvent.change(screen.getByLabelText(label), { target: { value: scenario.replacement } });
+    expect(readProductDraft(key)).toEqual({ values: scenario.expectedValues(scenario.replacement) });
+    const remainingLink = readAttachSessionId(productId);
+    fireEvent(window, new PageTransitionEvent("pagehide", { persisted: false }));
+    reopened.unmount();
+    await expectFreshForm(visit, key, label);
+    expect(remainingLink).toBeUndefined();
+  });
+
+  it.each(["guest", "paid"] as const)(
+    "keeps a later same-session %s selection after resetting an unreadable link and going Back",
+    async access => {
+      const { visit } = visits(access);
+      const label = await rememberOwnResultLink(visit);
+      const initialSelection = sessionStorage.getItem(linkKey);
+      expect(initialSelection).toBeTruthy();
+
+      writeResultUrl("session_1");
+      const reads = blockDraftReads(linkKey);
+      const reopened = render(<Page client={visit(false, true).client} sessionId="session_1" />);
+      await screen.findByText("New own result.");
+      fireEvent.click(screen.getByRole("button", { name: "New task" }));
+      expectCleanForm("");
+      const back = openOtherDocument(reopened, visit(false, true).client, () => {
+        reads.mockRestore();
+        writeResultUrl("session_1");
+      }, "session_1");
+      await screen.findByText("New own result.");
+      expect(location.search).toBe("");
+      expect(readAttachSessionId(productId)).toBe("session_1");
+      const laterSelection = sessionStorage.getItem(linkKey);
+      expect(laterSelection).not.toBe(initialSelection);
+      back();
+      fireEvent.change(screen.getByLabelText(label), { target: { value: scenario.replacement } });
+      fireEvent(window, new PageTransitionEvent("pagehide", { persisted: false }));
+      reopened.unmount();
+      expect(sessionStorage.getItem(linkKey)).toBe(laterSelection);
+      const fresh = visit(false, true);
+      render(<Page client={fresh.client} />);
+      await screen.findByText("New own result.");
+      expect(fresh.calls.some(call => call.key === r.START)).toBe(false);
+    },
+  );
+
+  it.each(["guest", "paid"] as const)(
+    "reloads the selected link over a prior own %s result after one failure at each attachment read",
+    async access => {
+      const { visit } = visits(access);
+      await selectLinkOverOwnResult(visit);
+
+      async function reloadWithFailure(failAt?: number) {
+        let count = 0;
+        const reads = blockDraftReads(linkKey, 1, () => ++count === failAt);
+        const fresh = visit();
+        const page = render(<Page client={fresh.client} />);
+        try {
+          const result = await screen.findByText(/Old attached result\.|New own result\./);
+          expect(result.textContent, `reload after attachment read ${failAt ?? "without failure"}`).toBe("Old attached result.");
+          expect(fresh.calls.filter(call => call.key.startsWith("GET /v1/results/")).map(call => call.key))
+            .toEqual(["GET /v1/results/attached_result"]);
+          expect(fresh.calls.some(call => call.key === r.START)).toBe(false);
+          if (failAt !== undefined) expect(reads.mock.results.filter(result => result.type === "throw")).toHaveLength(1);
+          return count;
+        } finally {
+          reads.mockRestore();
+          page.unmount();
+        }
+      }
+
+      const reads = await reloadWithFailure();
+      expect(reads).toBeGreaterThan(0);
+      for (let failAt = 1; failAt <= reads; failAt++) await reloadWithFailure(failAt);
+    },
+  );
+
+  async function selectLinkOverOwnResult(visit: ReturnType<typeof visits>["visit"]) {
+    await completeOwnResult(visit);
+    writeResultUrl("attached");
+    const selected = render(<Page client={visit().client} sessionId="attached" />);
+    await screen.findByText("Old attached result.");
+    expect(location.search).toBe("");
+    selected.unmount();
+  }
+
+  it.each(scenario.radio ? (["guest", "paid"] as const) : (["paid"] as const))(
+    "retries a known %s link when attachment reads fail during session lookup",
+    async access => {
+      const { visit } = visits(access);
+      await selectLinkOverOwnResult(visit);
+      const fresh = visit(false, true, routes => {
+        routes[attachedRoute]!.push(sessionResponse({
+          scenario_session_id: "attached", scenario_id: ids.scenarioId, result_artifact_id: "attached_result",
+        }));
+      });
+      let reads = 0;
+      const failure = blockDraftReads(linkKey, Infinity, () => ++reads > 1);
+      render(<Page client={fresh.client} />);
+      const retry = await screen.findByRole("button", { name: "Try again" });
+      expect(failure.mock.results.some(result => result.type === "throw")).toBe(true);
+      expect(fresh.calls.some(call => call.key === r.SESSION || call.key === attachedRoute)).toBe(true);
+      expect(fresh.calls.some(call => call.key.startsWith("GET /v1/results/") || call.key === r.START)).toBe(false);
+      failure.mockRestore();
+      fireEvent.click(retry);
+      await screen.findByText("Old attached result.");
+      expect(fresh.calls.filter(call => call.key.startsWith("GET /v1/results/")).map(call => call.key))
+        .toEqual(["GET /v1/results/attached_result"]);
+      expect(fresh.calls.some(call => call.key === r.START)).toBe(false);
+    },
+  );
+
+  it("allows a guest submission when attachment storage is unreadable from initial load", async () => {
+    const read = blockDraftReads(linkKey);
+    const first = makeClient(queues());
+    await fillForm(first.client);
+    fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
+    await screen.findByText("New own result.");
+    expect(read.mock.results.some(result => result.type === "throw")).toBe(true);
+    expect(first.calls.filter(call => call.key === r.START)).toHaveLength(1);
+    read.mockRestore();
+  });
+
+  it.each((["accepted", "pending"] as const).flatMap(kind =>
+    (["attachment", "paid recovery"] as const).map(storage => ({ kind, storage })),
+  ))(
+    "recovers a $kind paid start after the first $storage read fails",
+    async ({ kind, storage }) => {
+      const { visit } = visits("paid");
+      const first = visit(true, false, kind === "accepted" ? undefined : routes => {
+        function loseStartResponse(): never { throw new TypeError("Lost start response"); }
+        routes[r.START] = [loseStartResponse, loseStartResponse];
+      });
+      const { original } = await fillForm(first.client);
+      fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
+      if (kind === "accepted") await screen.findByText("New own result.");
+      else await screen.findByRole("button", { name: "Try again" });
+      original.unmount();
+      expect(paidRecoveryKind()).toBe(kind);
+
+      const fresh = visit(true);
+      const reads = blockDraftReads(storage === "attachment" ? linkKey : paidKey, 1);
+      render(<Page client={fresh.client} />);
+      await screen.findByText("New own result.");
+      expect(reads.mock.results.filter(result => result.type === "throw")).toHaveLength(1);
+      reads.mockRestore();
+      const starts = fresh.calls.filter(call => call.key === r.START);
+      expect(starts).toHaveLength(kind === "pending" ? 1 : 0);
+      if (kind === "pending") {
+        const previous = first.calls.find(call => call.key === r.START)!;
+        const replay = starts[0]!;
+        expect(idempotencyKeyOf(replay)).toBe(idempotencyKeyOf(previous));
+        expect(replay.init.body).toBe(previous.init.body);
+      }
+    },
+  );
 
   async function openSecondDocumentDuringStart(missedEdit = false) {
     const first = makeClientWithDeferredCalls(queues(), { [r.START]: 1 });

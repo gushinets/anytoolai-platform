@@ -29,6 +29,64 @@ afterEach(() => {
 });
 
 describe("tab draft storage", () => {
+  it.each([false, true])("saves edits after an unverified deletion (fallback saved=%s)", fallback => {
+    const recovery: DraftRecovery = {};
+    saveDraftValues(key, "old", recovery);
+    saveDraftRun(key, run);
+    const removal = vi.spyOn(Storage.prototype, "removeItem");
+    const reads = blockDraftReads(key, Infinity, () => removal.mock.calls.length > 0);
+    const writes = fallback ? undefined : blockDraftWrites(key, "all");
+    clearProductDraft(key, recovery);
+    saveDraftValues(key, "after reset", recovery);
+    expect(reads.mock.results.some(result => result.type === "throw")).toBe(true);
+    reads.mockRestore();
+    writes?.mockRestore();
+    expect(readProductDraft(key)).toBeUndefined();
+    reconcileDraft(key, recovery);
+    expect(readProductDraft(key)).toEqual({ values: "after reset" });
+  });
+
+  it.each([false, true].flatMap(existing => ["applied", "refused", "superseded"].map(outcome => ({ existing, outcome }))))(
+    "keeps the latest edit across an unverified write ($outcome, existing=$existing)", ({ existing, outcome }) => {
+      const recovery: DraftRecovery = {};
+      if (existing) saveDraftValues(key, "old", recovery);
+      const write = outcome === "refused" ? blockDraftWrites(key, "all") : vi.spyOn(Storage.prototype, "setItem");
+      const read = blockDraftReads(key, Infinity, () => write.mock.calls.length > 0);
+      saveDraftValues(key, "first", recovery);
+      saveDraftValues(key, "second", recovery);
+      expect(read.mock.results.some(result => result.type === "throw")).toBe(true);
+      read.mockRestore();
+      write.mockRestore();
+
+      if (outcome === "superseded") saveDraftValues(key, "later");
+      reconcileDraft(key, recovery);
+      expect(readProductDraft(key)).toEqual({ values: outcome === "superseded" ? "later" : "second" });
+    },
+  );
+
+  it.each(["edit", "accept", "terminal failure", "reset"])("retries a silently ignored %s", action => {
+    const recovery: DraftRecovery = {};
+    saveDraftValues(key, "old");
+    saveDraftRun(key, run);
+    beginDraftSubmission(key, recovery);
+    const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {});
+    const remove = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {});
+    if (action === "edit") saveDraftValues(key, "edited", recovery);
+    if (action === "accept") saveDraftRun(key, replacement, recovery);
+    if (action === "terminal failure") removeDraftRun(key, run.scenarioSessionId, recovery);
+    if (action === "reset") clearProductDraft(key, recovery);
+    expect(write).toHaveBeenCalledOnce();
+    expect(remove).toHaveBeenCalledTimes(action === "reset" ? 1 : 0);
+    expect(readProductDraft(key)).toEqual({ values: "old", run });
+    write.mockRestore();
+    remove.mockRestore();
+
+    if (action === "edit") retryDraftChanges(key, recovery);
+    else saveDraftValues(key, "edited", recovery);
+    const expected = action === "edit" ? run : action === "accept" ? replacement : undefined;
+    expect(readProductDraft(key)).toEqual({ values: "edited", run: expected });
+  });
+
   it.each(["empty", "legacy", "current"] as const)("applies the same transitions to a %s draft", initial => {
     if (initial === "legacy") sessionStorage.setItem(key, JSON.stringify({ v: 1, values: "old", run }));
     if (initial === "current") {
@@ -584,6 +642,24 @@ describe("tab draft storage", () => {
     expect(choice.isSelected(reply)).toBe(true);
     choice.select("client_update_writer.update_v1");
     expect(choice.isSelected("client_update_writer.update_v1")).toBeUndefined();
+  });
+
+  it.each([false, true])("retries the latest mode after consecutive unverified choices (reselected=%s)", reselected => {
+    const product = "client_update_writer";
+    const reply = "client_update_writer.reply_draft_v1";
+    const prepaid = "client_update_writer.prepaid_request_v1";
+    const choice = createModeChoice(product);
+    const reads = blockDraftReads(`anytoolai.product_draft_scenario.${product}`, Infinity, value => value !== null);
+    choice.select(reply);
+    const writes = blockDraftWrites(`anytoolai.product_draft_scenario.${product}`, "all");
+    choice.select(prepaid);
+    choice.select(prepaid);
+    writes.mockRestore();
+    reads.mockRestore();
+    expect(readProductDraftScenario(product)).toBe(reply);
+    if (reselected) createModeChoice(product).select(reply);
+    choice.retry();
+    expect(readProductDraftScenario(product)).toBe(reselected ? reply : prepaid);
   });
 
   it.each([undefined, { tenantId: "anytoolai", region: "ru", userId: "11111111-1111-1111-1111-111111111111" }])(

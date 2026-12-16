@@ -1,7 +1,8 @@
 import { useCallback, useRef, useState } from "react";
 import { generateIdempotencyKey } from "@anytoolai/ce-kit";
 import { ATTACH_SESSION_PARAM } from "../../lib/hostUrls";
-import { readProductDraft, storedRunId } from "./draftStorage";
+import { storedRunId } from "./draftStorage";
+import { readTabValue, writeTabValue } from "./recoveryStorage";
 
 const storageKey = (productId: string) => `anytoolai.attach_session.${productId}`;
 
@@ -32,18 +33,13 @@ function toRank(timestamp: string): number {
   return ms * 1000 + microsPastMillisecond;
 }
 
-function readEntry(productId: string, retry = false): StoredAttach | null | undefined {
-  try {
-    return storedEntry(productId) ?? null;
-  } catch {
-    return retry ? readEntry(productId) : undefined;
-  }
+function readEntry(productId: string): StoredAttach | null | undefined {
+  const raw = readTabValue(storageKey(productId));
+  if (raw === undefined || raw === null) return raw;
+  return parseEntry(productId, raw) ?? null;
 }
 
-// Cleanup must distinguish unavailable storage from a confirmed absence.
-function storedEntry(productId: string): StoredAttach | undefined {
-  const raw = window.sessionStorage.getItem(storageKey(productId));
-  if (raw === null) return undefined;
+function parseEntry(productId: string, raw: string): StoredAttach | undefined {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null) {
@@ -75,19 +71,7 @@ function writeEntry(productId: string, entry: StoredAttach): boolean | undefined
   const key = storageKey(productId);
   const serialized = entry.id === undefined && entry.active === undefined && entry.draft === undefined
     ? null : JSON.stringify(entry);
-  try {
-    const storage = window.sessionStorage;
-    if (serialized === null) storage.removeItem(key);
-    else storage.setItem(key, serialized);
-  } catch {
-    return false;
-  }
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      return window.sessionStorage.getItem(key) === serialized;
-    } catch { /* The mutation may have succeeded. Confirm with one more read. */ }
-  }
-  return undefined;
+  return writeTabValue(key, serialized);
 }
 
 function targetOf(entry?: StoredAttach | null, id = entry?.active ?? entry?.id): AttachmentTarget | undefined {
@@ -98,13 +82,18 @@ function targetOf(entry?: StoredAttach | null, id = entry?.active ?? entry?.id):
 }
 
 /** Null is a confirmed absence of an attachment to restore. Undefined means the entry was unreadable. */
-export function readAttachmentSelection(productId: string): AttachmentTarget | null | undefined {
-  const entry = readEntry(productId);
+function selectionOf(entry: StoredAttach | null | undefined): AttachmentTarget | null | undefined {
   if (entry === undefined) return undefined;
-  if (entry?.draft && readProductDraft(entry.draft.key)?.run?.scenarioSessionId === entry.draft.scenarioSessionId) {
-    return null;
+  if (entry?.draft) {
+    const run = storedRunId(entry.draft.key);
+    if (run === undefined) return undefined;
+    if (run === entry.draft.scenarioSessionId) return null;
   }
   return targetOf(entry) ?? null;
+}
+
+export function readAttachmentSelection(productId: string) {
+  return selectionOf(readEntry(productId));
 }
 
 export function readAttachSessionId(productId: string): string | undefined {
@@ -113,16 +102,11 @@ export function readAttachSessionId(productId: string): string | undefined {
 
 /** Only explicit selection competes with a guest run. Background handoffs can update the fallback. */
 export function readActiveAttachSession(productId: string): string | null | undefined {
-  return activeOf(readEntry(productId, true));
+  return activeOf(readEntry(productId));
 }
 
 function activeOf(entry: StoredAttach | null | undefined) {
   return entry === undefined ? undefined : entry?.revision ?? entry?.active ?? null;
-}
-
-function readForChoice(productId: string, expected: string | null | undefined) {
-  const entry = readEntry(productId);
-  return activeOf(entry) === expected ? entry : undefined;
 }
 
 function withoutAttachment(current: StoredAttach, id?: string): StoredAttach {
@@ -190,7 +174,8 @@ function writeActive(productId: string, scenarioSessionId: string, rank: number,
 
 /** Remove only this reference. A later selection or background handoff survives. */
 function forgetAttachment(productId: string, target: AttachmentTarget): void {
-  const current = storedEntry(productId);
+  const current = readEntry(productId);
+  if (current === undefined) throw new Error("attachment_storage_unavailable");
   const actual = targetOf(current, target.id);
   if (!current || actual?.role !== target.role || actual.revision !== target.revision) return;
   if (writeEntry(productId, withoutAttachment(current, target.id)) !== true) throw new Error("attachment_storage_unavailable");
@@ -199,10 +184,25 @@ function forgetAttachment(productId: string, target: AttachmentTarget): void {
 /** Keep the original guarded removal while the outcome still belongs to this visit. */
 export function createSessionDismissals(productId: string, linkedId?: string) {
   const pending = new Set<() => void>();
-  const entry = readEntry(productId);
-  let prior = entry;
-  let observed = targetOf(entry, linkedId);
-  let canObserveLink = linkedId !== undefined && entry === undefined;
+  let prior = readEntry(productId);
+  let unverifiedRevision: string | undefined;
+  const initial = linkedId ? null : selectionOf(prior);
+  let live = true;
+
+  // Unknown ownership can be established during this visit, never from a later
+  // document's first readable record, even if it reopened the same session.
+  function observe() {
+    // A failed read-back leaves two possible outcomes. Keep the last known
+    // selection until we can prove that this visit's write landed.
+    if (unverifiedRevision) {
+      const current = readEntry(productId);
+      if (current === undefined) return undefined;
+      if (current?.revision === unverifiedRevision) prior = current;
+      unverifiedRevision = undefined;
+    }
+    if (prior === undefined && live) prior = readEntry(productId);
+    return prior;
+  }
   function dismiss(remove: () => void) {
     try {
       remove();
@@ -211,62 +211,64 @@ export function createSessionDismissals(productId: string, linkedId?: string) {
       pending.add(remove);
     }
   }
-  function removeAttachment(target: AttachmentTarget) {
-    if (observed?.id === target.id && observed.role === target.role) observed = undefined;
+  function removeAttachment(id?: string) {
+    let entry: StoredAttach | null | undefined;
     dismiss(() => {
+      if (entry === undefined) entry = observe();
+      if (entry === undefined && (live || unverifiedRevision)) throw new Error("attachment_storage_unavailable");
+      if (!entry || (id === undefined && !entry.active)) return;
+      const target = targetOf(entry, id);
+      if (!target) return;
       forgetAttachment(productId, target);
-      if (prior?.active === target.id && prior.revision === target.revision) prior = null;
+      if (prior === entry) prior = withoutAttachment(entry, target.id);
     });
   }
+  function flush() {
+    for (const remove of pending) dismiss(remove);
+  }
   return {
-    dismiss,
-    beginLinkedLookup() {
-      if (!canObserveLink) return;
-      canObserveLink = false;
-      const current = readEntry(productId, true);
-      prior = current;
-      observed = targetOf(current, linkedId);
+    dismiss, flush,
+    initialId: initial?.id,
+    selection(refresh: boolean) {
+      if (refresh) prior = readEntry(productId);
+      else if (initial !== undefined) return initial;
+      return selectionOf(observe());
     },
-    observeAttachment(target: AttachmentTarget | null | undefined) {
-      if (target !== undefined) observed = target ?? undefined;
-    },
+    leave() { live = false; },
     confirmLink(id: string, rememberMode?: () => void) {
-      const current = readForChoice(productId, activeOf(prior));
-      if (id !== linkedId || current === undefined) return false;
+      const basis = observe();
+      if (id !== linkedId || basis === undefined) return false;
+      const current = readEntry(productId);
+      if (current === undefined || activeOf(current) !== activeOf(basis)) return false;
       rememberMode?.();
       const revision = generateIdempotencyKey();
       const verified = writeActive(productId, id, 0, current, revision);
-      // If the read-back failed, this visit can still close C if C actually took this role.
-      if (verified !== false) observed = { role: "active", id, revision };
-      if (verified === true) prior = { active: id, revision, rank: 0 };
+      if (verified === undefined) unverifiedRevision = revision;
+      if (verified) prior = { active: id, revision, rank: 0 };
       return verified === true;
     },
     attachment(id: string) {
-      if (observed?.id === id) removeAttachment(observed);
+      if (!linkedId || linkedId === id) removeAttachment(id);
     },
     leaveChoice(fromNewStart = false) {
-      if (prior?.active && (fromNewStart || linkedId === undefined || linkedId === prior.active)) {
-        removeAttachment({ role: "active", id: prior.active, revision: prior.revision });
-      }
+      if (fromNewStart || linkedId === undefined) removeAttachment();
+      else if (prior?.active === linkedId) removeAttachment(linkedId);
     },
     replace(
       key: string, id: string, expected: string | null | undefined,
       isSelected: () => boolean | undefined, finish: () => void,
     ) {
-      const replaced = observed;
-      const choice = expected === undefined ? activeOf(prior) : expected;
       dismiss(() => {
+        const entry = observe();
+        if (unverifiedRevision) throw new Error("attachment_storage_unavailable");
+        const replaced = linkedId ? targetOf(entry, linkedId) : initial ?? undefined;
+        const choice = expected === undefined ? activeOf(entry) : expected;
         const selected = isSelected() && preferSavedOwnRun(productId, key, id, choice, replaced);
         if (selected === undefined) throw new Error("attachment_storage_unavailable");
-        if (selected) prior = null;
+        prior = null;
         // A newer choice also supersedes this page's URL. Never delete its attachment.
-        observed = undefined;
         finish();
       });
-    },
-    flush() {
-      canObserveLink = false;
-      for (const remove of pending) dismiss(remove);
     },
   };
 }
@@ -308,9 +310,9 @@ export type AttachProps = {
  * Explicit discard of an unavailable attachment also works before boot, without losing other sessions.
  */
 export function useAttachSession(productId: string, fromUrl: string | undefined): AttachProps {
-  const [attachSessionId, setAttachSessionId] = useState(() => fromUrl || readAttachSessionId(productId));
-  const [attachFromUrl] = useState(() => Boolean(fromUrl));
   const [dismissals] = useState(() => createSessionDismissals(productId, fromUrl || undefined));
+  const [attachSessionId, setAttachSessionId] = useState(() => fromUrl || dismissals.initialId);
+  const [attachFromUrl] = useState(() => Boolean(fromUrl));
   // The id this route attached, once the page started showing it. `onAttachEnd` forgets only that one: a late
   // Accept may have stored another session for the product meanwhile (`rememberAttachSession`).
   const begunIdRef = useRef<string | undefined>(undefined);

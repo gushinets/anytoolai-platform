@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { forgetPaidStart, getScenarioSession, readPaidStartRecovery,
-  type PlatformApiClient, type PreparedScenarioStart, type ScenarioSession } from "@anytoolai/ce-kit";
+  type PaidStartRecovery, type PlatformApiClient, type PreparedScenarioStart, type ScenarioSession } from "@anytoolai/ce-kit";
 import { Button, Card } from "@anytoolai/shared-ui";
 import { ErrorState } from "../../components/ErrorState";
 import { useHostT, useProductT } from "../../i18n";
@@ -8,8 +8,9 @@ import { getPaidPersistence } from "../../lib/portalSession";
 import { createSessionDismissals, readAttachmentSelection, type AttachProps } from "./attachSession";
 import {
   createModeChoice, productDraftKey, readProductDraftScenario, readProductDraftScenarioChoice, reconcileDraft,
-  retryDraftChanges, scenarioFromChoice, type DraftRecovery,
+  clearProductDraft, retryDraftChanges, scenarioFromChoice, type DraftRecovery,
 } from "./draftStorage";
+import { readRecovery } from "./recoveryStorage";
 import { callSafely } from "./callSafely";
 import styles from "../../components/cardStack.module.css";
 
@@ -95,6 +96,7 @@ function useVisitRecovery(client: PlatformApiClient, scenarios: readonly Selecti
     }
     function onPageHide() {
       if (reconcile()) setPaidStartExitCount(count => count + 1);
+      dismissals.leave();
     }
     window.addEventListener("pagehide", onPageHide);
     return () => {
@@ -103,15 +105,16 @@ function useVisitRecovery(client: PlatformApiClient, scenarios: readonly Selecti
       reconcile();
     };
   }, [client, drafts, dismissals, paidStart, choice]);
-  return { drafts, dismissals, paidStart };
+  return { drafts, dismissals, paidStart, choice };
 }
 
 export type ProductSelection =
-  | { kind: "form" | "pending"; scenarioId: string }
+  | { kind: "form"; scenarioId: string; skipResume?: boolean }
+  | (PaidStartRecovery & { kind: "pending" })
   | { kind: "session"; scenarioId: string; sessionId: string };
 type SelectionState =
   | { kind: "ready"; selection: ProductSelection }
-  | { kind: "loading" | "error" }
+  | { kind: "loading" | "error" | "storage-error" }
   | { kind: "unavailable" | "identity-missing"; sessionId: string };
 const terminal = (session: ScenarioSession) =>
   session.status === "completed" || session.status === "failed" || session.status === "expired";
@@ -122,7 +125,7 @@ function savedDraftScenario(scenarios: readonly SelectionScenario[], choice: str
 
 /** Resolve the mode and attachment once, before the runtime restores a form or starts polling. */
 export function useProductSelection(client: PlatformApiClient, scenarios: readonly SelectionScenario[], attach: AttachProps) {
-  const { drafts, dismissals, paidStart } = useVisitRecovery(client, scenarios, attach);
+  const { drafts, dismissals, paidStart, choice } = useVisitRecovery(client, scenarios, attach);
   const [state, setState] = useState<SelectionState>({ kind: "loading" });
   const [available, setAvailableScenarios] = useState<readonly string[]>();
   const [locked, setLocked] = useState(false);
@@ -130,7 +133,7 @@ export function useProductSelection(client: PlatformApiClient, scenarios: readon
   const latest = useRef({ scenarios, attach });
   latest.current = { scenarios, attach };
   const controllerRef = useRef<AbortController | null>(null);
-  const discardedRef = useRef(false);
+  const discardedRef = useRef<string | undefined>(undefined);
   const formFocus = useRef<{ client: PlatformApiClient; scenarioId: string; origin: Element | null } | null>(null);
   const { attachSessionId, attachFromUrl } = attach;
 
@@ -145,39 +148,32 @@ export function useProductSelection(client: PlatformApiClient, scenarios: readon
     if (!current()) { formFocus.current = null; return; }
     if (formFocus.current && formFocus.current.client !== client) formFocus.current = null;
     const owner = client.portalIdentity?.owner;
-    const savedChoice = readProductDraftScenarioChoice(productId, owner);
+    const savedChoice = choice.selection(attempt > 0);
     const saved = savedDraftScenario(scenarios, scenarioFromChoice(savedChoice));
     const linkedId = attachFromUrl && !discardedRef.current ? attachSessionId : undefined;
     const readRemembered = () => discardedRef.current ? null : readAttachmentSelection(productId);
-    const remembered = linkedId ? null : readRemembered();
-    if (linkedId) dismissals.beginLinkedLookup();
-    else dismissals.observeAttachment(remembered);
+    const remembered = linkedId || discardedRef.current ? null : dismissals.selection(attempt > 0);
     const directId = attach.dismissals || discardedRef.current ? undefined : attachSessionId;
     const chosenId = remembered?.role === "active" ? remembered.id : undefined;
-    let recovery: ReturnType<typeof readPaidStartRecovery> = null;
-    let recoveryBasis: string | undefined;
-    try {
-      recovery = persistence ? readPaidStartRecovery(persistence, productId) : null;
-      recoveryBasis = JSON.stringify(recovery);
-    } catch {
-      // An explicit read is still allowed; the runtime refuses new sends with unreadable recovery.
-      if (!linkedId) {
-        const scenarioId = (saved ?? scenarios[0]).scenarioId;
-        if (formFocus.current?.scenarioId !== scenarioId) formFocus.current = null;
-        setState({ kind: "ready", selection: { kind: "form", scenarioId } });
-        return;
-      }
+    function paidRecovery() {
+      if (!persistence) return null;
+      const saved = readRecovery(() => readPaidStartRecovery(persistence, productId));
+      return saved?.kind === "accepted" && saved.scenarioSessionId === discardedRef.current ? null : saved;
     }
+    const recovery = linkedId ? null : paidRecovery();
     function unchanged() {
-      try {
-        const fresh = readRemembered();
-        if ((recoveryBasis !== undefined && JSON.stringify(persistence ? readPaidStartRecovery(persistence, productId) : null) !== recoveryBasis) ||
-          readProductDraftScenarioChoice(productId, owner) !== savedChoice ||
-          fresh?.id !== remembered?.id || fresh?.role !== remembered?.role) {
-          setAttempt((previous) => previous + 1);
-          return false;
-        }
-      } catch { setState({ kind: "error" }); return false; }
+      const fresh = readRemembered();
+      const operation = paidRecovery();
+      const mode = readProductDraftScenarioChoice(productId, owner);
+      if (fresh === undefined || operation === undefined || (mode === undefined && savedChoice !== undefined)) {
+        setState({ kind: "storage-error" });
+        return false;
+      }
+      if (JSON.stringify(operation) !== JSON.stringify(recovery) || mode !== savedChoice ||
+        fresh?.id !== remembered?.id || fresh?.role !== remembered?.role || fresh?.revision !== remembered?.revision) {
+        setAttempt((previous) => previous + 1);
+        return false;
+      }
       return true;
     }
     function ready(selection: ProductSelection) {
@@ -218,14 +214,18 @@ export function useProductSelection(client: PlatformApiClient, scenarios: readon
       }
       if (recovery?.kind === "pending") {
         if (scenarios.some((s) => s.scenarioId === recovery.scenarioId)) {
-          ready({ kind: "pending", scenarioId: recovery.scenarioId });
+          ready(recovery);
         } else setState({ kind: "error" });
+        return;
+      }
+      if (recovery === undefined || (remembered === undefined && (persistence || attempt > 0))) {
+        setState({ kind: "storage-error" });
         return;
       }
       const acceptedId = recovery?.scenarioSessionId;
       const sessionId = chosenId ?? acceptedId ?? directId ?? remembered?.id;
       if (!sessionId) {
-        ready({ kind: "form", scenarioId: (saved ?? scenarios[0]).scenarioId });
+        ready({ kind: "form", scenarioId: (saved ?? scenarios[0]).scenarioId, skipResume: remembered === undefined });
         return;
       }
       // The runtime poll verifies sessions in single-mode products. The competing paid
@@ -256,7 +256,7 @@ export function useProductSelection(client: PlatformApiClient, scenarios: readon
     }
     void resolve();
     return () => controller.abort();
-  }, [client, attachSessionId, attachFromUrl, attempt, dismissals, drafts]);
+  }, [client, attachSessionId, attachFromUrl, attempt, dismissals, drafts, choice]);
 
   function requestFormFocus(scenarioId: string, origin: Element | null | undefined) {
     formFocus.current = origin === undefined ? null : { client, scenarioId, origin };
@@ -295,19 +295,19 @@ export function useProductSelection(client: PlatformApiClient, scenarios: readon
     const productId = latest.current.scenarios[0].productId;
     const persistence = getPaidPersistence(client);
     if (client.portalIdentity && !client.portalIdentity.isCurrent()) return;
-    let nextRecovery: ReturnType<typeof readPaidStartRecovery> = null;
-    try {
-      const recovery = persistence ? readPaidStartRecovery(persistence, productId) : null;
-      if (persistence && recovery?.kind === "accepted" && recovery.scenarioSessionId === state.sessionId) {
-        dismissals.dismiss(() => forgetPaidStart(persistence, recovery));
-      } else nextRecovery = recovery;
-    } catch { setState({ kind: "error" }); return; }
+    const recovery = persistence ? readRecovery(() => readPaidStartRecovery(persistence, productId)) : null;
+    if (recovery === undefined) { setState({ kind: "storage-error" }); return; }
+    const retiring = recovery?.kind === "accepted" && recovery.scenarioSessionId === state.sessionId;
+    if (persistence && retiring) dismissals.dismiss(() => forgetPaidStart(persistence, recovery));
+    // A discarded URL may also be the persisted own run in any one of the
+    // product's modes. Never let the form restore it from that second reference.
+    for (const draft of drafts.values()) clearProductDraft(draft.key, draft, state.sessionId);
     if (!latest.current.attach.dismissals) dismissals.attachment(state.sessionId);
     // A discarded link starts a fresh form in this visit. A different paid operation can still resume.
-    discardedRef.current = true;
+    discardedRef.current = state.sessionId;
     callSafely(() => latest.current.attach.onAttachDiscard?.(state.sessionId));
     controllerRef.current?.abort();
-    if (nextRecovery) {
+    if (recovery && !retiring) {
       retry();
     } else {
       // Clearing the attachment resolves the form again. Target the same saved mode on both renders.
@@ -332,6 +332,7 @@ export function ProductSelectionStatus({ selection }: { selection: ReturnType<ty
   const t = useProductT();
   const { state, retry, discard } = selection;
   if (state.kind === "loading") return <p role="status">{th("loading", { product: t("title") })}</p>;
+  if (state.kind === "storage-error") return <ErrorState message={th("errors.storageUnavailable")} onRetry={retry} />;
   if (state.kind === "error") return <ErrorState message={th("errors.connectionLost")} onRetry={retry} />;
   if (state.kind === "ready") return null;
   return <Card className={styles.stack}>
