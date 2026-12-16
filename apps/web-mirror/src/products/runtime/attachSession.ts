@@ -36,10 +36,17 @@ function toRank(timestamp: string): number {
 
 function readEntry(productId: string): StoredAttach | undefined {
   try {
-    const raw = window.sessionStorage.getItem(storageKey(productId));
-    if (raw === null) {
-      return undefined;
-    }
+    return storedEntry(productId);
+  } catch {
+    return undefined;
+  }
+}
+
+// Cleanup must distinguish unavailable storage from a confirmed absence.
+function storedEntry(productId: string): StoredAttach | undefined {
+  const raw = window.sessionStorage.getItem(storageKey(productId));
+  if (raw === null) return undefined;
+  try {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null) {
       return undefined;
@@ -135,26 +142,56 @@ function selectionOf(current: StoredAttach | undefined): Pick<StoredAttach, "act
   return { active: current?.active, draft: current?.draft };
 }
 
-/** Remove only this reference; another explicitly opened or later accepted session survives. */
-export function forgetAttachSession(productId: string, id: string): void {
-  const current = readEntry(productId);
-  if (current?.active === id) {
-    writeEntry(productId, { ...current, active: undefined, ...(current.id === id ? { id: undefined, rank: 0 } : {}) });
-  } else if (current?.id === id) {
-    // The rank belonged to the discarded id, not to the surviving active session.
-    writeEntry(productId, { ...current, id: current.active, rank: 0 });
-  }
+/** Remove only this reference. A later selection or background handoff survives. */
+function forgetAttachment(productId: string, id: string): void {
+  const current = storedEntry(productId);
+  if (!current || (current.active !== id && current.id !== id)) return;
+  const next = current.active === id
+    ? { ...current, active: undefined, ...(current.id === id ? { id: undefined, rank: 0 } : {}) }
+    : { ...current, id: current.active, rank: 0 };
+  if (!writeEntry(productId, next)) throw new Error("attachment_storage_unavailable");
+  const remaining = storedEntry(productId);
+  if (remaining?.id === id || remaining?.active === id) throw new Error("attachment_storage_unavailable");
 }
 
-/** A new explicit form/start leaves the previous result choice, retaining background fallbacks. */
-export function forgetChosenAttachSession(productId: string): void {
-  const id = readEntry(productId)?.active;
-  if (id !== undefined) forgetAttachSession(productId, id);
+/** Keep the original guarded removal while the outcome still belongs to this visit. */
+export function createSessionDismissals(productId: string, fromUrl = false) {
+  const pending = new Map<() => void, "session" | "rejection">();
+  // A protected paid start can hide a previous choice. Never adopt a later document's choice.
+  let priorChoice = fromUrl ? undefined : readEntry(productId)?.active;
+  function dismiss(remove: () => void, outcome: "session" | "rejection" = "session") {
+    try {
+      remove();
+      pending.delete(remove);
+    } catch {
+      pending.set(remove, outcome);
+    }
+  }
+  function attachment(id: string) {
+    if (priorChoice === id) priorChoice = undefined;
+    dismiss(() => forgetAttachment(productId, id));
+  }
+  return {
+    dismiss,
+    retain(remove: () => void) { pending.delete(remove); },
+    attachment,
+    leaveChoice() {
+      if (priorChoice !== undefined) attachment(priorChoice);
+    },
+    flush(event: "edit" | "exit") {
+      for (const [remove, outcome] of pending) {
+        dismiss(remove, outcome);
+        // A rejection proves only that attempt failed. Another document can retry its key.
+        if (event === "exit" && outcome === "rejection") pending.delete(remove);
+      }
+    },
+  };
 }
 
 /** What a product page needs to show an already-queued session, threaded route -> shell -> product ->
  * `ProductRunPage`. The route's `useAttachSession` is the one owner of the state behind it. */
 export type AttachProps = {
+  dismissals?: ReturnType<typeof createSessionDismissals>;
   /** This visit explicitly selected a session, rather than restoring an older remembered handoff. */
   attachFromUrl?: boolean;
   /** Explicit scenario of a result deep link; the product selects its own matching mode. */
@@ -190,6 +227,7 @@ export type AttachProps = {
 export function useAttachSession(productId: string, fromUrl: string | undefined): AttachProps {
   const [attachSessionId, setAttachSessionId] = useState(() => fromUrl || readAttachSessionId(productId));
   const [attachFromUrl] = useState(() => Boolean(fromUrl));
+  const [dismissals] = useState(() => createSessionDismissals(productId, attachFromUrl));
   // The id this route attached, once the page started showing it. `onAttachEnd` forgets only that one: a late
   // Accept may have stored another session for the product meanwhile (`rememberAttachSession`).
   const begunIdRef = useRef<string | undefined>(undefined);
@@ -215,16 +253,16 @@ export function useAttachSession(productId: string, fromUrl: string | undefined)
     const endedId = sessionId ?? begunId;
     if (begunId === endedId) begunIdRef.current = undefined;
     if (endedId !== undefined) {
-      if (begunId === endedId) forgetAttachSession(productId, endedId);
+      if (begunId === endedId) dismissals.attachment(endedId);
       consumeUrl(endedId);
     }
-  }, [productId, consumeUrl]);
+  }, [dismissals, consumeUrl]);
   const onAttachDiscard = useCallback((sessionId = attachSessionId) => {
     if (sessionId === undefined) return;
-    forgetAttachSession(productId, sessionId);
+    dismissals.attachment(sessionId);
     consumeUrl(sessionId);
     if (begunIdRef.current === sessionId) begunIdRef.current = undefined;
     setAttachSessionId((current) => current === sessionId ? undefined : current);
-  }, [productId, attachSessionId, consumeUrl]);
-  return { attachSessionId, attachFromUrl, onAttachResolved, onAttachBegin, onAttachEnd, onAttachDiscard };
+  }, [dismissals, attachSessionId, consumeUrl]);
+  return { dismissals, attachSessionId, attachFromUrl, onAttachResolved, onAttachBegin, onAttachEnd, onAttachDiscard };
 }

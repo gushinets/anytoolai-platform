@@ -5,8 +5,8 @@
 - State: completed
 - Owner: agent
 - Created: 2026-12-14
-- Last updated: 2026-12-15
-- Review date: 2026-12-15
+- Last updated: 2026-12-16
+- Review date: 2026-12-16
 - Next action: none
 - Blocker: none
 
@@ -385,3 +385,32 @@ ran. The test now waits for focus on the same heading. All 1,669 web tests
 then passed, including a separate repeat of the 360 cases in the four changed
 web suites. Generated API types, workspace builds and web lint and type checks
 also passed when run separately.
+
+## Dismissal across recovery paths
+
+- [x] Reproduce failed cleanup through the original paid request and through an explicitly opened result link on both revisions.
+- [x] Keep the operation-specific cleanup for the product visit and retry outstanding work on edit or exit.
+- [x] Preserve a different paid key, another attachment and valid fallback results across modes and history.
+- [x] Verify request counts and restored fields in the React routes and production Chrome, then repeat the client and repository checks.
+
+Chrome 156 reproduced both reports on the PR head `b93b0e98` and its merge
+base `1fc8ffbd`. Each revision failed 12 cases across ProposalAI and the three
+Client Update Writer modes and passed all 12 controls. A completed paid start
+could still be recorded as pending. The previous retry lost its key. A consumed
+result link could also restore the dismissed session independently of the draft.
+
+The visit now retains each unsuccessful guarded removal across modes. A newer
+key or different attachment survives. A known rejection can release its key
+until retry or page exit. A history navigation test caught the need to end this
+permission when another document can start replaying that key.
+
+Two production Chrome runs passed the same 48 checks each with simulated API
+and Portal responses. After a temporary failure, reload restored the edited
+fields without starting or fetching the dismissed run. The checks also covered
+page exit, edited and unchanged retries after a capacity rejection, and Back
+while the next page was replaying a request. No live payments were made.
+
+The frontend check passed, including 1,703 web tests, 439 client tests, 349
+Atom Lab browser tests, generated API type checks and builds. A concurrent
+repeat of the client tests timed out on the ESLint fixture. The entire package
+passed again in isolation with the original timeout.

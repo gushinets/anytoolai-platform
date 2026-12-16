@@ -169,8 +169,9 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
         accessToken: "t".repeat(43), expiresAt: "2099-01-01T00:00:00Z" });
     }
     const key = productDraftKey(productId, mode, owner);
-    function visit(includeFirst = false) {
+    function visit(includeFirst = false, linked = false) {
       const routes = replacementRoutes(includeFirst);
+      if (linked) routes[r.SESSION]!.push(sessionResponse({ scenario_id: ids.scenarioId }));
       if (!owner) return makeClient(routes);
       // Paid multi-mode products resolve the session's scenario before polling it.
       if (scenario.radio) {
@@ -286,28 +287,85 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     }
   }
 
-  it.each(["edit", "exit"])("retries a failed paid New task dismissal on %s before reload", async retry => {
+  const paidKey = `anytoolai.paid_start.v1.${productId}`;
+  const linkKey = `anytoolai.attach_session.${productId}`;
+
+  async function completeWithPendingRecord() {
     const { visit, key } = visits("paid");
+    const first = visit(true);
+    const { original, label } = await fillForm(first.client);
+    // The request is already verified and sent. Only the response and cleanup lose storage.
+    const request = first.client.request.bind(first.client);
+    let reads: ReturnType<typeof blockDraftReads> | undefined;
+    vi.spyOn(first.client, "request").mockImplementation(options => {
+      if (options.path.endsWith("/start")) reads = blockDraftReads(paidKey);
+      return request(options);
+    });
+    fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
+    await screen.findByText("New own result.");
+    expect(reads).toHaveBeenCalledWith(paidKey);
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    reads!.mockRestore();
+    const pending = parsePaidStartRecovery(JSON.parse(sessionStorage.getItem(paidKey)!));
+    if (pending?.kind !== "pending") throw new Error("Missing pending request");
+    return { original, label, visit, key, pending };
+  }
+
+  it("preserves a different pending key when retrying dismissal", async () => {
+    const { original, label, pending } = await completeWithPendingRecord();
+    const newer = JSON.stringify({ ...pending, idempotencyKey: "later_key" });
+    sessionStorage.setItem(paidKey, newer);
+    fireEvent.change(screen.getByLabelText(label), { target: { value: scenario.replacement } });
+    original.unmount();
+    expect(sessionStorage.getItem(paidKey)).toBe(newer);
+  });
+
+  it.each(["edit", "exit"])("dismisses a paid result still saved as pending on %s", async retry => {
+    const { original, label, visit, key } = await completeWithPendingRecord();
+    const reads = retry === "exit" ? blockDraftReads(paidKey) : undefined;
+    fireEvent.change(screen.getByLabelText(label), { target: { value: scenario.replacement } });
+    reads?.mockRestore();
+    original.unmount();
+    await expectFreshForm(visit, key, label);
+    expect(sessionStorage.getItem(paidKey)).toBeNull();
+  });
+
+  it.each((["edit", "exit"] as const).flatMap(retry => [
+    { retry, source: "accepted", access: "paid" },
+    { retry, source: "link", access: "guest" },
+    { retry, source: "link", access: "paid" },
+  ] as const))("retries a failed $access $source dismissal on $retry before reload", async ({ source, access, retry }) => {
+    const { visit, key } = visits(access);
     const { original, label } = await fillForm(visit(true).client);
     fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
     await screen.findByText("New own result.");
-    const paidKey = `anytoolai.paid_start.v1.${productId}`;
-    const previous = sessionStorage.getItem(paidKey);
+    let page = original;
+    if (source === "link") {
+      original.unmount();
+      history.replaceState(null, "", `/products/${productId}?session=session_1&scenario=${ids.scenarioId}`);
+      page = render(<Page client={visit(false, true).client} sessionId="session_1" />);
+      await screen.findByText("New own result.");
+      expect(location.search).toBe("");
+    }
+    const target = source === "link" ? linkKey : paidKey;
+    const previous = sessionStorage.getItem(target);
     expect(previous).toBeTruthy();
-    const removal = blockDraftRemoval(paidKey);
+    const removal = retry === "edit" ? blockDraftRemoval(target) : blockDraftRemoval(target, paidKey);
     try {
       fireEvent.click(screen.getByRole("button", { name: "New task" }));
-      expect(removal).toHaveBeenCalledWith(paidKey);
-      if (retry === "edit") {
-        removal.mockRestore();
-        await revisitMode(label);
-      }
+      expect(removal).toHaveBeenCalledWith(target);
+      if (retry === "edit") removal.mockRestore();
+      else await revisitMode(label);
       fireEvent.change(screen.getByLabelText(label), { target: { value: scenario.replacement } });
-      expect(sessionStorage.getItem(paidKey)).toBe(retry === "edit" ? null : previous);
+      expect(sessionStorage.getItem(target)).toBe(retry === "edit" ? null : previous);
     } finally {
       removal.mockRestore();
     }
-    original.unmount();
+    page.unmount();
+    await expectFreshForm(visit, key, label);
+  });
+
+  async function expectFreshForm(visit: ReturnType<typeof visits>["visit"], key: string, label: string | RegExp) {
     const fresh = visit();
     render(<Page client={fresh.client} />);
     await screen.findByLabelText(label);
@@ -315,7 +373,7 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     expectNoRunRequests(fresh.calls);
     expectCleanForm(scenario.replacement);
     expect(readProductDraft(key)).toEqual({ values: scenario.expectedValues(scenario.replacement) });
-  });
+  }
 
   async function openSecondDocumentDuringStart(missedEdit = false) {
     const first = makeClientWithDeferredCalls(queues(), { [r.START]: 1 });

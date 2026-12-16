@@ -31,7 +31,7 @@ export type PreparedScenarioStartExecuteOptions = Pick<
  */
 export type PreparedScenarioStart = {
   /** Forget only this operation after a definitive outcome; unresolved sends must retain recovery. */
-  forgetRecovery(): void;
+  readonly forgetRecovery: () => void;
   execute(
     client: PlatformApiClient,
     options?: PreparedScenarioStartExecuteOptions,

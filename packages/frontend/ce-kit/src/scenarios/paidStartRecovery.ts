@@ -56,8 +56,9 @@ export function forgetPaidStart(
   if (!saved || !samePortalOwner(saved.owner, persistence.owner) || saved.scenarioId !== target.scenarioId) return false;
   if (saved.kind === "pending" ? saved.idempotencyKey !== target.idempotencyKey : saved.scenarioSessionId !== target.scenarioSessionId) return false;
   persistence.storage.removeItem(key);
-  // Only a dismissed result can be retried later. A definite rejection already freed its key.
-  if (saved.kind === "accepted" && persistence.storage.getItem(key) === raw) throw new Error("paid_storage_unavailable");
+  // Verify a dismissed result even if acceptance never replaced the pending record.
+  // A definite rejection must release the key even if a subsequent read would fail.
+  if (target.scenarioSessionId !== undefined && persistence.storage.getItem(key) === raw) throw new Error("paid_storage_unavailable");
   return true;
 }
 

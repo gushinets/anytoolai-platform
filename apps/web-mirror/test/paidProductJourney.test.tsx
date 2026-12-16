@@ -16,6 +16,7 @@ import { handoffPreviewPayload } from "@anytoolai/ce-kit/test/handoffs/fixtures"
 import { testProductDefinition, TEST_PRODUCT_MESSAGES_EN } from "./fixtures/testProductDefinition";
 import { errorResponse, resultResponse, runtimeConfigResponse, sessionResponse, startResponse } from "./fixtures/platformResponses";
 import { englishForAllLocales, makeRender } from "./support/renderWithI18n";
+import { blockDraftRemoval } from "./support/draftRecovery";
 
 import { ProposalAIProduct, proposalAiDefinition } from "../src/products/proposalAi/ProposalAIProduct";
 import { PROPOSAL_AI_MESSAGES } from "../src/products/proposalAi/messages";
@@ -305,7 +306,10 @@ it("retries a restored uncertain request without validating an empty product for
   expect(parseBody(starts[0].body)).toMatchObject({ input: { text: "frozen private input" } });
 });
 
-it.each([false, true])("retries a definitely rejected paid start with a new key only for edited input (%s)", async (edited) => {
+it.each([
+  { edited: true, blocked: false }, { edited: true, blocked: true },
+  { edited: false, blocked: false }, { edited: false, blocked: true },
+])("retries a rejected start with a new key only for edits (edited=$edited, blocked=$blocked)", async ({ edited, blocked }) => {
   routeFetch();
   const routed = fetcher.getMockImplementation()!;
   let rejected: RequestInit | undefined;
@@ -314,19 +318,47 @@ it.each([false, true])("retries a definitely rejected paid start with a new key 
     if (path.endsWith("/start") && !rejected) { rejected = init!; return errorResponse(429, "quota_capacity_reserved"); }
     return routed(url, init);
   });
-  render(<ProductRunPage client={createPlatformApiClient()} definition={{ ...testProductDefinition, ...ids }} />);
+  const client = createPlatformApiClient();
+  const saved = () => readPaidStartRecovery(getPaidPersistence(client)!, ids.productId);
+  const page = render(<ProductRunPage client={client} definition={{ ...testProductDefinition, ...ids }} />);
   fireEvent.change(await screen.findByLabelText("Text"), { target: { value: "Original input" } });
-  fireEvent.click(screen.getByRole("button", { name: "Run" }));
-  await screen.findByText("Capacity is temporarily in use. Please try again shortly.");
-  // A definite rejection has no reservation; another mode or a reload may start new work.
-  expect(readPaidStartRecovery(getPaidPersistence(createPlatformApiClient())!, ids.productId)).toBeNull();
-  if (edited) fireEvent.change(screen.getByLabelText("Text"), { target: { value: "Edited input" } });
+  const removal = blocked ? blockDraftRemoval(`anytoolai.paid_start.v1.${ids.productId}`) : undefined;
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
+    await screen.findByText("Capacity is temporarily in use. Please try again shortly.");
+    if (blocked) expect(saved()?.kind).toBe("pending");
+    else expect(saved()).toBeNull();
+  } finally { removal?.mockRestore(); }
+  if (edited) {
+    fireEvent.change(screen.getByLabelText("Text"), { target: { value: "Edited input" } });
+    expect(saved()).toBeNull();
+  }
   fireEvent.click(screen.getByRole("button", { name: "Run" }));
   await screen.findByText("Generated result text.");
   const originalKey = new Headers(rejected?.headers).get("Idempotency-Key");
   const retryKey = new Headers(starts[0].headers).get("Idempotency-Key");
   expect(retryKey === originalKey).toBe(!edited);
   expect(parseBody(starts[0].body)).toMatchObject({ input: { text: edited ? "Edited input" : "Original input" } });
+  page.unmount();
+  expect(saved()).toMatchObject({ kind: "accepted", scenarioSessionId: "session_1" });
+});
+
+it("does not release a rejected key that another document can replay after page exit", async () => {
+  routeFetch(ids.scenarioId, () => errorResponse(429, "quota_capacity_reserved"));
+  const removal = blockDraftRemoval(`anytoolai.paid_start.v1.${ids.productId}`);
+  const client = await submitPaidStart();
+  await screen.findByText("Capacity is temporarily in use. Please try again shortly.");
+  fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
+  removal.mockRestore();
+  const saved = () => readPaidStartRecovery(getPaidPersistence(client)!, ids.productId);
+  const previous = saved();
+  expect(previous?.kind).toBe("pending");
+  fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+  fireEvent.change(screen.getByLabelText("Text"), { target: { value: "Edited input" } });
+  expect(saved()).toEqual(previous);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Run" })); });
+  expect(starts).toHaveLength(1);
+  expect(saved()).toEqual(previous);
 });
 
 it("keeps an uncertain paid key when a later attempt gets a definite capacity rejection", async () => {

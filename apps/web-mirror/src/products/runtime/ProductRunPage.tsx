@@ -7,6 +7,7 @@ import {
   copyResultAndRecordActivation,
   createHandoff,
   createWindowNavigator,
+  forgetPaidStart,
   getResult,
   getRuntimeConfig,
   isAmbiguousFailure,
@@ -34,8 +35,9 @@ import { ErrorState } from "../../components/ErrorState";
 import { DataProcessingNotice, DATA_NOTICE_ID } from "../../components/DataProcessingNotice";
 import { LanguageSwitcher, PORTAL_ACCOUNT_PRODUCTS_TITLES, useHostT, useProductT } from "../../i18n";
 import { getClientStorage } from "./clientStorage";
+import { getPaidPersistence } from "../../lib/portalSession";
 import { webBaseUrlFromProductLocation } from "../../lib/hostUrls";
-import { forgetChosenAttachSession, preferSavedOwnRun, type AttachProps } from "./attachSession";
+import { preferSavedOwnRun, type AttachProps } from "./attachSession";
 import {
   beginDraftSubmission, clearProductDraft, readProductDraft, readProductDraftScenario, removeDraftRun, saveDraftRun,
   saveDraftValues, saveProductDraftScenario,
@@ -300,7 +302,7 @@ type Phase<R, K extends PropertyKey> =
 export function ProductRunPage<V extends Record<string, unknown>, R>(props: ProductRunPageProps<V, R>) {
   const selection = useProductSelection(props.client, [props.definition], props);
   if (selection.state.kind !== "ready") return <ProductSelectionStatus selection={selection} />;
-  return <ResolvedProductRunPage {...props} draft={selection.draft} paidPersistence={selection.paidPersistence} selection={selection.state.selection} />;
+  return <ResolvedProductRunPage {...props} draft={selection.draft} dismissals={selection.dismissals} selection={selection.state.selection} />;
 }
 
 type RejectedInput<V> = Partial<Record<keyof V, { input: Partial<V>; error: FieldError }>>;
@@ -319,7 +321,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   onLockedChange,
   visitId,
   draft,
-  paidPersistence,
+  dismissals,
   selection,
   onAttachBegin,
   onAttachEnd,
@@ -328,7 +330,6 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
 }: ProductRunPageProps<V, R> & {
   selection: ProductSelection;
   draft: VisitDraft | undefined;
-  paidPersistence?: ReturnType<typeof useProductSelection>["paidPersistence"];
   initialVisitForm?: VisitFormSnapshot<V>;
   /** Merge edits and known-input verdicts; null resets the active form. */
   onVisitFormChange?: (change: VisitFormSnapshot<V> | null) => void;
@@ -337,6 +338,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   const { Fields, Result } = definition;
   const paid = client.portalIdentity !== undefined;
   const draftOwner = client.portalIdentity?.owner;
+  const [paidPersistence] = useState(() => getPaidPersistence(client));
   const [recoveryState] = useState(() => {
     try {
       return { recovery: paidPersistence ? readPaidStartRecovery(paidPersistence, definition.productId) : null, failed: false };
@@ -649,8 +651,10 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     if (!paidPersistence || !paidPersistence.isCurrent()) return;
     const prepared = activePreparedRef.current;
     activePreparedRef.current = null;
-    if (sessionId) paidPersistence.dismiss(scenarioId, sessionId, prepared);
-    else callSafely(() => prepared?.forgetRecovery());
+    // The accepted session may still be stored as its original pending request.
+    if (prepared) dismissals?.dismiss(prepared.forgetRecovery, sessionId ? "session" : "rejection");
+    else if (sessionId) dismissals?.dismiss(() =>
+      forgetPaidStart(paidPersistence, { productId, scenarioId, scenarioSessionId: sessionId }));
   }
   // See `ProductRunPageProps.visitId`'s own docstring: falls back to `productId` alone (the old
   // behavior) when no route wrapper supplies a per-visit id.
@@ -800,7 +804,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       // A failed write keeps the old URL recoverable. Only this explicit attempt changes
       // selection; automatic replay/retry and late acceptance must not do so.
       onRecoveryPersisted: selectOwnStart ? () => {
-        forgetChosenAttachSession(productId);
+        dismissals?.leaveChoice();
         callSafely(onAttachEndRef.current);
       } : undefined,
     });
@@ -1178,6 +1182,8 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // Shared by handleSubmit/handleRetry: both begin a (new or reused) prepared start the same way.
   function beginStart(prepared: PreparedScenarioStart, selectOwnStart = false) {
     if (startInFlightRef.current) return;
+    // Retrying a definite capacity rejection reuses its key. It is live again.
+    dismissals?.retain(prepared.forgetRecovery);
     activePreparedRef.current = prepared;
     const startedAtMs = pendingStart?.prepared === prepared && !capacityRejectedSafely
       ? runStartedAtMs ?? Date.now()
@@ -1265,8 +1271,13 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     if (quotaBlocksSubmit()) return;
     if (!reuseExisting && pendingStart) {
       if (uncertainStartsRef.current.has(pendingStart.prepared) || startedSessionsRef.current.has(pendingStart.prepared)) return;
-      try { pendingStart.prepared.forgetRecovery(); }
-      catch { setPhase({ kind: "retryable-error", reason: "storageUnavailable" }); return; }
+      if (capacityRejectedSafely) {
+        // Only a rejection still owned by this visit can release the previous key.
+        dismissals?.flush("edit");
+      } else {
+        try { pendingStart.prepared.forgetRecovery(); }
+        catch { setPhase({ kind: "retryable-error", reason: "storageUnavailable" }); return; }
+      }
     }
     const prepared = reuseExisting
       ? pendingStart.prepared
@@ -1454,7 +1465,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     if (phase.kind !== "result" || isHandoffLocked()) {
       return;
     }
-    if (paid) forgetChosenAttachSession(productId);
+    if (paid) dismissals?.leaveChoice();
     setValues(definition.emptyValues);
     // A failed deletion must not resurrect the old draft or run during this visit.
     if (draft) {
@@ -1503,7 +1514,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     const next = { ...values, [field]: value };
     setValues(next);
     onVisitFormChange?.({ values: next });
-    paidPersistence?.flush();
+    dismissals?.flush("edit");
     if (draft) {
       saveDraftValues(draft.key, next, draft);
       saveProductDraftScenario(productId, scenarioId, draftOwner);

@@ -9,11 +9,12 @@ import { HANDOFF_MESSAGES } from "../src/components/handoffMessages";
 import { createPlatformApiClient } from "../src/lib/apiClient";
 import { getPaidPersistence, installPortalSession, requirePortalAuthorization } from "../src/lib/portalSession";
 import { productDraftKey, readProductDraft, saveDraftValues, saveProductDraftScenario } from "../src/products/runtime/draftStorage";
-import { chooseAttachSession, readAttachSessionId } from "../src/products/runtime/attachSession";
+import { chooseAttachSession, readAttachSessionId, rememberAttachSession } from "../src/products/runtime/attachSession";
 import { proposalAiDefinition } from "../src/products/proposalAi/ProposalAIProduct";
 import { updateDefinition, replyDraftDefinition, prepaidRequestDefinition } from "../src/products/clientUpdateWriter/ClientUpdateWriterProduct";
 import { errorResponse, resultResponse, runtimeConfigResponse, sessionResponse, startResponse } from "./fixtures/platformResponses";
 import { makeRender } from "./support/renderWithI18n";
+import { blockDraftReads, blockDraftRemoval } from "./support/draftRecovery";
 
 const routerPush = vi.hoisted(() => vi.fn());
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: routerPush }), notFound: () => { throw new Error("not found"); } }));
@@ -153,6 +154,31 @@ it.each([false, true])("explicit C survives reload over completed recovery A (sc
   expect(readPaidStartRecovery(recovery(), productId)).toMatchObject({ scenarioSessionId: "A" });
   page.unmount(); open();
   await screen.findByText("Result C");
+  expect(starts).toHaveLength(0);
+});
+
+it.each(["before reset", "before edit", "background handoff"])("keeps a later attachment after New task (%s)", async change => {
+  const page = open(`?session=A&scenario=${scenarioId}`);
+  await screen.findByText("Result A");
+  const chooseLater = () => chooseAttachSession(productId, "C", "2026-11-13T00:00:00Z");
+  if (change === "before reset") chooseLater();
+  const key = `anytoolai.attach_session.${productId}`;
+  const fault = change === "background handoff" ? blockDraftReads(key) : blockDraftRemoval(key);
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    if (change !== "before reset") expect(fault).toHaveBeenCalledWith(key);
+  } finally {
+    fault.mockRestore();
+  }
+  if (change === "before edit") chooseLater();
+  if (change === "background handoff") rememberAttachSession(productId, "C", "2026-11-13T00:00:00Z");
+  fireEvent.change(screen.getByLabelText("Progress notes"), { target: { value: "Replacement" } });
+  page.unmount();
+  expect(readAttachSessionId(productId)).toBe("C");
+  sessions.length = 0;
+  open();
+  await screen.findByText("Result C");
+  expect(sessions).not.toContain("A");
   expect(starts).toHaveLength(0);
 });
 

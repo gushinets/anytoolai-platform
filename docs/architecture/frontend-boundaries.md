@@ -169,8 +169,11 @@ The shared runtime, not a product, owns the web side of a handoff:
   `useAttachSession` owns attachment persistence and URL consumption through `AttachProps`.
   The selection, retry/discard and storage-failure rules below govern restoration.
   Once selected, `ProductRunPage` polls the already-queued session without a new start or
-  reservation; backend success consumes the existing reservation. A normal end clears only
-  the matching attachment whose polling began; explicit discard also works before polling.
+  reservation. Backend success consumes the existing reservation. A normal end clears only
+  the matching attachment whose polling began. Explicit discard also works before polling.
+  If storage cannot be read or the removal cannot be confirmed, the visit keeps the
+  original session ID and retries on edit, page exit or product unmount. Each attempt
+  preserves a different active selection and any unrelated background fallback.
   Guest session/result GETs retain their existing opaque public-handle behavior without a
   guest-id parameter. Paid session/result reads require a valid delegated identity and matching
   saved execution owner; knowing the session ID does not authorize access. The session itself
@@ -260,14 +263,19 @@ The shared runtime, not a product, owns the web side of a handoff:
   request preserves the latest stored editable fields. If they cannot be read, replay
   leaves the draft untouched and the accepted session remains in `paid_start`.
   New task and terminal failures dismiss the corresponding paid result. If removal
-  fails, the product visit retains its identity across mode changes. The next edit,
-  page exit or product unmount retries removal only for the same owner, product,
-  scenario and accepted session. Deferred cleanup always preserves pending requests.
+  fails, the product visit retries the original operation on edit, page exit or
+  product unmount, even after a mode change. Each attempt checks the owner, product
+  and scenario. An accepted result can still have a pending record if saving the
+  session ID failed. Only the original prepared request can remove its own pending
+  key. A restored result can remove only its matching accepted session.
   A new paid send requires successful verification. If the first write leaves
   the slot unchanged, the user can retry it. A verified or potentially stored
   request, including a write whose verification read threw, requires the same
   idempotency key on retry, replay and acceptance. A confirmed release after
-  definitive rejection frees the slot. After acceptance, a thrown verification read gets one
+  definitive rejection frees the slot. Retrying that key cancels any outstanding
+  removal for the rejection. Page exit ends those retries because a different page
+  can reuse the key while the first page is in the browser's history cache.
+  After acceptance, a thrown verification read gets one
   more read without rewriting the record or repeating the request. Binding the
   draft requires the current identity and an exact match of the accepted record,
   including owner, product, scenario and session.

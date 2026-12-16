@@ -84,7 +84,7 @@ export function MultiModeProduct<Id extends string, R>({
         onLockedChange={setLocked}
         visitId={visitId}
         selection={state.selection}
-        paidPersistence={selection.paidPersistence}
+        dismissals={selection.dismissals}
         draft={selection.draft}
         initialVisitForm={retainModeInputsForVisit ? modeForms.current.get(mode.definition.scenarioId) : undefined}
         onVisitFormChange={retainModeInputsForVisit ? (change: VisitFormSnapshot<Record<string, unknown>> | null) => {
