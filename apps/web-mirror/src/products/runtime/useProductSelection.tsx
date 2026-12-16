@@ -73,7 +73,7 @@ function useVisitRecovery(client: PlatformApiClient, scenarios: readonly Selecti
     const entries = new Map<string, VisitDraft>();
     const choice = createModeChoice(scenarios[0].productId, client.portalIdentity?.owner);
     function beforeStart() {
-      for (const draft of entries.values()) if (draft.binding?.target?.confirm) retryDraftChanges(draft.key, draft);
+      for (const draft of entries.values()) if (draft.target?.confirm) retryDraftChanges(draft.key, draft);
       dismissals.flush();
     }
     for (const { productId, scenarioId, messageScope, draft } of scenarios) {

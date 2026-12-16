@@ -695,9 +695,7 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     const { visit, key } = visits(access);
     const label = await completeOwnResult(visit);
     const saved = readProductDraft(key);
-    // The guest attachment first checks whether the preferred run still exists.
-    let remaining = access === "guest" ? 1 : 0;
-    const blocked = blockDraftReads(key, 2, () => remaining-- <= 0);
+    const blocked = blockDraftReads(key, 2);
     const fresh = visit();
     render(<Page client={fresh.client} />);
     await screen.findByText("New own result.");
@@ -2013,5 +2011,394 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     render(<Page client={second.client} />);
     await screen.findByText("Old attached result.");
     expect(second.calls.some((call) => call.key === r.SESSION || call.key.endsWith("/start"))).toBe(false);
+  });
+
+  const accessModes = ["guest", "paid"] as const;
+
+  async function firstResult(access: (typeof accessModes)[number], extend?: (routes: RouteQueues) => void) {
+    const { visit, key } = visits(access);
+    const first = visit(true, false, extend);
+    const { original, label } = await fillForm(first.client);
+    fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
+    await screen.findByText("New own result.");
+    expect(readProductDraft(key)?.run?.scenarioSessionId).toBe("session_1");
+    return { visit, key, original, label, first };
+  }
+
+  function exitPage(page: ReturnType<typeof render>) {
+    fireEvent(window, new PageTransitionEvent("pagehide", { persisted: false }));
+    page.unmount();
+  }
+
+  const third = { scenario_session_id: "session_3", result_artifact_id: "result_3" };
+  const thirdSession = "GET /v1/scenario-sessions/session_3";
+  const thirdResult = "GET /v1/results/result_3";
+  function withThirdRun(routes: RouteQueues, startIndex = routes[r.START]!.length) {
+    routes[r.START]![startIndex] = startResponse({ scenario_session_id: third.scenario_session_id });
+    routes[thirdSession] = Array.from({ length: 2 }, () => sessionResponse({ ...third, scenario_id: ids.scenarioId }));
+    routes[thirdResult] = [resultResponse(ids, { ...third, output: { text: "Third result." } })];
+  }
+
+  it.each(accessModes.flatMap(access =>
+    [false, true].flatMap(edit => [false, true].map(blocked => ({ access, edit, blocked }))),
+  ))("DEV-982 Back after a newer run ($access, edit=$edit, draft read blocked=$blocked)", async ({
+    access, edit, blocked,
+  }) => {
+    // The other document starts B. This one starts A and C.
+    const { visit, key, first, original, label } = await firstResult(access, routes => withThirdRun(routes, 1));
+    const originalInput = readProductDraft(key)!.values as Record<string, string>;
+    const other = visit();
+    const back = openOtherDocument(original, other.client);
+    await screen.findByText("New own result.");
+    fireEvent.change(screen.getByLabelText(label), { target: { value: scenario.replacement } });
+    fireEvent.click(screen.getByRole("button", { name: scenario.rewrite }));
+    await screen.findByText("Replacement result.");
+    expect(readProductDraft(key)?.run?.scenarioSessionId).toBe("session_2");
+    back();
+
+    // Only the editable draft is unreadable. Reads recover before the response to C.
+    const typed = "Edited after returning to the first form.";
+    const reads = blocked ? blockDraftReads(key) : undefined;
+    let startedAtMs: number;
+    try {
+      if (edit) fireEvent.change(screen.getByLabelText(label), { target: { value: typed } });
+      startedAtMs = submitAt(scenario.rewrite);
+      if (reads) expect(reads.mock.results.some(result => result.type === "throw")).toBe(true);
+    } finally {
+      reads?.mockRestore();
+    }
+    await screen.findByText("Third result.");
+    expect(first.calls.filter(call => call.key === r.START)).toHaveLength(2);
+    expect(other.calls.filter(call => call.key === r.START)).toHaveLength(1);
+    exitPage(original);
+
+    const fresh = visit(false, false, withThirdRun);
+    render(<Page client={fresh.client} />);
+    const field = await screen.findByLabelText<HTMLTextAreaElement>(label);
+    await screen.findByText("Third result.");
+    const saved = readProductDraft(key);
+    expect(saved?.run).toEqual({
+      scenarioSessionId: third.scenario_session_id,
+      input: edit ? { ...originalInput, [scenario.primaryField]: typed } : originalInput,
+      startedAtMs,
+    });
+    expect(field.value).toBe(edit ? typed : scenario.replacement);
+    expect(fresh.calls.map(call => call.key)).toContain(thirdResult);
+    expect(screen.queryByText("Replacement result.")).toBeNull();
+    expect(fresh.calls.some(call => call.key === nextSession || call.key === nextResult || call.key === r.START)).toBe(false);
+  });
+
+  async function submitSecondRun() {
+    for (const [field, value] of scenario.fields) {
+      fireEvent.change(screen.getByLabelText(field), { target: { value } });
+    }
+    fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
+    await screen.findByText("Replacement result.");
+  }
+
+  it.each(accessModes)("keeps the last %s edit across two resets with an unverified empty draft", async access => {
+    const { visit, key, original, label } = await firstResult(access);
+    const reads = blockDraftReads(key);
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    expect(reads.mock.results.some(result => result.type === "throw")).toBe(true);
+
+    // The first reset landed. The second one cannot even write its empty record.
+    const writes = blockDraftWrites(key, "all");
+    const removal = blockDraftRemoval(key);
+    try {
+      await submitSecondRun();
+      fireEvent.click(screen.getByRole("button", { name: "New task" }));
+      fireEvent.change(screen.getByLabelText(label), { target: { value: scenario.replacement } });
+      expect(writes).toHaveBeenCalledWith(key, expect.any(String));
+      expect(removal).toHaveBeenCalledWith(key);
+    } finally {
+      reads.mockRestore();
+      writes.mockRestore();
+      removal.mockRestore();
+    }
+    const empty = JSON.parse(sessionStorage.getItem(key)!) as { task: unknown };
+    expect(empty.task).toBeTypeOf("string");
+    expect(empty).toEqual({ v: 1, task: empty.task });
+    exitPage(original);
+
+    const fresh = visit();
+    render(<Page client={fresh.client} />);
+    await screen.findByLabelText(label);
+    await act(async () => {});
+    expectCleanForm(scenario.replacement);
+    expect(readProductDraft(key)).toEqual({ values: scenario.expectedValues(scenario.replacement) });
+    expectNoRunRequests(fresh.calls);
+  });
+
+  it.each(accessModes)("replaces a %s run first persisted by an unverified edit", async access => {
+    const { visit, key, original, label } = await firstResult(access, withThirdRun);
+    const reads = blockDraftReads(key);
+    const writes = blockDraftWrites(key, "all");
+    const removal = blockDraftRemoval(key);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "New task" }));
+      await submitSecondRun();
+    } finally {
+      reads.mockRestore();
+      writes.mockRestore();
+      removal.mockRestore();
+    }
+    expect(readProductDraft(key)?.run?.scenarioSessionId).toBe("session_1");
+
+    // B lands with the edit. Only C's response can verify the new predecessor.
+    const verify = blockDraftReads(key, Infinity, raw => raw?.includes('"session_2"') === true);
+    let startedAtMs: number;
+    try {
+      fireEvent.change(screen.getByLabelText(label), { target: { value: scenario.replacement } });
+      expect(verify.mock.results.some(result => result.type === "throw")).toBe(true);
+      startedAtMs = submitAt(scenario.rewrite);
+    } finally {
+      verify.mockRestore();
+    }
+    await screen.findByText("Third result.");
+    exitPage(original);
+
+    const fresh = visit(false, false, withThirdRun);
+    render(<Page client={fresh.client} />);
+    await screen.findByText("Third result.");
+    const saved = readProductDraft(key);
+    expect(saved?.values).toMatchObject({ [scenario.primaryField]: scenario.replacement });
+    expect(saved?.run).toEqual({ scenarioSessionId: third.scenario_session_id, input: saved?.values, startedAtMs });
+    expect(screen.getByLabelText<HTMLTextAreaElement>(label).value).toBe(scenario.replacement);
+    expect(fresh.calls.map(call => call.key)).toContain(thirdResult);
+    expect(fresh.calls.some(call => call.key === nextSession || call.key === nextResult || call.key === r.START)).toBe(false);
+  });
+
+  it("rechecks a deferred paid binding after another document dismissed the operation", async () => {
+    const { visit, key, original, label } = await firstResult("paid");
+    const before = readProductDraft(key);
+    const writes = blockDraftWrites(key, "all");
+    const removal = blockDraftRemoval(key);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: scenario.rewrite }));
+      await screen.findByText("Replacement result.");
+      expect(paidRecoveryKind()).toBe("accepted");
+      expect(writes).toHaveBeenCalledWith(key, expect.any(String));
+      const back = openOtherDocument(original, visit().client);
+      await screen.findByText("Replacement result.");
+      fireEvent.click(screen.getByRole("button", { name: "New task" }));
+      expect(sessionStorage.getItem(paidKey)).toBeNull();
+      expect(removal).toHaveBeenCalledWith(key);
+      back();
+    } finally {
+      removal.mockRestore();
+      writes.mockRestore();
+    }
+    exitPage(original);
+    expect(readProductDraft(key)).toEqual(before);
+    expect(sessionStorage.getItem(paidKey)).toBeNull();
+    const fresh = visit();
+    render(<Page client={fresh.client} />);
+    await screen.findByLabelText(label);
+    await act(async () => {});
+    expectNoRunRequests(fresh.calls);
+  });
+
+  describe("DEV-982 combinations", () => {
+    const edits = ["exit", "erase", "submit", ...(scenario.radio ? ["switch"] : [])];
+    it.each(accessModes.flatMap(access => edits.flatMap(action =>
+      [false, true].map(blockReset => ({ access, action, blockReset })),
+    )))("E • $access • $action • blocked reset $blockReset", async ({ access, action, blockReset }) => {
+      const { visit, key, original, label, first } = await firstResult(access);
+      const remove = blockDraftRemoval(key);
+      const writes = blockReset ? blockDraftWrites(key, "all") : undefined;
+      try {
+        fireEvent.click(screen.getByRole("button", { name: "New task" }));
+        expect(remove).toHaveBeenCalledWith(key);
+        if (writes) expect(writes).toHaveBeenCalledWith(key, expect.any(String));
+        // Let the first verified opportunity to store every field be the primary edit below.
+        if (action === "submit") {
+          for (const [field, value] of scenario.fields.slice(1)) {
+            fireEvent.change(screen.getByLabelText(field), { target: { value } });
+          }
+        }
+      } finally {
+        remove.mockRestore();
+        writes?.mockRestore();
+      }
+
+      const prefix = scenario.replacement.slice(0, 3);
+      const finalText = action === "erase" ? "" : scenario.replacement;
+      const reads = blockDraftReads(key, Infinity, raw => raw?.includes(JSON.stringify(prefix)) === true);
+      try {
+        fireEvent.change(screen.getByLabelText(label), { target: { value: prefix } });
+        fireEvent.change(screen.getByLabelText(label), { target: { value: finalText } });
+        expect(screen.getByLabelText<HTMLTextAreaElement>(label).value).toBe(finalText);
+        expect(reads.mock.results.some(result => result.type === "throw")).toBe(true);
+      } finally {
+        reads.mockRestore();
+      }
+
+      let startedAtMs: number | undefined;
+      if (action === "submit") {
+        startedAtMs = submitAt(scenario.submit);
+        await screen.findByText("Replacement result.");
+        expect(first.calls.filter(call => call.key === r.START)).toHaveLength(2);
+      } else if (action === "switch" && scenario.radio) {
+        const other = mode === "update" ? "Reply Draft" : "Update";
+        fireEvent.click(screen.getByRole("radio", { name: other }));
+        await screen.findByLabelText(other === "Update" ? "Progress notes" : "Client message");
+        fireEvent.click(screen.getByRole("radio", { name: scenario.radio }));
+        await screen.findByLabelText(label);
+        expect(screen.getByLabelText<HTMLTextAreaElement>(label).value).toBe(finalText);
+      }
+      exitPage(original);
+      const fresh = visit();
+      render(<Page client={fresh.client} />);
+      const field = await screen.findByLabelText<HTMLTextAreaElement>(label);
+      if (action === "submit") {
+        await screen.findByText("Replacement result.");
+        expectOnlyReplacement(fresh.calls, access === "paid" && Boolean(scenario.radio));
+        const saved = readProductDraft(key);
+        expect(saved?.run?.startedAtMs).toBe(startedAtMs);
+        expect(saved?.run?.input).toMatchObject({ [scenario.primaryField]: finalText });
+        expect.soft(saved?.values).toEqual(saved?.run?.input);
+        expect.soft(screen.queryByText("Created from previous details")).toBeNull();
+      } else {
+        await act(async () => {});
+        expectNoRunRequests(fresh.calls);
+        expect(readProductDraft(key)?.run).toBeUndefined();
+      }
+      expect(field.value).toBe(finalText);
+    });
+
+    it.each(accessModes.flatMap(access => ["reset", "rewrite", "rewrite and edit", "rewrite with early recovery", "failed", "expired"].flatMap(action =>
+      [false, true].map(blockReset => ({ access, action, blockReset })),
+    )))("R • $access • $action • blocked reset $blockReset", async ({ access, action, blockReset }) => {
+      const terminal = action === "failed" || action === "expired";
+      const rewriting = action.startsWith("rewrite");
+      let startedAtMs: number | undefined;
+      let blockReads = true;
+      let blockWrites = blockReset;
+      const { visit, key, original, label, first } = await firstResult(access, routes => {
+        withThirdRun(routes);
+        if (action === "rewrite with early recovery") {
+          routes[r.START]![2] = () => {
+            blockReads = false;
+            blockWrites = false;
+            return startResponse({ scenario_session_id: third.scenario_session_id });
+          };
+        }
+        if (terminal) {
+          routes[nextSession] = [sessionResponse({
+            ...nextIds, scenario_id: ids.scenarioId, status: action, result_artifact_id: null,
+          })];
+        }
+      });
+      const set = Storage.prototype.setItem;
+      const remove = blockDraftRemoval(key);
+      // The write of B lands. Storage cannot verify it or service subsequent reads.
+      const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, item, value) {
+        if (this === sessionStorage && item === key && blockWrites && !value.includes('"session_2"')) {
+          throw new DOMException("Full", "QuotaExceededError");
+        }
+        set.call(this, item, value);
+      });
+      const reads = blockDraftReads(key, Infinity, raw => blockReads && raw?.includes('"session_2"') === true);
+      try {
+        fireEvent.click(screen.getByRole("button", { name: "New task" }));
+        expect(remove).toHaveBeenCalledWith(key);
+        for (const [field, value] of scenario.fields) {
+          fireEvent.change(screen.getByLabelText(field), { target: { value } });
+        }
+        blockWrites = true;
+        fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
+        if (terminal) await screen.findByRole("alert");
+        else await screen.findByText("Replacement result.");
+        expect(reads.mock.results.some(result => result.type === "throw")).toBe(true);
+        if (action === "reset") fireEvent.click(screen.getByRole("button", { name: "New task" }));
+        if (rewriting) {
+          startedAtMs = submitAt(scenario.rewrite);
+          await screen.findByText("Third result.");
+          expect(first.calls.filter(call => call.key === r.START)).toHaveLength(3);
+        }
+      } finally {
+        reads.mockRestore();
+        write.mockRestore();
+        remove.mockRestore();
+      }
+
+      if (!rewriting || action === "rewrite and edit") {
+        fireEvent.change(screen.getByLabelText(label), { target: { value: scenario.replacement } });
+      }
+      exitPage(original);
+      const fresh = visit(false, false, withThirdRun);
+      render(<Page client={fresh.client} />);
+      const field = await screen.findByLabelText<HTMLTextAreaElement>(label);
+      await act(async () => {});
+      const saved = readProductDraft(key);
+      if (rewriting) {
+        expect(saved?.run?.scenarioSessionId).toBe(third.scenario_session_id);
+        expect(saved?.run?.startedAtMs).toBe(startedAtMs);
+        expect(saved?.run?.input).toMatchObject({ [scenario.primaryField]: scenario.fields[0]![1] });
+        expect.soft(fresh.calls.map(call => call.key)).toContain(thirdResult);
+        expect.soft(screen.queryByText("Replacement result.")).toBeNull();
+        expect(fresh.calls.some(call => call.key === nextSession || call.key === nextResult || call.key === r.START)).toBe(false);
+        expect(screen.getByText("Third result.")).toBeTruthy();
+        expect(field.value).toBe(action === "rewrite and edit" ? scenario.replacement : scenario.fields[0]![1]);
+      } else {
+        expect(field.value).toBe(scenario.replacement);
+        expect.soft(saved?.run).toBeUndefined();
+        expectNoRunRequests(fresh.calls);
+        expect(screen.queryByRole("alert")).toBeNull();
+      }
+    });
+
+    if (scenario.radio) {
+      const currentMode = scenario.radio;
+      const siblings = cases.filter(row => row.productId === productId && row.mode !== mode);
+      it.each(siblings.flatMap(other => [0, 4].map(failures => ({ other, failures }))))(
+        "M • return from $other.mode • sibling read failures $failures", async ({ other, failures }) => {
+          const sibling = { productId, scenarioId: productId + "." + other.mode + "_v1" };
+          const routes: RouteQueues = queues();
+          const config = { ...ids, scenarioIds: cases.filter(row => row.productId === productId)
+            .map(row => productId + "." + row.mode + "_v1") };
+          routes[r.RUNTIME_CONFIG]!.push(...Array.from({ length: 3 }, () => runtimeConfigResponse(config)));
+          routes[r.SESSION]!.push(sessionResponse({ scenario_id: ids.scenarioId }));
+          routes[r.RESULT]!.push(resultResponse(ids, { output: { text: "New own result." } }));
+          routes[routesFor(sibling).START] = [startResponse({ scenario_session_id: "session_2" })];
+          routes[nextSession] = [sessionResponse({ ...nextIds, scenario_id: sibling.scenarioId })];
+          routes[nextResult] = [resultResponse(sibling, { ...nextIds, output: { text: "Sibling result." } })];
+
+          const { original, label } = await fillForm(makeClient(routes).client);
+          fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
+          await screen.findByText("New own result.");
+          fireEvent.click(screen.getByRole("radio", { name: other.radio }));
+          for (const [field, value] of other.fields) {
+            fireEvent.change(await screen.findByLabelText(field), { target: { value } });
+          }
+          fireEvent.click(screen.getByRole("button", { name: other.submit }));
+          await screen.findByText("Sibling result.");
+          fireEvent.click(screen.getByRole("radio", { name: currentMode }));
+          await screen.findByText("New own result.");
+          exitPage(original);
+
+          const otherKey = productDraftKey(productId, other.mode);
+          const previous = sessionStorage.getItem(otherKey);
+          expect(readProductDraft(otherKey)?.run?.scenarioSessionId).toBe("session_2");
+          const reads = blockDraftReads(otherKey, failures);
+          const fresh = makeClient(queues());
+          try {
+            render(<Page client={fresh.client} />);
+            const field = await screen.findByLabelText<HTMLTextAreaElement>(label);
+            await act(async () => {});
+            expect(field.value).toBe(scenario.fields[0]![1]);
+            expect(reads).not.toHaveBeenCalledWith(otherKey);
+            expect(fresh.calls.map(call => call.key).filter(item =>
+              item.startsWith("GET /v1/scenario-sessions/") || item.startsWith("GET /v1/results/") || item.endsWith("/start"),
+            )).toEqual([r.SESSION, r.RESULT]);
+            expect(screen.getByText("New own result.")).toBeTruthy();
+          } finally {
+            reads.mockRestore();
+          }
+          expect(sessionStorage.getItem(otherKey)).toBe(previous);
+        },
+      );
+    }
   });
 });

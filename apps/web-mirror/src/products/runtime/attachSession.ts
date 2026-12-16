@@ -84,12 +84,14 @@ function targetOf(entry?: StoredAttach | null, id = entry?.active ?? entry?.id):
 /** Null is a confirmed absence of an attachment to restore. Undefined means the entry was unreadable. */
 function selectionOf(entry: StoredAttach | null | undefined): AttachmentTarget | null | undefined {
   if (entry === undefined) return undefined;
+  const target = targetOf(entry);
+  if (!target) return null;
   if (entry?.draft) {
     const run = storedRunId(entry.draft.key);
     if (run === undefined) return undefined;
     if (run === entry.draft.scenarioSessionId) return null;
   }
-  return targetOf(entry) ?? null;
+  return target;
 }
 
 export function readAttachmentSelection(productId: string) {

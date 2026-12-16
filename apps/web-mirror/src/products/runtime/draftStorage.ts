@@ -11,27 +11,26 @@ type DraftRecord = StoredDraft & { task?: string; fieldsVersion?: string };
 type DraftRead = DraftRecord | typeof UNAVAILABLE;
 const EMPTY: DraftRecord = Object.freeze({});
 
-type DraftStamp = { task?: string; fieldsVersion?: string; predecessor?: string };
-type Basis = { stamp?: DraftStamp; proposed?: DraftStamp; live: boolean };
-type Edit = { basis: Basis; values: unknown; version: string };
-type Reset = { basis: Basis; task: string; onlyRun?: string };
-type BindingTarget = {
+type Revision = { task?: string; fieldsVersion?: string; run?: string };
+// An explicit action after Back can precede the first readable draft. Only
+// actions from that return may adopt the next observation, and only until exit.
+type DraftAction = { afterExit?: symbol };
+type Target = DraftAction & {
   id: string;
-  // Removing a session can also retire the predecessor it already displaced in this visit.
-  basis?: Basis;
   run?: StoredRun;
   onSaved?: () => void;
   confirm?: () => boolean;
+  retireOnly?: boolean;
 };
 
-type BindingChange = { reset?: Reset; target?: BindingTarget };
-type DraftChanges = { edit?: Edit; binding?: BindingChange };
-type ResolvedDraft = { current: DraftRead; base: DraftRead; reset?: Reset };
-
-/** Owned by one form for the product visit, including mode remounts. */
-export type DraftRecovery = DraftChanges & {
-  observed?: Basis;
-  submission?: Basis;
+export type DraftRecovery = {
+  previous?: Revision;
+  attempted?: Revision;
+  unreadExit?: symbol;
+  reset?: { task: string; onlyRun?: string };
+  edit?: DraftAction & { version: string; values: unknown };
+  submission?: DraftAction;
+  target?: Target;
 };
 
 function paidDraftScope(owner: PortalOwner): string {
@@ -148,218 +147,150 @@ function read(key: string): DraftRead {
   return raw === undefined ? UNAVAILABLE : parseDraft(raw) ?? {};
 }
 
-function stampOf(record: DraftRecord): DraftStamp {
-  return { task: record.task, fieldsVersion: record.fieldsVersion, predecessor: record.run?.scenarioSessionId };
+function revision(d: DraftRecord): Revision {
+  return { task: d.task, fieldsVersion: d.fieldsVersion, run: d.run?.scenarioSessionId };
 }
 
-function basisFor(current: DraftRead, observed?: Basis): Basis {
-  return current === UNAVAILABLE ? { ...observed, live: true } : { live: true, stamp: stampOf(current) };
-}
-
-// A new user action can use the current document's observations when reading fails.
-function actionBasis(current: DraftRead, recovery: DraftRecovery): Basis {
-  const observed = recovery.observed;
-  return basisFor(current, observed?.live ? observed : undefined);
-}
-
-// A write followed by an unreadable slot can leave either revision in storage.
-// Check each as a unit so fields from different tasks can never prove ownership.
-function matches(basis: Basis, now: DraftStamp, ...parts: ("predecessor" | "fieldsVersion")[]) {
-  const agrees = (stamp: DraftStamp) => (basis.live || stamp.task !== undefined) &&
-    stamp.task === now.task && parts.every(part => stamp[part] === now[part]);
-  return (basis.stamp ? agrees(basis.stamp) : basis.live) || (basis.proposed !== undefined && agrees(basis.proposed));
-}
-
-function knownBasis(basis: Basis, now: DraftStamp): Basis {
-  return { live: basis.live, stamp: now };
-}
-
-function matchingReset(reset: Reset | undefined, current: DraftRead): Reset | undefined {
-  if (!reset || current === UNAVAILABLE) return reset;
-  const now = stampOf(current);
-  if (reset.onlyRun && now.predecessor !== reset.onlyRun) return undefined;
-  // Removal can land even if verification and fallback both fail. Keep the
-  // proposed run intact in case the original write landed and removal did not.
-  if (reset.basis.live && current === EMPTY) return reset;
-  return matches(reset.basis, now, "predecessor", "fieldsVersion")
-    ? { task: reset.task, basis: knownBasis(reset.basis, now) } : undefined;
-}
-
-function resolveDraft(current: DraftRead, pendingReset?: Reset): ResolvedDraft {
-  const reset = matchingReset(pendingReset, current);
-  if (current === UNAVAILABLE && reset?.onlyRun) return { current, base: current, reset };
-  return { current, base: reset ? { task: reset.task } : current, reset };
-}
-
-function readDraft(key: string, recovery?: DraftRecovery): ResolvedDraft {
-  const current = read(key);
-  const reset = recovery?.binding?.reset;
-  const observed = recovery?.observed;
-  const resetDisproved = current === UNAVAILABLE && observed?.live && observed.stamp?.task !== reset?.task;
-  return resolveDraft(current, resetDisproved ? undefined : reset);
-}
-
-/** Apply the same changes when projecting the form and when preparing a storage write. */
-function applyChanges(draft: ResolvedDraft, changes: DraftChanges, confirmed = false) {
-  const { reset } = draft;
-  const base = draft.base === UNAVAILABLE ? {} : draft.base;
-  const now = stampOf(base);
-  let { edit } = changes;
-  const target = changes.binding?.target;
-  const targetBasis = target?.basis;
-  const keepTarget = target && (target.id === now.predecessor
-    ? !target.run || (targetBasis && matches(targetBasis, now))
-    : targetBasis && matches(targetBasis, now, "predecessor"));
-  if (edit && !matches(edit.basis, now, "fieldsVersion")) edit = undefined;
-
-  const next = { ...base };
-  if (edit) {
-    edit = { ...edit, basis: knownBasis(edit.basis, now) };
-    next.values = edit.values;
-    next.fieldsVersion = edit.version;
+// Filter all pending changes against the same physical observation before
+// advancing the observation. Each change depends only on the part it owns.
+function align(recovery: DraftRecovery, current: DraftRecord) {
+  const now = revision(current);
+  // After pagehide a task ID is required to distinguish a later document.
+  const agrees = (...keys: (keyof Revision)[]) =>
+    (!recovery.previous && !recovery.unreadExit) || [recovery.previous, recovery.attempted].some(v =>
+      v && (!recovery.unreadExit || v.task !== undefined) && v.task === now.task && keys.every(k => v[k] === now[k]));
+  const reset = recovery.reset;
+  if (reset) {
+    const valid = reset.onlyRun ? reset.onlyRun === now.run :
+      agrees("fieldsVersion", "run") || (!recovery.unreadExit && current === EMPTY) ||
+      (current.task === reset.task && !current.run && current.values === undefined);
+    if (!valid) recovery.reset = undefined;
   }
-  if (keepTarget && (!target.confirm || confirmed) && next.run?.scenarioSessionId !== target.run?.scenarioSessionId) next.run = target.run;
-  return {
-    base, next, edit, reset,
-    target: keepTarget && targetBasis ? { ...target, basis: knownBasis(targetBasis, now) } : keepTarget ? target : undefined,
-  };
+  function applies(action: DraftAction, part: "fieldsVersion" | "run") {
+    if (recovery.unreadExit && action.afterExit === recovery.unreadExit) return true;
+    return reset ? Boolean(recovery.reset) : agrees(part);
+  }
+  if (recovery.edit && !applies(recovery.edit, "fieldsVersion")) recovery.edit = undefined;
+  if (recovery.submission && !applies(recovery.submission, "run")) recovery.submission = undefined;
+  if (recovery.target && recovery.target.id !== now.run && !applies(recovery.target, "run")) recovery.target = undefined;
+
+  recovery.previous = now;
+  recovery.attempted = undefined;
+  recovery.unreadExit = undefined;
 }
 
-function storedDraft(record: DraftRecord): StoredDraft | undefined {
-  const { values, run } = record;
-  if (values === undefined && run === undefined) return undefined;
-  return { ...(values === undefined ? {} : { values }), ...(run ? { run } : {}) };
+function project(recovery: DraftRecovery, current: DraftRecord, confirmed = false) {
+  const next: DraftRecord = recovery.reset ? { task: recovery.reset.task } : { ...current };
+  if (recovery.edit) {
+    next.values = recovery.edit.values;
+    next.fieldsVersion = recovery.edit.version;
+  }
+  const target = recovery.target;
+  if (target?.retireOnly && target.id !== next.run?.scenarioSessionId) return next;
+  if (target && (!target.confirm || confirmed) && target.run?.scenarioSessionId !== next.run?.scenarioSessionId) {
+    next.run = target.run;
+  }
+  return next;
 }
 
-export function readProductDraft(key: string, recovery?: DraftRecovery): StoredDraft | undefined {
-  const draft = readDraft(key, recovery);
-  return draft.current === UNAVAILABLE ? undefined : storedDraft(applyChanges(draft, recovery ?? {}).next);
-}
-
-/** Record proof of a load without migrating its contents. */
 export function observeDraft(key: string, recovery: DraftRecovery): StoredDraft | undefined {
-  const draft = readDraft(key, recovery);
-  if (draft.current === UNAVAILABLE) return undefined;
-  recovery.observed = basisFor(draft.base);
-  return storedDraft(applyChanges(draft, recovery).next);
+  const current = read(key);
+  if (current === UNAVAILABLE) return;
+  align(recovery, current);
+  const { values, run } = project(recovery, current);
+  if (values !== undefined || run) return { ...(values === undefined ? {} : { values }), ...(run ? { run } : {}) };
 }
 
-function persist(key: string, record: DraftRecord, removeFirst: boolean): DraftRead {
-  if (removeFirst && writeTabValue(key, null)) return {};
-  // Keep the new task identity in the same slot if deletion is blocked.
-  try {
-    return writeTabValue(key, JSON.stringify({ v: STORAGE_VERSION, ...record })) ? record : UNAVAILABLE;
-  } catch {
-    return UNAVAILABLE;
-  }
+export function readProductDraft(key: string, recovery?: DraftRecovery) {
+  return observeDraft(key, { ...recovery });
 }
 
-function flush(key: string, recovery: DraftRecovery, draft: ResolvedDraft, action?: "reset" | "defer"): void {
-  const { current } = draft;
-  const binding = recovery.binding;
+function sync(key: string, recovery: DraftRecovery, change?: (current: DraftRead) => void, defer = false) {
+  const current = read(key);
+  if (current !== UNAVAILABLE) align(recovery, current);
+  change?.(current);
+  // Paid ownership must still hold when the draft write actually succeeds.
   let confirmed = false;
-  if (binding?.target?.confirm && action !== "defer") {
+  if (recovery.target?.confirm && !defer) {
     try {
-      confirmed = binding.target.confirm();
-      if (!confirmed) delete binding.target;
-    } catch { /* Save the fields separately until paid storage is readable. */ }
+      if (!recovery.target.confirm()) recovery.target = undefined;
+      else confirmed = true;
+    } catch { /* wait for paid proof */ }
   }
-  if (current === UNAVAILABLE && action !== "reset") return;
-  const { base, next, edit, reset, target } = applyChanges(draft, recovery, confirmed);
-  const submission = recovery.submission;
-  const now = stampOf(base);
-  const matchingSubmission = submission && matches(submission, now, "predecessor");
-
-  recovery.edit = edit;
-  recovery.binding = reset || target ? { reset, target } : undefined;
-
-  const needsTask = !next.task && (edit || target?.run || matchingSubmission);
+  // Only an unconditional reset in this document can clear an unreadable slot.
+  if (current === UNAVAILABLE && (
+    !recovery.reset || recovery.reset.onlyRun || recovery.unreadExit || recovery.edit || recovery.submission || recovery.target
+  )) return;
+  const base = current === UNAVAILABLE ? {} : current;
+  const next = project(recovery, base, confirmed);
+  const needsTask = !next.task && (recovery.edit || recovery.target?.run || recovery.submission);
   if (needsTask) next.task = generateIdempotencyKey();
-  const removeFirst = Boolean(reset && !edit && !next.run && !matchingSubmission);
-  const changed = reset || edit || next.run !== base.run || needsTask;
-  const saved = changed ? persist(key, next, removeFirst) : current;
-  if (saved === UNAVAILABLE) {
-    const proposed = stampOf(next);
-    if (!reset) recovery.observed = { live: true, stamp: now, proposed };
-    if (matchingSubmission) recovery.submission = { live: submission.live, stamp: now, proposed };
-    if (target?.basis) target.basis.proposed = proposed;
-    return;
+  const remove = recovery.reset && !recovery.edit && !recovery.submission && !next.run;
+  if (remove && writeTabValue(key, null)) {
+    recovery.previous = revision(EMPTY);
+  } else if (recovery.reset || recovery.edit || needsTask || next.run !== base.run) {
+    if (current !== UNAVAILABLE) recovery.attempted = revision(next);
+    try {
+      if (!writeTabValue(key, JSON.stringify({ v: STORAGE_VERSION, ...next }))) return;
+    } catch { return; }
+    recovery.previous = revision(next);
   }
-  recovery.observed = basisFor(saved);
-  if (matchingSubmission) recovery.submission = knownBasis(submission, stampOf(saved));
-  recovery.edit = undefined;
-  recovery.binding = target?.confirm && !confirmed ? { target: { ...target, basis: basisFor(saved) } } : undefined;
-  target?.onSaved?.();
-}
-
-export function saveDraftValues(key: string, values: unknown, recovery: DraftRecovery = {}): void {
-  const draft = readDraft(key, recovery);
-  // An older reset cannot constrain a fresh edit until we can verify its task.
-  const base = draft.current === UNAVAILABLE && !draft.reset?.basis.live ? UNAVAILABLE : draft.base;
-  recovery.edit = {
-    basis: actionBasis(base, recovery),
-    values,
-    version: generateIdempotencyKey(),
-  };
-  flush(key, recovery, draft);
-}
-
-export function beginDraftSubmission(key: string, recovery: DraftRecovery): void {
-  const draft = readDraft(key, recovery);
-  recovery.submission = basisFor(draft.base, recovery.observed);
-  flush(key, recovery, draft);
-}
-
-/** Retry the same submission's changes with the original storage basis. */
-export function retryDraftChanges(key: string, recovery: DraftRecovery): void {
-  flush(key, recovery, readDraft(key, recovery));
-}
-
-/** Try every remaining change before any other document can take ownership of the slot. */
-export function reconcileDraft(key: string, recovery: DraftRecovery): void {
-  retryDraftChanges(key, recovery);
-  const { observed, edit, binding, submission } = recovery;
-  for (const basis of [observed, edit?.basis, binding?.reset?.basis, binding?.target?.basis, submission]) {
-    if (basis) basis.live = false;
+  recovery.unreadExit = undefined;
+  recovery.attempted = recovery.reset = recovery.edit = undefined;
+  if (!recovery.target?.confirm || confirmed) {
+    const done = recovery.target?.onSaved;
+    recovery.target = undefined;
+    done?.();
   }
+}
+
+export function saveDraftValues(key: string, values: unknown, recovery: DraftRecovery = {}) {
+  sync(key, recovery, () => {
+    recovery.edit = { values, version: generateIdempotencyKey(), afterExit: recovery.unreadExit };
+  });
+}
+
+export function beginDraftSubmission(key: string, recovery: DraftRecovery) {
+  sync(key, recovery, () => { recovery.submission = { afterExit: recovery.unreadExit }; });
+}
+
+export function retryDraftChanges(key: string, recovery: DraftRecovery) {
+  sync(key, recovery);
+}
+
+export function reconcileDraft(key: string, recovery: DraftRecovery) {
+  sync(key, recovery);
+  recovery.unreadExit = Symbol("draft exit");
 }
 
 export function saveDraftRun(
   key: string, run: StoredRun, recovery?: DraftRecovery, onSaved?: () => void, paid?: { confirm: () => boolean; verified: boolean },
-): void {
-  const active = recovery ?? {};
-  const draft = readDraft(key, active);
-  const basis = recovery ? recovery.submission : basisFor(draft.base);
-  delete active.submission;
-  if (basis) active.binding = { ...active.binding, target: { id: run.scenarioSessionId, run, basis, onSaved, confirm: paid?.confirm } };
-  flush(key, active, draft, paid && !paid.verified ? "defer" : undefined);
+) {
+  const state = recovery ?? {};
+  sync(key, state, () => {
+    if (!recovery || state.submission) {
+      state.target = { ...state.submission, id: run.scenarioSessionId, run, onSaved, confirm: paid?.confirm };
+    }
+    state.submission = undefined;
+  }, paid && !paid.verified);
 }
 
-export function clearProductDraft(key: string, recovery: DraftRecovery = {}, onlyRun?: string): void {
-  const current = read(key);
-  if (onlyRun && current !== UNAVAILABLE && current.run?.scenarioSessionId !== onlyRun) return;
-  const priorReset = recovery.binding?.reset;
-  const observed = recovery.observed;
-  const observedPriorReset = observed?.live && observed.stamp?.task === priorReset?.task;
-  // Consecutive resets of an unreadable draft still target the same physical record.
-  const basis = current === UNAVAILABLE && priorReset && (priorReset.basis.live || observedPriorReset)
-    ? { ...priorReset.basis, live: true } : actionBasis(current, recovery);
-  const reset = { basis, task: generateIdempotencyKey(), onlyRun };
-  // The explicit reset owns the slot now, even when we cannot read it.
-  recovery.observed = undefined;
-  recovery.submission = undefined;
-  recovery.edit = undefined;
-  recovery.binding = { reset };
-  // A link without a known scenario can target only its matching draft.
-  if (!onlyRun || current !== UNAVAILABLE) flush(key, recovery, resolveDraft(current, reset), "reset");
+export function clearProductDraft(key: string, recovery: DraftRecovery = {}, onlyRun?: string) {
+  sync(key, recovery, current => {
+    if (onlyRun && current !== UNAVAILABLE && current.run?.scenarioSessionId !== onlyRun) return;
+    // A previous reset may have written its empty record without verifying it.
+    // Reuse its identity until a read or a document boundary settles ownership.
+    const task = current === UNAVAILABLE && !recovery.unreadExit ? recovery.reset?.task : undefined;
+    if (recovery.unreadExit) recovery.previous = recovery.attempted = undefined;
+    recovery.unreadExit = undefined;
+    recovery.submission = undefined;
+    recovery.edit = recovery.target = undefined;
+    recovery.reset = { task: task ?? generateIdempotencyKey(), onlyRun };
+  });
 }
 
-/** A terminal failure affects only the matching accepted session. */
-export function removeDraftRun(key: string, id: string, recovery: DraftRecovery = {}): void {
-  const draft = readDraft(key, recovery);
-  const pending = recovery.binding?.target;
-  if (!pending || pending.id === id) {
-    recovery.binding = { ...recovery.binding, target: { id, basis: pending?.basis } };
-  }
-  flush(key, recovery, draft);
+export function removeDraftRun(key: string, id: string, recovery: DraftRecovery = {}) {
+  sync(key, recovery, () => {
+    if (!recovery.target || recovery.target.id === id) recovery.target = { id, retireOnly: !recovery.target };
+  });
 }

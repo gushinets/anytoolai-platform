@@ -209,19 +209,22 @@ The shared runtime, not a product, owns the web side of a handoff:
   A terminal failure of an unsaved replacement also retires the run it displaced.
   New task drops pending work and removes the draft. If deletion fails, it tries
   to write an empty task to the same key.
-  All draft changes are read back, including deletion. If verification fails,
-  the next read can match either the prior revision or the attempted revision.
-  Each comparison uses a single task's identifiers. If deletion also fails
-  verification, keep both revisions. A missing key is a third possible outcome
-  only during the same visit. A read error cannot confirm deletion.
+  All draft changes are read back, including deletion. On the next successful
+  read, compare pending changes with the same stored record. It can match the
+  last confirmed revision or the attempted write. Compare task and field
+  revision for edits, task and predecessor for runs, and all three for reset.
+  Consecutive resets without a read in one document reuse the empty task ID.
+  A missing key can confirm removal during the visit. A read error cannot.
   Restore fields, submitted input and start time from one draft observation.
 
   A failed read does not prove that the slot is empty. Across navigation a delayed
   acceptance needs the same known task and predecessor, including the case where
   that task had no previous run. A delayed edit needs the same task and field
   revision. The visit can use its last confirmed observation, but cannot infer
-  ownership from the first record it sees on Back. A fresh edit applies to the
-  current record and keeps another document's newer run.
+  ownership from the first record it sees on Back. An explicit action after Back
+  can precede the first successful read. A new edit keeps the stored run. A new
+  submission can replace it on acceptance while preserving any unedited fields.
+  This applies only until the next successful read or page exit.
 
   If cleanup and all later saves fail before reload, old data can return and
   newer edits or the guest run can be lost. When ownership cannot be established
@@ -251,6 +254,7 @@ The shared runtime, not a product, owns the web side of a handoff:
   Other pending attachments remain fallbacks. A late
   background Accept cannot replace the preferred own run, while an explicit attachment open can.
   Clearing or losing the referenced saved run releases its priority over remaining attachments.
+  Without a competing attachment, selecting a mode does not read another mode's draft.
 - The web host owns the configured Portal consumer audience. Next derives public
   `NEXT_PUBLIC_PORTAL_CONSUMER_ID` from the single build input
   `ANYTOOLAI_PORTAL_CONSUMER_ID` (default `platform-kernel`); CE-kit receives the
@@ -271,6 +275,11 @@ The shared runtime, not a product, owns the web side of a handoff:
   the draft binding. It runs after hydration independently of runtime-config success,
   once and without overwriting edits. Paid submission retries any missed edit before
   sending. A successful save drops the retired binding for that owner and mode.
+  Every deferred binding rechecks the owner and accepted operation before saving
+  so that a dismissal in another document survives Back.
+  An unavailable form draft alone still allows editing. If the paid tab
+  cannot determine which attachment to resume, it offers a retry before
+  opening a form. A guest can still enter text during this outage.
   Selection passes the original pending request to the runtime. An unreadable
   paid operation offers a retry before any automatic recovery or new submission.
   The SDK still verifies ownership and the frozen request before replay.
