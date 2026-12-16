@@ -2,9 +2,10 @@
 
 import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { useIsomorphicLayoutEffect } from "../../lib/useIsomorphicLayoutEffect";
-import { Button, Card } from "@anytoolai/shared-ui";
+import { Button, Card, preventRepeatedEnter } from "@anytoolai/shared-ui";
 import {
   copyResultAndRecordActivation,
+  COPY_RESULT_NEXT_ACTION_ID,
   createHandoff,
   createWindowNavigator,
   getResult,
@@ -18,7 +19,10 @@ import {
   isQuotaCapacityReserved,
   isResultNotFound,
   isResultUnavailable,
+  isScenarioActionConflict,
+  isScenarioCheckpointConflict,
   openHandoffConsent,
+  nextAction,
   pollScenarioSession,
   prepareScenarioStart,
   readPaidStartRecovery,
@@ -27,8 +31,10 @@ import {
   refreshGuestIdentity,
   type AsyncStorage,
   type PlatformApiClient,
+  type PlatformApiError,
   type PreparedScenarioStart,
   type RuntimeQuotaSummary,
+  type RuntimeRendererHint,
   type ScenarioSession,
 } from "@anytoolai/ce-kit";
 import { ErrorState } from "../../components/ErrorState";
@@ -48,7 +54,7 @@ import type { FieldError } from "./fieldValidation";
 import { ProductQuotaStore, UNKNOWN_QUOTA, type QuotaAdmission } from "./quotaAdmission";
 import { ProductShellContext } from "./ProductShellContext";
 import { RunProgress } from "./RunProgress";
-import { assertNever, type ProductDefinition, type ProductRunEvent } from "./productDefinition";
+import { assertNever, type CheckpointOutcome, type ProductDefinition, type ProductRunEvent } from "./productDefinition";
 import styles from "./ProductRunPage.module.css";
 
 export type ProductRunPageProps<V extends Record<string, unknown>, R> = AttachProps & {
@@ -65,7 +71,8 @@ export type ProductRunPageProps<V extends Record<string, unknown>, R> = AttachPr
   /**
    * Fires whenever this mount's locked state changes: a run in flight (submitting/running, an ambiguous
    * failure that may still be running server-side), a handoff being created or navigated to, or an
-   * attached session that is still booting. A multi-mode caller disables its mode switch while `true`.
+   * attached session or selected pending recovery that is still booting. A multi-mode caller disables
+   * its mode switch while `true`.
    * (It is not what the shell's "a run is in progress" warning follows: that one is driven by the run
    * alone.)
    *
@@ -77,6 +84,8 @@ export type ProductRunPageProps<V extends Record<string, unknown>, R> = AttachPr
    * for any particular product. Single-mode products (ProposalAI) have nothing to gate on this.
    */
   onLockedChange?: (locked: boolean) => void;
+  /** Optional continuation to a product's initial form after the shared reset. */
+  onStartAnother?: (() => void) | null; // null when the destination form is unavailable
   /**
    * Scopes the `product_viewed`/`form_started` once-per-visit dedupe below to one real page visit
    * -- code review finding: keying that dedupe by `(client, productId)` alone meant it lived for
@@ -204,6 +213,11 @@ function getCachedRuntimeConfig(client: PlatformApiClient, productId: string) {
   return cacheSuccessOnly(runtimeConfigCache, client, productId, () => getRuntimeConfig(client, productId));
 }
 
+function canRetryRuntimeConfig(error: PlatformApiError): boolean {
+  // A timed-out or rate-limited GET can be retried manually without replaying a start.
+  return isAmbiguousFailure(error) || ("status" in error && (error.status === 408 || error.status === 429));
+}
+
 /**
  * Tracks which top-of-funnel events have already fired for a given (client, scope key) -- not a
  * per-component-instance `useRef`, because a product whose page remounts `ProductRunPage` for the
@@ -250,23 +264,33 @@ function shallowEqualValues(a: Record<string, unknown>, b: unknown): boolean {
   return Object.keys(a).length === entries.length && entries.every(([key, value]) => Object.hasOwn(a, key) && Object.is(a[key], value));
 }
 
+type OutputSchema = Pick<RuntimeRendererHint, "schemaRef" | "schemaVersion">;
+
 type BootState =
   | { kind: "loading" }
-  | { kind: "boot-error" }
-  | { kind: "recovery"; outputSchemaRef: string; outputSchemaVersion: number }
+  | { kind: "boot-error"; retryable: boolean }
+  | { kind: "recovery"; outputSchema: OutputSchema; configRetry?: "available" | "loading" }
   | {
     kind: "ready";
     scenarioId: string;
     frontendId: string;
     quotaPolicy: RuntimeQuotaSummary | null;
     quotaAdmission: QuotaAdmission | null;
-    outputSchemaRef: string;
-    outputSchemaVersion: number | null;
+    outputSchema: OutputSchema;
   };
 
 /** Why a run is retryable. A closed reason -- not finished English prose -- so an error already on
  * screen re-renders in the new language when the UI locale changes (`host.errors.<reason>`). */
 type RetryReason = "startFailed" | "paidAccessUnavailable" | "timeout" | "connectionLost" | "tryAgain" | "quotaCapacityReserved" | "storageUnavailable" | "savedOperationPending";
+
+// Settings retries may change admission for future runs. The current run keeps its original contract.
+type PendingStart<V> = { prepared: PreparedScenarioStart; input: V; outputSchema: OutputSchema };
+type SessionTarget = { scenarioSessionId: string; outputSchema: OutputSchema };
+type ResultTarget = SessionTarget & {
+  resultArtifactId: string;
+  checkpointId: string | null;
+  allowedNextActions: readonly string[];
+};
 
 type Phase<R, K extends PropertyKey> =
   | { kind: "idle" }
@@ -282,7 +306,7 @@ type Phase<R, K extends PropertyKey> =
    * conclusion about the run. Distinct from "unknown-error": retrying here only re-fetches the
    * same artifact, it never starts a new scenario run (see `fetchResult`/`handleRetryResult`).
    */
-  | { kind: "result-fetch-error"; scenarioSessionId: string; resultArtifactId: string; checkpointId: string | null }
+  | { kind: "result-fetch-error"; target: ResultTarget }
   | { kind: "unknown-error"; inputError?: ScenarioSession["inputError"]; correctionField?: K };
 
 /**
@@ -299,7 +323,7 @@ type Phase<R, K extends PropertyKey> =
 export function ProductRunPage<V extends Record<string, unknown>, R>(props: ProductRunPageProps<V, R>) {
   const selection = useProductSelection(props.client, [props.definition], props);
   if (selection.state.kind !== "ready") return <ProductSelectionStatus selection={selection} />;
-  return <ResolvedProductRunPage {...props} selection={selection.state.selection} />;
+  return <ResolvedProductRunPage {...props} selection={selection.state.selection} takeFormFocus={selection.takeFormFocus} />;
 }
 
 type RejectedInput<V> = Partial<Record<keyof V, { input: Partial<V>; error: FieldError }>>;
@@ -322,14 +346,19 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   quotaStore: inheritedQuotaStore,
   onEvent,
   onLockedChange,
+  onStartAnother,
   visitId,
   selection,
   onAttachBegin,
   onAttachEnd,
   initialVisitForm,
   onVisitFormChange,
+  takeFormFocus,
+  onAvailableScenarios,
 }: ProductRunPageProps<V, R> & {
   selection: ProductSelection;
+  onAvailableScenarios?: (ids: readonly string[]) => void;
+  takeFormFocus?: (scenarioId: string) => boolean;
   initialVisitForm?: VisitFormSnapshot<V>;
   /** Merge edits and known-input verdicts; null resets the active form. */
   onVisitFormChange?: (change: VisitFormSnapshot<V> | null) => void;
@@ -383,7 +412,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // lives for the whole component, not per logical run, so a fetchResult() call from an *older*
   // session (still in flight when the user starts a brand new one) never gets aborted on its own;
   // this is what fetchResult() checks to recognize and discard such a call, however it resolves.
-  const activeScenarioSessionIdRef = useRef<string | null>(null);
+  const activeSessionRef = useRef<SessionTarget | null>(null);
 
   const [boot, setBoot] = useState<BootState>({ kind: "loading" });
   const quotaAdmission = boot.kind === "ready" ? boot.quotaAdmission : null;
@@ -394,6 +423,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   );
   const quota = quotaSnapshot.quota;
   const [guestId, setGuestId] = useState<string | undefined>(undefined);
+  const identityUnavailable = !paid && guestId === undefined;
   // See `getClientStorage`: one storage per client, so a remount never mints a new guest.
   const [guestStorage] = useState<AsyncStorage>(() => getClientStorage(client));
   // Fresh AbortController created inside the effect itself, not a `useState` singleton: aborts
@@ -407,6 +437,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // replay, its own independent, un-aborted controller.
   const controllerRef = useRef<AbortController | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
+  const formHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const pendingErrorFocusRef = useRef<(() => boolean) | null>(null);
   const resultHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const lastFocusedResultRef = useRef<string | null>(null);
@@ -422,6 +453,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   const [values, setValues] = useState<V>(
     selection.kind === "form" ? initialVisitForm?.values ?? definition.emptyValues : definition.emptyValues,
   );
+  const canStartFromValues = definition.canStartFromValues?.(values) ?? true;
   const valuesRef = useLatest(values);
   const initialRejection = selection.kind === "form" ? initialVisitForm?.rejectedInput ?? null : null;
   const rejectedInputRef = useRef(initialRejection);
@@ -440,10 +472,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   const quotaExhausted = quotaSnapshot.status === "exhausted" || (quotaAdmission === null && phase.kind === "quota-exhausted");
   // Ambiguous/accepted retries retain timing; a definite rejection lets the next start reset it.
   const [runStartedAtMs, setRunStartedAtMs] = useState<number | null>(null);
-  const [displayedResult, setDisplayedResult] = useState<{
-    scenarioSessionId: string;
-    resultArtifactId: string;
-    checkpointId: string | null;
+  const [displayedResult, setDisplayedResult] = useState<ResultTarget & {
     result: R;
     // Null for a result attached from an already-queued session (no local input to compare).
     input: V | null;
@@ -452,6 +481,17 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     // Retain the session-owned identity after resumedRunRef clears on success.
     resumed: boolean;
   } | null>(null);
+  // Reading an attached result does not require the identity needed to continue to a new run.
+  const checkpointTarget = boot.kind === "ready" && !identityUnavailable && phase.kind === "result" &&
+    displayedResult?.checkpointId ? displayedResult : null;
+  const actionableResultRef = useRef<typeof displayedResult>(null);
+  const acknowledgementInFlight = useRef<typeof displayedResult>(null);
+  const [acknowledgingResult, setAcknowledgingResult] = useState<typeof displayedResult>(null);
+  const confirmationPending = checkpointTarget !== null && acknowledgingResult === checkpointTarget;
+  useIsomorphicLayoutEffect(() => {
+    actionableResultRef.current = checkpointTarget;
+    return () => { actionableResultRef.current = null; };
+  }, [checkpointTarget]);
   // Opt-out runs and failed persistence keep the attachment until the replacement result commits.
   const previousDisplayedRef = useRef(displayedResult);
   useEffect(() => {
@@ -500,7 +540,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // can collapse a duplicate submit into the original session instead of spending quota twice.
   // Editing after a definite rejection makes the next submit build a new handle instead.
   // Declared before `busy` below, which reads it.
-  const [pendingStart, setPendingStart] = useState<{ prepared: PreparedScenarioStart; input: V } | null>(null);
+  const [pendingStart, setPendingStart] = useState<PendingStart<V> | null>(null);
   const reusesStart = pendingStart !== null && shallowEqualValues(pendingStart.input, values);
   const unchangedLanguageInput = Object.values(validateFields(values)).some(error => error?.code === "language_source_unresolved") ||
     (phase.kind === "unknown-error" && phase.inputError === "language_source_unresolved" &&
@@ -575,16 +615,32 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // session (`useAttachSession`), so a reload still retries it.
   const attachBooting = Boolean(attachSessionId) && !attachBegun && boot.kind !== "boot-error";
   // What disables the form and locks the mode switch (`onLockedChange`): a run in flight, an attached
-  // session about to start, or a handoff being created or navigated to (its navigation must not race a new
-  // run). Kept apart from `busy`, which alone drives the shell's "a run is in progress" warning: neither a
+  // session or selected replay about to start, or a handoff being created or navigated to (its navigation
+  // must not race a new run). Kept apart from `busy`, which alone drives the shell's "a run is in progress" warning: neither a
   // booting attach nor a handoff request is a run on screen yet.
-  const locked = busy || attachBooting || handoffLocked;
+  // A selected durable pending start is protected even before the replay effect claims it.
+  // An explicitly selected historical session may have its own background pending recovery.
+  const pendingReplayBooting = selection.kind === "pending" && recovery?.kind === "pending" && restoredStartRef.current === null;
+  const locked = busy || attachBooting || pendingReplayBooting || handoffLocked;
   useIsomorphicLayoutEffect(() => {
     if (locked || !pendingErrorFocusRef.current) return;
     const shouldFocus = pendingErrorFocusRef.current;
     pendingErrorFocusRef.current = null;
     if (shouldFocus()) formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
   }, [fieldErrors, locked]);
+  // The destination consumes the visit-owned request only after its own controls mount.
+  useIsomorphicLayoutEffect(() => {
+    if (selection.kind !== "form" || !takeFormFocus) return;
+    if (boot.kind === "boot-error") {
+      takeFormFocus(selection.scenarioId);
+      return;
+    }
+    const form = formRef.current;
+    if (locked || !form || !takeFormFocus(selection.scenarioId)) return;
+    const target = form.querySelector<HTMLElement>('textarea:not(:disabled):not([readonly]), input:not([type="hidden"]):not(:disabled):not([readonly])') ??
+      form.querySelector<HTMLElement>('button[type="submit"]:not(:disabled)') ?? formHeadingRef.current;
+    target?.focus();
+  }, [selection, boot.kind, locked, takeFormFocus]);
   // Always-current, same reasoning as `onEventRef` above -- `onLockedChange` itself is not a
   // dependency of the effect below (a new identity every render must not re-fire it).
   const onLockedChangeRef = useLatest(onLockedChange);
@@ -661,8 +717,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     onVisitFormChange?.({ values });
   }, [boot.kind, values, client, onVisitFormChange]);
   const scenarioId = definition.scenarioId;
-  const recoverySchemaRef = definition.outputSchema.schemaRef;
-  const recoverySchemaVersion = definition.outputSchema.schemaVersion;
+  const { schemaRef, schemaVersion } = definition.outputSchema;
   function forgetPaidRecovery() {
     if (!paidPersistence || !paidPersistence.isCurrent()) return;
     try {
@@ -680,7 +735,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // See `ProductRunPageProps.visitId`'s own docstring: falls back to `productId` alone (the old
   // behavior) when no route wrapper supplies a per-visit id.
   const eventScopeKey = visitId ?? productId;
-  useEffect(() => {
+  const loadRuntime = useCallback(() => {
     // Snapshotted once per effect invocation (including StrictMode's replay), not re-read from
     // controllerRef inside the .then() continuations below: by the time those run, the ref could
     // already point at a newer controller from a later invocation, which would wrongly report
@@ -689,8 +744,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     // Deduped via the shared (client, eventScopeKey) cache above, not a per-instance ref --
     // guards both React StrictMode's dev-only double-invoke of effects (mount -> cleanup ->
     // remount) and a Client Update Writer-style mode-switch remount from double-counting this
-    // top-of-funnel event. Declared inside this effect (its only caller) rather than at component
-    // scope so it doesn't need its own identity in the dependency array below.
+    // top-of-funnel event. Retrying configuration belongs to the same visit.
     function emitProductViewed(resolvedGuestId: string | undefined) {
       if (hasEventFired(client, eventScopeKey, "product_viewed")) {
         return;
@@ -698,12 +752,12 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       markEventFired(client, eventScopeKey, "product_viewed");
       emitEvent(onEventRef.current, { type: "product_viewed", guestId: resolvedGuestId });
     }
-    function unavailableBoot() {
+    function unavailableBoot(retryable = false) {
       // Current admission metadata cannot revoke an existing paid operation. The bundled
       // renderer pins its own compatible output; this state never enables a fresh start.
       setBoot(paid && (recovery || attachSessionId)
-        ? { kind: "recovery", outputSchemaRef: recoverySchemaRef, outputSchemaVersion: recoverySchemaVersion }
-        : { kind: "boot-error" });
+        ? { kind: "recovery", outputSchema: { schemaRef, schemaVersion }, configRetry: retryable ? "available" : undefined }
+        : { kind: "boot-error", retryable });
     }
     Promise.all([getCachedRuntimeConfig(client, productId), paid ? Promise.resolve(null) : client.createGuestIdentity({ storage: guestStorage })]).then(
       ([runtimeResult, guestResult]) => {
@@ -713,8 +767,9 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
         const resolvedGuestId = guestResult?.ok ? guestResult.value.guestId : undefined;
         setGuestId(resolvedGuestId);
         emitProductViewed(resolvedGuestId);
-        if (!runtimeResult.ok) {
-          unavailableBoot();
+        if (!runtimeResult.ok || runtimeResult.value.productId !== productId) {
+          if (paid || runtimeResult.ok) onAvailableScenarios?.([]);
+          unavailableBoot(paid && !runtimeResult.ok && canRetryRuntimeConfig(runtimeResult.error));
           return;
         }
         // Resolved by id, not position: runtime config's `scenarios` array isn't guaranteed to be
@@ -727,6 +782,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
         const frontend = runtimeResult.value.frontends.find(
           (candidate) => candidate.type === "web" && candidate.enabled,
         );
+        onAvailableScenarios?.(frontend ? runtimeResult.value.scenarioIds : []);
         if (!scenario || !frontend) {
           unavailableBoot();
           return;
@@ -741,20 +797,42 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
           frontendId: frontend.frontendId,
           quotaPolicy,
           quotaAdmission: admission,
-          outputSchemaRef: scenario.outputRendererHint.schemaRef,
-          outputSchemaVersion: scenario.outputRendererHint.schemaVersion,
+          outputSchema: scenario.outputRendererHint,
         });
 
         admission?.refresh("advisory");
       },
       () => {
         if (!controller?.signal.aborted && (!client.portalIdentity || client.portalIdentity.isCurrent())) {
-          unavailableBoot();
+          if (paid) onAvailableScenarios?.([]);
+          unavailableBoot(paid);
           emitProductViewed(undefined);
         }
       },
     );
-  }, [client, guestStorage, productId, scenarioId, eventScopeKey, quotaStore, onEventRef, paid, recovery, attachSessionId, recoverySchemaRef, recoverySchemaVersion, draftKey, parseStoredValues]);
+  }, [client, guestStorage, productId, scenarioId, eventScopeKey, quotaStore, onEventRef, paid, recovery, attachSessionId, schemaRef, schemaVersion, onAvailableScenarios]);
+  useEffect(loadRuntime, [loadRuntime]);
+
+  const configRetryButtonRef = useRef<HTMLButtonElement>(null);
+  const restoreConfigRetryFocus = useRef(false);
+  const configRetry = boot.kind === "recovery" ? boot.configRetry
+    : boot.kind === "boot-error" && boot.retryable ? "available" : undefined;
+  useIsomorphicLayoutEffect(() => {
+    // Boot removes the button and recovery disables it. Both can drop focus to the body.
+    if (!restoreConfigRetryFocus.current || boot.kind === "loading" || configRetry === "loading") return;
+    restoreConfigRetryFocus.current = false;
+    if (configRetry === "available" && (!document.activeElement || document.activeElement === document.body)) {
+      configRetryButtonRef.current?.focus();
+    }
+  }, [boot, configRetry]);
+
+  function retryConfig() {
+    if (!client.portalIdentity?.isCurrent() || configRetry !== "available") return;
+    restoreConfigRetryFocus.current = document.activeElement === configRetryButtonRef.current;
+    // Keep recovery mounted. Retrying selection would re-read the session or replay a saved start.
+    setBoot(boot.kind === "recovery" ? { ...boot, configRetry: "loading" } : { kind: "loading" });
+    loadRuntime();
+  }
 
   useEffect(() => {
     if (!paidPersistence || recovery?.kind !== "pending" || (boot.kind !== "ready" && boot.kind !== "recovery") || restoredStartRef.current || attachSessionId) return;
@@ -769,8 +847,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       activeInputRef.current = storedValues;
     }
     uncertainStartsRef.current.add(prepared);
-    setPendingStart({ prepared, input: values });
-    beginStart(prepared);
+    beginStart({ prepared, input: values, outputSchema: boot.outputSchema });
     // The stored wire request is authoritative; empty UI values must never replace it on recovery.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [boot.kind, recovery, paidPersistence, attachSessionId]);
@@ -787,7 +864,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     const ownRun = paid && draftKey !== null ? readProductDraft(draftKey)?.run : undefined;
     setRunStartedAtMs(ownRun?.scenarioSessionId === attachSessionId ? ownRun.startedAtMs ?? Date.now() : Date.now());
     setPhase({ kind: "running", scenarioSessionId: attachSessionId });
-    void runPoll(attachSessionId);
+    void runPoll({ scenarioSessionId: attachSessionId, outputSchema: boot.outputSchema });
     callSafely(onAttachBeginRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runPoll is a per-render closure over stable refs/props; the callbacks come from always-current refs
   }, [attachSessionId, boot.kind]);
@@ -810,11 +887,11 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     resumedRunRef.current = run.scenarioSessionId;
     setRunStartedAtMs(run.startedAtMs ?? Date.now());
     setPhase({ kind: "running", scenarioSessionId: run.scenarioSessionId });
-    void runPoll(run.scenarioSessionId);
+    void runPoll({ scenarioSessionId: run.scenarioSessionId, outputSchema: boot.outputSchema });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- resume once after boot, like the attach effect above
   }, [boot.kind]);
 
-  async function runStart(prepared: PreparedScenarioStart, startedAtMs: number, selectOwnStart: boolean) {
+  async function runStart({ prepared, outputSchema }: PendingStart<V>, startedAtMs: number, selectOwnStart: boolean) {
     // Snapshotted once: this call's own controller, checked consistently across every await below
     // regardless of which controller (if any) controllerRef points to by the time each resolves.
     const controller = controllerRef.current;
@@ -933,20 +1010,21 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       }
     }
     setPhase({ kind: "running", scenarioSessionId: result.value.scenarioSessionId });
-    void runPoll(result.value.scenarioSessionId);
+    void runPoll({ scenarioSessionId: result.value.scenarioSessionId, outputSchema });
   }
 
-  async function runPoll(scenarioSessionId: string) {
+  async function runPoll(target: SessionTarget) {
+    const { scenarioSessionId } = target;
     // Fresh per logical run: this session's result-fetch lifecycle (this call plus any later
     // handleRetryResult() retries against the same artifact) hasn't settled yet, and it's now the
     // one fetchResult() calls are allowed to act for.
     resultFetchSettledRef.current = false;
-    activeScenarioSessionIdRef.current = scenarioSessionId;
+    activeSessionRef.current = target;
     const controller = controllerRef.current;
     let polled;
     do {
       polled = await pollScenarioSession(client, scenarioSessionId, { signal: controller?.signal });
-      if (controller?.signal.aborted || activeScenarioSessionIdRef.current !== scenarioSessionId ||
+      if (controller?.signal.aborted || activeSessionRef.current !== target ||
         (client.portalIdentity && !client.portalIdentity.isCurrent())) {
         return;
       }
@@ -979,11 +1057,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     const session = polled.result.value;
     quotaAdmission?.refresh("execution");
     if (session.status !== "completed") {
-      // `failed`/`expired` land here as genuinely terminal. `waiting_for_user` does too, since
-      // this runtime only supports the single-checkpoint "run to completion, then one
-      // post-completion activation" shape (see `ProductDefinition`'s docstring) -- a mid-flow
-      // checkpoint needing a product-chosen next action isn't handled yet, deliberately, until a
-      // real product needs it.
+      // Mid-workflow waiting_for_user is not a completed result and is not supported here.
       enterUnknownError(scenarioSessionId, session.inputError, session.inputErrorStepId);
       return;
     }
@@ -991,7 +1065,10 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       enterUnknownError(scenarioSessionId);
       return;
     }
-    await fetchResult(scenarioSessionId, session.resultArtifactId, session.currentCheckpointId);
+    await fetchResult({
+      ...target, resultArtifactId: session.resultArtifactId,
+      checkpointId: session.currentCheckpointId, allowedNextActions: session.allowedNextActions,
+    });
   }
 
   // Any transition into "unknown-error" means the backend already reached a definitive terminal
@@ -1028,7 +1105,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       const errors = liveFieldErrors(valuesRef.current);
       setFieldErrors(errors);
       if (errors[correction.field]?.code === "language_source_unresolved") {
-        pendingErrorFocusRef.current = () => activeScenarioSessionIdRef.current === scenarioSessionId;
+        pendingErrorFocusRef.current = () => activeSessionRef.current?.scenarioSessionId === scenarioSessionId;
         setPhase({ kind: "idle" });
       } else {
         setPhase({ kind: "unknown-error", inputError, correctionField: correction.field });
@@ -1041,7 +1118,8 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // Shared by runPoll and handleRetryResult: the session already completed server-side (we have
   // its resultArtifactId); this only fetches the canonical result for it, and never starts a new
   // scenario run -- see the "result-fetch-error" Phase variant's docstring.
-  async function fetchResult(scenarioSessionId: string, resultArtifactId: string, checkpointId: string | null) {
+  async function fetchResult(target: ResultTarget) {
+    const { scenarioSessionId, resultArtifactId, checkpointId, outputSchema } = target;
     // handleRetryResult()'s button isn't disabled while a fetch is in flight, so a double-click
     // (or click-during-the-initial-poll-driven-call, in principle) can start a second, overlapping
     // fetchResult() for the same artifact. A per-call generation, checked after the await, stops a
@@ -1069,50 +1147,32 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       // by definition, whatever it resolved with (including a "deterministic" outcome below: that
       // determinism only holds within one session's own artifact, not across a completely
       // different, superseding one).
-      scenarioSessionId !== activeScenarioSessionIdRef.current ||
+      scenarioSessionId !== activeSessionRef.current?.scenarioSessionId ||
       resultFetchSettledRef.current
     ) {
       return;
     }
-    if (!resultResult.ok) {
-      if (isResultNotFound(resultResult.error) || isResultUnavailable(resultResult.error)) {
-        // Permanently unavailable, not transient: the backend has definitively rejected this
-        // artifact id (e.g. it failed canonical/schema validation) or doesn't recognize it at
-        // all. Repeating the same GET can never succeed, so this must not land on
-        // "result-fetch-error" -- that state hides the form and offers only a same-artifact
-        // retry, which would strand the user in a permanent dead end while still claiming "Your
-        // result is ready". This session's own start is as dead as its result: only a fresh run
-        // (a new Idempotency-Key) has any chance of a usable result.
-        resultFetchSettledRef.current = true;
-        enterUnknownError(scenarioSessionId);
-        return;
-      }
-      // Transient/ambiguous: the scenario itself already completed, only this GET failed (network
-      // blip, transient 5xx). Landing on "unknown-error" here would let its retry clear
-      // pendingStart and mint a fresh Idempotency-Key, starting a whole new (quota-consuming) run
-      // for a result that already exists -- so this gets its own retry path instead. Only shown if
-      // no newer retry has since started, so a stale failure can't replace a more recent outcome.
-      if (generation !== resultFetchGenerationRef.current) {
-        return;
-      }
-      setPhase({ kind: "result-fetch-error", scenarioSessionId, resultArtifactId, checkpointId });
-      return;
-    }
-    // An attached id comes from an editable URL, so the backend-owned identity of what it yields must
-    // match this product's scenario before the product parser (which only checks payload shape) sees it:
-    // the result's schema ref and version against runtime config, or the bundled renderer's pinned
-    // contract when only paid recovery is available. Pending replay needs the same check in that mode.
-    if (
-      (attachActiveRef.current || resumedRunRef.current === scenarioSessionId || boot.kind === "recovery") &&
-      (boot.kind === "ready" || boot.kind === "recovery") &&
-      (resultResult.value.schemaRef !== boot.outputSchemaRef ||
-        (boot.outputSchemaVersion !== null && resultResult.value.schemaVersion !== boot.outputSchemaVersion))
-    ) {
+    if (!resultResult.ok && (isResultNotFound(resultResult.error) || isResultUnavailable(resultResult.error))) {
+      // The backend definitively rejected the requested artifact. Retrying this GET cannot recover it.
       resultFetchSettledRef.current = true;
       enterUnknownError(scenarioSessionId);
       return;
     }
-    const { output, presentation } = resultResult.value;
+    const artifact = resultResult.ok ? resultResult.value : null;
+    if (!artifact || artifact.scenarioSessionId !== scenarioSessionId || artifact.resultArtifactId !== resultArtifactId) {
+      // A foreign response says nothing about this target. Keep it retryable and let a concurrent valid GET win.
+      if (generation === resultFetchGenerationRef.current) {
+        setPhase({ kind: "result-fetch-error", target });
+      }
+      return;
+    }
+    if (artifact.schemaRef !== outputSchema.schemaRef ||
+      (outputSchema.schemaVersion !== null && artifact.schemaVersion !== outputSchema.schemaVersion)) {
+      resultFetchSettledRef.current = true;
+      enterUnknownError(scenarioSessionId);
+      return;
+    }
+    const { output, presentation } = artifact;
     const extracted = definition.extractResult(output, presentation);
     if (extracted === null) {
       // The backend returned a genuinely unusable/malformed result -- an unexpected terminal
@@ -1124,10 +1184,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     resultFetchSettledRef.current = true;
     const inputErrors: Partial<Record<keyof V, FieldError>> = definition.resultFieldErrors?.(extracted) ?? {};
     if (Object.keys(inputErrors).length > 0) {
-      const artifact = resultResult.value;
-      const recoveredInput = artifact.scenarioSessionId === scenarioSessionId && artifact.resultArtifactId === resultArtifactId
-        ? definition.submittedInputFromResult?.(extracted) ?? null
-        : null;
+      const recoveredInput = definition.submittedInputFromResult?.(extracted) ?? null;
       const submittedInput = recoveredInput ?? activeInputRef.current;
       const submittedValues = normalizeValues(submittedInput ?? definition.emptyValues);
       if (submittedInput !== null) {
@@ -1171,7 +1228,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       setDisplayedResult(null);
       setHandoffStatus("idle");
       pendingErrorFocusRef.current = () =>
-        !controller?.signal.aborted && activeScenarioSessionIdRef.current === scenarioSessionId;
+        !controller?.signal.aborted && activeSessionRef.current?.scenarioSessionId === scenarioSessionId;
       setFieldErrors(currentErrors);
       setPhase({ kind: "idle" });
       return;
@@ -1182,9 +1239,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     // `setPhase` only queues the update, so emitting here would report a result that never
     // rendered (unmount, navigation, a renderer that throws).
     setDisplayedResult({
-      scenarioSessionId,
-      resultArtifactId,
-      checkpointId,
+      ...target,
       result: extracted,
       input: activeInputRef.current,
       attached: attachActiveRef.current,
@@ -1198,8 +1253,11 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   }
 
   // Shared by handleSubmit/handleRetry: both begin a (new or reused) prepared start the same way.
-  function beginStart(prepared: PreparedScenarioStart, selectOwnStart = false) {
+  function beginStart(start: PendingStart<V>, selectOwnStart = false) {
     if (startInFlightRef.current) return;
+    const { prepared } = start;
+    setPendingStart(start);
+    actionableResultRef.current = null;
     activePreparedRef.current = prepared;
     const startedAtMs = pendingStart?.prepared === prepared && !capacityRejectedSafely
       ? runStartedAtMs ?? Date.now()
@@ -1211,7 +1269,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     startInFlightRef.current = true;
     setPhase({ kind: "submitting" });
     emitEvent(onEventRef.current, { type: "form_submitted", guestId });
-    void runStart(prepared, startedAtMs, selectOwnStart).finally(() => { startInFlightRef.current = false; });
+    void runStart(start, startedAtMs, selectOwnStart).finally(() => { startInFlightRef.current = false; });
   }
 
   function normalizeValues(next: V): V {
@@ -1261,11 +1319,12 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     // can't bypass it and mint a doomed prepared start/Idempotency-Key that only loops the user on
     // the same failure.
     if (
+      !canStartFromValues ||
       boot.kind !== "ready" ||
       startInFlightRef.current ||
       phase.kind === "submitting" ||
       phase.kind === "running" ||
-      (!paid && guestId === undefined) ||
+      identityUnavailable ||
       isHandoffLocked() ||
       attachBooting || unchangedLanguageInput
     ) {
@@ -1290,18 +1349,17 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       try { pendingStart.prepared.forgetRecovery(); }
       catch { setPhase({ kind: "retryable-error", reason: "storageUnavailable" }); return; }
     }
-    const prepared = reuseExisting
-      ? pendingStart.prepared
-      : prepareScenarioStart({
-          productId,
-          scenarioId: boot.scenarioId,
-          frontendId: boot.frontendId,
-          input: definition.toInput(values),
-          ...(paid ? {} : { guestId }),
-        }, paidPersistence);
-    if (!reuseExisting) {
-      setPendingStart({ prepared, input: values });
-    }
+    const start = reuseExisting ? pendingStart : {
+      prepared: prepareScenarioStart({
+        productId,
+        scenarioId: boot.scenarioId,
+        frontendId: boot.frontendId,
+        input: definition.toInput(values),
+        ...(paid ? {} : { guestId }),
+      }, paidPersistence),
+      input: values,
+      outputSchema: boot.outputSchema,
+    };
     if (paid && draftKey !== null) {
       saveDraftValues(draftKey, values);
       saveProductDraftScenario(productId, scenarioId, draftOwner);
@@ -1309,15 +1367,14 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     activeInputRef.current = values;
     // This start already created its session (only its polling failed): follow that session instead
     // of sending the start again, which an edge could answer with a 4xx that releases the key.
-    const startedSession = startedSessionsRef.current.get(prepared);
+    const startedSession = startedSessionsRef.current.get(start.prepared);
     if (startedSession !== undefined) {
       resumedRunRef.current = null;
       attachActiveRef.current = false;
-      setPhase({ kind: "running", scenarioSessionId: startedSession });
-      void runPoll(startedSession);
+      resumePolling(startedSession);
       return;
     }
-    beginStart(prepared, paid);
+    beginStart(start, paid);
   }
 
   function handleSubmit(event: FormEvent) {
@@ -1325,48 +1382,102 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     submitCurrentValues();
   }
 
-  function handleRetry() {
-    if (phase.kind !== "retryable-error") {
-      return;
-    }
+  function resumePolling(scenarioSessionId: string) {
+    const target = activeSessionRef.current;
+    if (target?.scenarioSessionId !== scenarioSessionId) return;
+    setPhase({ kind: "running", scenarioSessionId });
+    void runPoll(target);
+  }
+
+  // The same resolution governs whether Retry is offered and what it does. Recovery
+  // can continue without editable values; starting from the form cannot.
+  function resolveRetryAction(): (() => void) | undefined {
+    if (phase.kind !== "retryable-error") return undefined;
     if (recoveryState.failed || phase.reason === "savedOperationPending") {
-      window.location.reload();
-      return;
+      return () => window.location.reload();
     }
-    if (attachActiveRef.current && attachedSessionRef.current) {
-      setPhase({ kind: "running", scenarioSessionId: attachedSessionRef.current });
-      void runPoll(attachedSessionRef.current);
-      return;
+    const attached = attachedSessionRef.current;
+    if (attachActiveRef.current && attached) {
+      return () => resumePolling(attached);
     }
     if (paid && pendingStart && pendingStart.prepared === restoredStartRef.current) {
       // A reload restored the frozen wire request, not editable product form values.
-      // Validating the empty form here would strand the original paid operation.
-      const sessionId = startedSessionsRef.current.get(pendingStart.prepared);
-      if (sessionId) {
-        setPhase({ kind: "running", scenarioSessionId: sessionId });
-        void runPoll(sessionId);
-      } else {
-        beginStart(pendingStart.prepared);
-      }
-      return;
+      const prepared = pendingStart.prepared;
+      return () => {
+        const sessionId = startedSessionsRef.current.get(prepared);
+        if (sessionId) {
+          resumePolling(sessionId);
+        } else {
+          beginStart(pendingStart);
+        }
+      };
     }
-    if (resumedRunRef.current !== null) {
-      setPhase({ kind: "running", scenarioSessionId: resumedRunRef.current });
-      void runPoll(resumedRunRef.current);
-      return;
+    const resumed = resumedRunRef.current;
+    if (resumed !== null) {
+      return () => resumePolling(resumed);
     }
-    submitCurrentValues();
+    return canStartFromValues ? submitCurrentValues : undefined;
+  }
+
+  function handleRetry() {
+    resolveRetryAction()?.();
   }
 
   function handleRetryResult() {
     if (phase.kind !== "result-fetch-error") {
       return;
     }
-    void fetchResult(phase.scenarioSessionId, phase.resultArtifactId, phase.checkpointId);
+    void fetchResult(phase.target);
+  }
+
+  async function acknowledgeResultAction(nextActionId: string, onAcknowledged: () => void): Promise<CheckpointOutcome> {
+    const target = checkpointTarget;
+    const controller = controllerRef.current;
+    const current = () => target !== null && actionableResultRef.current === target &&
+      !controller?.signal.aborted && (!client.portalIdentity || client.portalIdentity.isCurrent());
+    if (!target?.checkpointId || !current() || nextActionId === COPY_RESULT_NEXT_ACTION_ID ||
+      !target.allowedNextActions.includes(nextActionId) ||
+      acknowledgementInFlight.current === target) return "ignored";
+    acknowledgementInFlight.current = target;
+    setAcknowledgingResult(target);
+    try {
+      const response = await nextAction(client, {
+        scenarioSessionId: target.scenarioSessionId,
+        checkpointId: target.checkpointId,
+        nextActionId,
+      }, { signal: controller?.signal });
+      if (!current()) return "ignored";
+      if (!response.ok && isScenarioCheckpointConflict(response.error)) return "retryable";
+
+      // The POST has no idempotency key. Retire this action even for a retained callback.
+      actionableResultRef.current = null;
+      setDisplayedResult(previous => previous === target
+        ? { ...target, allowedNextActions: target.allowedNextActions.filter(id => id !== nextActionId) }
+        : previous);
+      if (!response.ok) {
+        const { error } = response;
+        return error.type === "backend_error" && (error.status === 404 || (error.status === 409 && isScenarioActionConflict(error)))
+          ? "unavailable" : "unverified";
+      }
+      const snapshot = response.value;
+      if (snapshot.status !== "completed" || snapshot.scenarioSessionId !== target.scenarioSessionId ||
+        snapshot.resultArtifactId !== target.resultArtifactId) return "unverified";
+      emitEvent(onEventRef.current, {
+        type: "result_action_acknowledged", nextActionId, scenarioSessionId: target.scenarioSessionId,
+        guestId: target.attached || target.resumed ? undefined : guestId,
+      });
+      onAcknowledged();
+      return "acknowledged";
+    } finally {
+      if (acknowledgementInFlight.current === target) {
+        acknowledgementInFlight.current = null;
+        setAcknowledgingResult(null);
+      }
+    }
   }
 
   // The clipboard write always happens; the `copy_result` activation is only recorded when the
-  // session has an active checkpoint to record it against (`currentCheckpointId` is legitimately
+  // displayed session permits it and has an active checkpoint to record it against (`currentCheckpointId` is legitimately
   // nullable on a completed session -- there is nothing to validate the next action against).
   // Either way, a failed activation-record must never make an already-copied, already-displayed
   // result look broken (ANY-243): `copied` reflects only the clipboard write, never the
@@ -1387,7 +1498,8 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     if (!displayedResult) {
       return Promise.resolve(false);
     }
-    const { scenarioSessionId, checkpointId } = displayedResult;
+    const { scenarioSessionId, allowedNextActions } = displayedResult;
+    const checkpointId = allowedNextActions.includes(COPY_RESULT_NEXT_ACTION_ID) ? displayedResult.checkpointId : null;
 
     setCopyActivationsInFlight((count) => count + 1);
     return new Promise<boolean>((resolve) => {
@@ -1473,9 +1585,10 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
 
   function handleStartAnother() {
     if (client.portalIdentity && !client.portalIdentity.isCurrent()) return;
-    if (phase.kind !== "result" || isHandoffLocked()) {
+    if (phase.kind !== "result" || isHandoffLocked() || boot.kind !== "ready" || onStartAnother === null) {
       return;
     }
+    actionableResultRef.current = null;
     if (paid) forgetChosenAttachSession(productId);
     setValues(definition.emptyValues);
     // A failed deletion must not resurrect the old draft or run during this visit.
@@ -1490,7 +1603,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     liveValidationFieldsRef.current.clear();
     setPendingStart(null);
     forgetPaidRecovery();
-    activeScenarioSessionIdRef.current = null;
+    activeSessionRef.current = null;
     activeInputRef.current = null;
     attachActiveRef.current = false;
     if (displayedResult?.attached) {
@@ -1500,14 +1613,14 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     setDisplayedResult(null);
     setHandoffStatus("idle");
     setPhase({ kind: "idle" });
-    // Focus contract: the first field of every product's form is a `textarea` or `input`.
-    requestAnimationFrame(() => formRef.current?.querySelector<HTMLElement>("textarea, input")?.focus());
-
     quotaAdmission?.refresh("advisory");
+    if (onStartAnother) onStartAnother();
+    else requestAnimationFrame(() => formRef.current?.querySelector<HTMLElement>("textarea, input")?.focus());
   }
 
   function updateField<K extends keyof V>(field: K, value: V[K]) {
     if (client.portalIdentity && !client.portalIdentity.isCurrent()) return;
+    if (checkpointTarget && acknowledgementInFlight.current === checkpointTarget) return;
     // Gated on a resolved guestId too, the same way submitCurrentValues() already gates
     // form_submitted: a boot-time createGuestIdentity() failure (not just the guest-identity-
     // not-found self-heal path) otherwise leaves the form fully interactive with guestId
@@ -1543,30 +1656,41 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       </Root>
     );
   }
+  const configRetryButton = configRetry ? (
+    <Button ref={configRetryButtonRef} variant="secondary" loading={configRetry === "loading"} onClick={retryConfig}>
+      {th(boot.kind === "recovery" ? "retryConfig" : "retry")}
+    </Button>
+  ) : null;
   if (boot.kind === "boot-error") {
     return (
       <Root className={inProductShell ? undefined : "page-container"}>
         <div className={styles.content}>
           {inProductShell ? null : <div className={styles.utilityRow}><LanguageSwitcher /></div>}
-          <ErrorState message={th("unavailable", { product: title })} />
+          <ErrorState message={th(boot.retryable ? "configUnavailable" : "unavailable", { product: title })}>
+            {configRetryButton}
+          </ErrorState>
         </div>
       </Root>
     );
   }
 
-  const identityUnavailable = !paid && guestId === undefined;
   const recoveryOnly = boot.kind === "recovery";
+  const editsDisabled = locked || identityUnavailable || recoveryOnly || confirmationPending;
   const formCard = (
     <Card className={styles.formCard}>
-      <h2 id="product-input-heading" className={styles.workspaceHeading}>{th("workspace.inputTitle")}</h2>
+      <h2 ref={formHeadingRef} tabIndex={-1} id="product-input-heading" className={styles.workspaceHeading}>{th("workspace.inputTitle")}</h2>
       <form
         ref={formRef}
         aria-label={th("formLabel", { product: title })}
         className={styles.form}
         noValidate
+        onKeyDown={event => {
+          // Implicit submission from an input clicks Submit without a keydown on the button.
+          if (event.target instanceof HTMLInputElement) preventRepeatedEnter(event);
+        }}
         onSubmit={handleSubmit}
       >
-        {manualDraft !== null && !locked && !identityUnavailable && !recoveryOnly ? (
+        {manualDraft !== null && !editsDisabled ? (
           <Button variant="secondary" type="button" onClick={() => {
             if (client.portalIdentity && !client.portalIdentity.isCurrent()) return;
             setValues(manualDraft);
@@ -1576,10 +1700,10 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
             if (draftKey !== null) saveProductDraftScenario(productId, scenarioId, draftOwner);
           }}>{th("workspace.restoreDraft")}</Button>
         ) : null}
-        <Fields values={values} errors={fieldErrors} disabled={locked || identityUnavailable || recoveryOnly} onChange={updateField} />
-        <DataProcessingNotice />
+        <Fields values={values} errors={fieldErrors} disabled={editsDisabled} onChange={updateField} />
+        {canStartFromValues ? <DataProcessingNotice /> : null}
         <div className={styles.footer}>
-          <Button
+          {canStartFromValues ? <Button
             type="submit"
             aria-describedby={DATA_NOTICE_ID}
             loading={phase.kind === "submitting" || phase.kind === "running"}
@@ -1592,11 +1716,14 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
                 : displayedResult?.input
                   ? tp(`${definition.messageScope}.regenerate`)
                   : tp(`${definition.messageScope}.submit`)}
-          </Button>
+          </Button> : null}
           <div className={styles.statusRegion}>
             {identityUnavailable ? <p role="alert">{th("identityUnavailable")}</p> : null}
             {!busy && quotaSnapshot.status === "checking" ? <p role="status">{th("quotaChecking")}</p> : null}
-            {recoveryOnly ? <p role="status">{th("unavailable", { product: title })}</p> : null}
+            {recoveryOnly ? <>
+              <p role="status">{th(boot.configRetry === "loading" ? "loading" : boot.configRetry ? "configUnavailable" : "unavailable", { product: title })}</p>
+              {configRetryButton}
+            </> : null}
           </div>
         </div>
       </form>
@@ -1604,8 +1731,10 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   );
 
   // Exhausts Phase["kind"]: a new variant must be handled here.
-  const oldResult = displayedResult?.input &&
-    !shallowEqualValues(normalizeValues(displayedResult.input), normalizeValues(values));
+  // An empty read-only form has no current input to compare with the replayed request.
+  const oldResult = canStartFromValues && displayedResult !== null &&
+    (definition.draftDiffersFromResult?.(values, displayedResult.result) ??
+      (displayedResult.input !== null && !shallowEqualValues(normalizeValues(displayedResult.input), normalizeValues(values))));
   let placeholderMessage: string | null = null;
   let placeholderNode: ReactNode = null;
   let progress: ReactNode = null;
@@ -1653,14 +1782,14 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       break;
     }
     case "retryable-error":
-      error = <ErrorState message={th(`errors.${phase.reason}`, { product: title })} onRetry={identityUnavailable && !attachActiveRef.current ? undefined : handleRetry} embedded />;
+      error = <ErrorState message={th(`errors.${phase.reason}`, { product: title })} onRetry={(identityUnavailable && !attachActiveRef.current) || !resolveRetryAction() ? undefined : handleRetry} embedded />;
       break;
     case "unknown-error":
       // Restoring the rejected values makes the same guidance visible on its field again.
       if (phase.correctionField !== undefined && fieldErrors[phase.correctionField]?.code === "language_source_unresolved") break;
       error = phase.inputError === "language_source_unresolved"
         ? <ErrorState message={th("errors.languageSourceUnresolved")} embedded />
-        : <ErrorState message={tp(`${definition.messageScope}.runFailed`)} onRetry={() => setPhase({ kind: "idle" })} embedded />;
+        : <ErrorState message={tp(`${definition.messageScope}.runFailed`)} onRetry={canStartFromValues ? () => setPhase({ kind: "idle" }) : undefined} embedded />;
       break;
     default:
       return assertNever(phase);
@@ -1731,9 +1860,15 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
                   key={displayedResult.scenarioSessionId}
                   result={displayedResult.result}
                   onCopy={handleCopy}
+                  checkpointActions={checkpointTarget ? {
+                    allowed: checkpointTarget.allowedNextActions.filter((id) => id !== COPY_RESULT_NEXT_ACTION_ID),
+                    pending: confirmationPending,
+                    draftChanged: oldResult,
+                    acknowledge: acknowledgeResultAction,
+                  } : undefined}
                   secondaryAction={showNewTask ? (
                     <>
-                      <Button variant="secondary" onClick={handleStartAnother} disabled={handoffLocked || recoveryOnly}>
+                      <Button variant="secondary" onClick={handleStartAnother} disabled={handoffLocked || recoveryOnly || onStartAnother === null}>
                         {th("workspace.newTask")}
                       </Button>
                       {handoff ? (

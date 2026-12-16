@@ -3,6 +3,10 @@
   "lead": "Herramientas pequeñas para freelancers. Describa el trabajo y reciba un texto listo para enviar al cliente.",
   "open": "Abrir",
   "cards": {
+    "send_ready": {
+      "blurb": "Revisa la claridad, el tono y el siguiente paso de tu borrador.",
+      "sample": "Obtén un diagnóstico y tres versiones para la mejora que elijas."
+    },
     "task_finder": {
       "blurb": "Compara una tarea con tu perfil: fortalezas, carencias y puntuación de encaje.",
       "sample": "Puntuación: 64/100. Encaje bajo: la aplicación móvil queda fuera de tus servicios."

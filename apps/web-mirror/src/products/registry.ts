@@ -11,6 +11,8 @@ import { ClientUpdateWriterProduct, updateDefinition, replyDraftDefinition, prep
 import { CLIENT_UPDATE_WRITER_MESSAGES } from "./clientUpdateWriter/messages";
 import { ProposalAIProduct, proposalAiDefinition } from "./proposalAi/ProposalAIProduct";
 import { PROPOSAL_AI_MESSAGES } from "./proposalAi/messages";
+import { SendReadyProduct, diagnoseDefinition, rewriteDefinition } from "./sendReady/SendReadyProduct";
+import { SEND_READY_MESSAGES } from "./sendReady/messages";
 import { enabledProductIds, isProductEnabled } from "./runtime/enabledProducts";
 import type { AttachProps } from "./runtime/attachSession";
 import type { ProductRunEvent } from "./runtime/productDefinition";
@@ -46,6 +48,7 @@ const PRODUCT_DEFINITIONS: readonly Omit<RegisteredProduct, "enabled">[] = [
   },
   { productId: "brief_decoder", scenarioIds: [briefDecoderDefinition.scenarioId], messages: BRIEF_DECODER_MESSAGES, Component: BriefDecoderProduct },
   { productId: "acceptance_builder", scenarioIds: [draftDefinition.scenarioId, checkDefinition.scenarioId], messages: ACCEPTANCE_BUILDER_MESSAGES, Component: AcceptanceBuilderProduct },
+  { productId: "send_ready", scenarioIds: [diagnoseDefinition.scenarioId, rewriteDefinition.scenarioId], messages: SEND_READY_MESSAGES, Component: SendReadyProduct },
   { productId: "task_finder", scenarioIds: [taskFinderDefinition.scenarioId], messages: TASK_FINDER_MESSAGES, Component: TaskFinderProduct },
 ];
 

@@ -8,6 +8,8 @@
     "runInProgress": "Há uma execução em andamento. Se sair, ela continuará; um resultado bem-sucedido usa uma execução."
   },
   "loading": "Carregando {product}…",
+  "configUnavailable": "Não foi possível carregar as configurações de {product}.",
+  "retryConfig": "Tentar carregar as configurações novamente",
   "unavailable": "{product} está indisponível no momento. Recarregue a página.",
   "quotaReserved": "Disponíveis agora: {available}. Em andamento: {reserved}.",
   "quotaChecking": "Verificando as execuções restantes…",

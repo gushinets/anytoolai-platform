@@ -1242,10 +1242,10 @@ describe("ProductRunPage", () => {
     expect(idempotencyKeyOf(startCalls[0]!)).toBe(idempotencyKeyOf(startCalls[1]!));
   });
 
-  it("never retries a definite 4xx /start rejection automatically", async () => {
+  it.each([408, 422, 429])("never retries a definite %s /start rejection automatically", async (status) => {
     const { client, calls } = makeClient({
       ...happyPathRoutes(),
-      [ROUTES.START]: [errorResponse(422, "scenario_input_invalid"), startResponse()],
+      [ROUTES.START]: [errorResponse(status, "start_rejected"), startResponse()],
     });
 
     renderPage({ client });
@@ -1411,6 +1411,7 @@ describe("ProductRunPage", () => {
       ...happyPathRoutes(),
       [ROUTES.START]: [startResponse(), startResponse({ scenario_session_id: "session_2" })],
       [ROUTES.SESSION]: [sessionResponse({ status: "failed" })],
+      [ROUTES.RESULT]: [resultResponse(TEST_PRODUCT_IDS, { scenario_session_id: "session_2" })],
       [SECOND_SESSION_ROUTE]: [
         sessionResponse({ scenario_session_id: "session_2", status: "completed", result_artifact_id: "result_1" }),
       ],
@@ -1444,6 +1445,7 @@ describe("ProductRunPage", () => {
       ...happyPathRoutes(),
       [ROUTES.START]: [startResponse(), startResponse({ scenario_session_id: "session_2" })],
       [ROUTES.SESSION]: [sessionResponse({ status: "failed" })],
+      [ROUTES.RESULT]: [resultResponse(TEST_PRODUCT_IDS, { scenario_session_id: "session_2" })],
       [SECOND_SESSION_ROUTE]: [
         sessionResponse({ scenario_session_id: "session_2", status: "completed", result_artifact_id: "result_1" }),
       ],
@@ -1937,9 +1939,29 @@ describe("ProductRunPage", () => {
     expect(screen.queryByText(RUN_FAILED)).toBeNull();
 
     // Session 2's own result then arrives and must be shown, undisturbed.
-    resolveCall(SECOND_RESULT_ROUTE, 0, resultResponse(TEST_PRODUCT_IDS, { result_artifact_id: "result_2" }));
+    resolveCall(SECOND_RESULT_ROUTE, 0, resultResponse(TEST_PRODUCT_IDS, { scenario_session_id: "session_2", result_artifact_id: "result_2" }));
     await waitForResult();
     expect(screen.getByText(RESULT_TEXT)).toBeTruthy();
+  });
+
+  it.each([1, 2])("accepts a concurrent valid result after retry %i returns another artifact", async (foreign) => {
+    const { client, calls, resolveCall } = makeClientWithDeferredCalls(happyPathRoutes(), { [ROUTES.RESULT]: 3 });
+    renderPage({ client });
+    await waitForForm();
+    fillValidForm();
+    submit();
+    await waitFor(() => expect(calls.some((call) => call.key === ROUTES.RESULT)).toBe(true));
+    resolveCall(ROUTES.RESULT, 0, errorResponse(503, "unavailable"));
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    await waitFor(() => expect(calls.filter((call) => call.key === ROUTES.RESULT)).toHaveLength(3));
+    await act(async () => resolveCall(ROUTES.RESULT, foreign, resultResponse(TEST_PRODUCT_IDS, { result_artifact_id: "other" })));
+    expect(screen.queryByText(RESULT_TEXT)).toBeNull();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    resolveCall(ROUTES.RESULT, foreign === 1 ? 2 : 1, resultResponse(TEST_PRODUCT_IDS));
+    await waitForResult();
+    expect(calls.filter((call) => call.key === ROUTES.START)).toHaveLength(1);
   });
 
   it("keeps an already-successful result-fetch retry even when an even-newer overlapping retry later fails", async () => {
@@ -2512,4 +2534,89 @@ it("hides stale positive quota after START exhaustion even when the refresh fail
   expect((screen.getByRole("button", { name: "Run" }) as HTMLButtonElement).disabled).toBe(true);
   submit();
   expect(calls.filter(call => call.key === ROUTES.START)).toHaveLength(1);
+});
+
+describe("completed result acknowledgement", () => {
+  const actionId = "confirm_test";
+  const ackRoute = `POST /v1/scenario-sessions/session_1/next-actions/${actionId}`;
+  const confirmed = vi.fn();
+  const definition = {
+    ...testProductDefinition,
+    Result: ({ result, checkpointActions, secondaryAction }: import("../src/products/runtime/productDefinition").ProductResultProps<string>) => <>
+      <p>{result}</p>
+      {checkpointActions?.allowed.includes(actionId) ? <button onClick={() => void checkpointActions.acknowledge(actionId, confirmed)}>Confirm test</button> : null}
+      {secondaryAction}
+    </>,
+  };
+  const snapshot = () => sessionResponse({ allowed_next_actions: [actionId], current_checkpoint_id: "actual_checkpoint" });
+  beforeEach(() => confirmed.mockClear());
+  it("retires an unavailable action even if the renderer retains the acknowledgement callback", async () => {
+    const made = makeClientCapturingRequests({
+      ...happyPathRoutes(), [ROUTES.SESSION]: [snapshot()],
+      [ackRoute]: [errorResponse(404, "scenario_session_not_found"), snapshot()],
+    });
+    let retry!: () => void;
+    const guarded = { ...definition, Result: (props: Parameters<typeof definition.Result>[0]) => {
+      const { checkpointActions } = props;
+      if (checkpointActions?.allowed.includes(actionId)) {
+        retry = () => { void checkpointActions.acknowledge(actionId, confirmed); };
+      }
+      return <definition.Result {...props} />;
+    } };
+    render(<ProductRunPage definition={guarded} client={made.client} />);
+    await waitForForm(); fillValidForm(); submit(); await waitForResult();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm test" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Confirm test" })).toBeNull());
+    await act(async () => retry());
+    expect(confirmed).not.toHaveBeenCalled();
+    expect(made.calls.filter(call => call.key === ackRoute)).toHaveLength(1);
+  });
+  it("retains the checkpoint and action after a failed artifact GET, rejects a duplicate in flight", async () => {
+    const made = makeClientWithDeferredCalls({
+      ...happyPathRoutes(),
+      [ROUTES.SESSION]: [snapshot()],
+      [ROUTES.RESULT]: [errorResponse(503, "unavailable"), resultResponse(TEST_PRODUCT_IDS)],
+    }, { [ackRoute]: 1 });
+    render(<ProductRunPage definition={definition} client={made.client} />);
+    await waitForForm(); fillValidForm(); submit();
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    await waitForResult();
+    const button = screen.getByRole("button", { name: "Confirm test" });
+    fireEvent.click(button); fireEvent.click(button);
+    await waitFor(() => expect(made.calls.filter((c) => c.key === ackRoute)).toHaveLength(1));
+    expect(JSON.parse(made.calls.find((c) => c.key === ackRoute)!.init.body as string)).toEqual({ checkpoint_id: "actual_checkpoint" });
+    await act(async () => made.resolveCall(ackRoute, 0, snapshot()));
+    expect(confirmed).toHaveBeenCalledTimes(1);
+    expect(made.calls.filter((c) => c.key === ROUTES.RESULT)).toHaveLength(2);
+    expect(made.calls.filter((c) => c.key === ROUTES.START)).toHaveLength(1);
+  });
+  it("does not expose or acknowledge copy_result through the non-copy checkpoint contract", async () => {
+    const maliciousAck = vi.fn();
+    const made = makeClientCapturingRequests({ ...happyPathRoutes(), [ROUTES.SESSION]: [
+      sessionResponse({ allowed_next_actions: ["copy_result", actionId] }),
+    ] });
+    const guarded = { ...definition, Result: ({ checkpointActions }: import("../src/products/runtime/productDefinition").ProductResultProps<string>) => <>
+      <p>{checkpointActions?.allowed.join(",")}</p>
+      <button onClick={() => void checkpointActions?.acknowledge("copy_result", maliciousAck)}>Attempt generic copy acknowledgement</button>
+    </> };
+    render(<ProductRunPage definition={guarded} client={made.client} />);
+    await waitForForm(); fillValidForm(); submit();
+    await screen.findByText(actionId, { exact: true });
+    fireEvent.click(screen.getByRole("button", { name: "Attempt generic copy acknowledgement" }));
+    expect(maliciousAck).not.toHaveBeenCalled();
+    expect(made.calls.some((c) => c.key === ROUTES.NEXT_ACTION)).toBe(false);
+  });
+  it("cannot complete an acknowledgement against an old result while a new run is starting", async () => {
+    const made = makeClientWithDeferredCalls({
+      ...happyPathRoutes(), [ROUTES.SESSION]: [snapshot()],
+    }, { [ackRoute]: 1 });
+    render(<ProductRunPage definition={definition} client={made.client} />);
+    await waitForForm(); fillValidForm(); submit(); await waitForResult();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm test" }));
+    fireEvent.change(screen.getByLabelText("Text"), { target: { value: "Replacement input" } });
+    fireEvent.click(screen.getByRole("button", { name: "Run again" }));
+    await act(async () => made.resolveCall(ackRoute, 0, snapshot()));
+    expect(confirmed).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Confirm test" })).toBeNull();
+  });
 });
