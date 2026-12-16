@@ -1,6 +1,6 @@
 "use client";
 
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useRef, useState } from "react";
 import { useIsomorphicLayoutEffect } from "../../lib/useIsomorphicLayoutEffect";
 import { ProductShellContext } from "../runtime/ProductShellContext";
 import type { PlatformApiClient } from "@anytoolai/ce-kit";
@@ -42,13 +42,11 @@ export function MultiModeProduct<Id extends string, R>({
   /** Keep each mode's edited values until this product unmounts. */
   retainModeInputsForVisit?: boolean;
 }) {
-  const [locked, setLocked] = useState(false);
   const modeForms = useRef(new Map<string, VisitFormSnapshot<Record<string, unknown>>>());
   const selection = useProductSelection(client, modes.map((mode) => mode.definition), attach);
-  const { state } = selection;
+  const { state, takeFormFocus } = selection;
   const mode = modes.find((mode) => state.kind === "ready" && mode.definition.scenarioId === state.selection.scenarioId) ?? modes[0];
   const containerRef = useRef<HTMLDivElement>(null);
-  const focusFreshFormRef = useRef(false);
   const shell = useContext(ProductShellContext);
   const [quotaStore] = useState(() => new ProductQuotaStore());
   useIsomorphicLayoutEffect(() => {
@@ -56,32 +54,29 @@ export function MultiModeProduct<Id extends string, R>({
     shell?.reportBusy(true);
     return () => shell?.reportBusy(false);
   }, [shell, state.kind, attach.attachSessionId]);
-  useEffect(() => {
-    if (!focusFreshFormRef.current || state.kind !== "ready" || locked) return;
-    const selected = containerRef.current?.querySelector<HTMLInputElement>('input[type="radio"]:checked:not(:disabled)');
-    if (selected) {
-      selected.focus();
-      focusFreshFormRef.current = false;
-    }
-  }, [state.kind, locked]);
+  const { scenarioId } = mode.definition;
+  const canFocusMode = selection.canSelectForm(scenarioId);
+  useIsomorphicLayoutEffect(() => {
+    if (!canFocusMode || !takeFormFocus(scenarioId)) return;
+    containerRef.current?.querySelector<HTMLInputElement>('input[type="radio"]:checked:not(:disabled)')?.focus();
+  }, [canFocusMode, scenarioId, takeFormFocus]);
   return (
     <div ref={containerRef}>
-      <ModeSwitch legend={legend} name={name} options={modes} value={mode.id}
-        disabled={locked || state.kind !== "ready"}
+      <ModeSwitch legend={legend} name={name} options={modes.map((item) => ({
+        id: item.id, label: item.label, disabled: !selection.canSelectForm(item.definition.scenarioId),
+      }))} value={mode.id}
         onChange={(id) => {
           const mode = modes.find((candidate) => candidate.id === id);
           if (mode) selection.selectForm(mode.definition.scenarioId);
         }} />
-      {state.kind !== "ready" ? <ProductSelectionStatus selection={{ ...selection, discard: () => {
-        focusFreshFormRef.current = true;
-        selection.discard();
-      } }} /> : <ResolvedProductRunPage
+      {state.kind !== "ready" ? <ProductSelectionStatus selection={selection} /> : <ResolvedProductRunPage
         key={mode.id}
         definition={mode.definition}
         client={client}
         quotaStore={quotaStore}
         onEvent={onEvent}
-        onLockedChange={setLocked}
+        onLockedChange={selection.setLocked}
+        onAvailableScenarios={selection.setAvailableScenarios}
         visitId={visitId}
         selection={state.selection}
         dismissals={selection.dismissals}

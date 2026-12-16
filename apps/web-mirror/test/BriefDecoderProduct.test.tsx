@@ -46,7 +46,10 @@ import { LOCALE_STORAGE_KEY } from "../src/i18n/localeStorage";
 
 const render = makeRender(BRIEF_DECODER_MESSAGES);
 const enT = createTranslator({ locale: "en", messages: BRIEF_DECODER_MESSAGES.en }) as Translate;
-const IDS = { productId: "brief_decoder", scenarioId: "brief_decoder.decode_v1" } as const;
+const IDS = {
+  productId: "brief_decoder", scenarioId: "brief_decoder.decode_v1",
+  outputSchema: { schemaRef: "brief_decoder.decode_output_v1", schemaVersion: 2 },
+} as const;
 const ROUTES = routesFor(IDS);
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURE_ROOT = resolve(HERE, "../../../tests/fixtures/provider/fake_provider_outputs");
@@ -528,7 +531,7 @@ describe("Brief Decoder page", () => {
       ...queues,
       [ROUTES.START]: [...queues[ROUTES.START], startResponse({ scenario_session_id: "session_2" })],
       [nextSession]: [sessionResponse({ scenario_session_id: "session_2" })],
-      [ROUTES.RESULT]: [...queues[ROUTES.RESULT], resultResponse(IDS, { output: composedOutput(".weak_input") })],
+      [ROUTES.RESULT]: [...queues[ROUTES.RESULT], resultResponse(IDS, { scenario_session_id: "session_2", output: composedOutput(".weak_input") })],
     });
     render(<BriefDecoderProduct client={client} onEvent={(event) => events.push(event)} />);
     const field = await screen.findByLabelText<HTMLTextAreaElement>("Client brief");
@@ -568,9 +571,9 @@ describe("Brief Decoder page", () => {
     expect(screen.getByRole("button", { name: handoffName })).toBeTruthy();
     expect(starts()).toHaveLength(2);
     expect(JSON.parse(starts()[1]!.init.body as string)).toMatchObject({ input: { brief_text: correction } });
-    expect(completedEvents(events)).toEqual([
+    await waitFor(() => expect(completedEvents(events)).toEqual([
       { type: "scenario_completed", scenarioSessionId: "session_2", guestId: "guest_1", resultViewed: true },
-    ]);
+    ]));
   });
 
   it("clears an earlier good result when the next submission has no task", async () => {
@@ -691,7 +694,7 @@ describe("Brief Decoder page", () => {
     expect(within(resultCard).getByRole("heading", { name: /clarifying questions/ })).toBeTruthy();
     expect(within(resultCard).getByText("Decoding your brief…")).toBeTruthy();
     expect(completedEvents(events)).toHaveLength(1);
-    routed.resolveCall(ROUTES.RESULT, 1, resultResponse(IDS, { output: composedOutput(".no_issues") }));
+    routed.resolveCall(ROUTES.RESULT, 1, resultResponse(IDS, { scenario_session_id: "session_2", output: composedOutput(".no_issues") }));
     await screen.findByText("No issues found.");
     expect(screen.getByText("No clarifying questions were generated.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Copy questions" })).toBeNull();

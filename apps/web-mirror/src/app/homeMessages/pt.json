@@ -3,6 +3,10 @@
   "lead": "Pequenas ferramentas para freelancers. Descreva o trabalho e receba um texto pronto para enviar ao cliente.",
   "open": "Abrir",
   "cards": {
+    "send_ready": {
+      "blurb": "Revise a clareza, o tom e a próxima etapa do seu rascunho.",
+      "sample": "Receba um diagnóstico e três versões para a melhoria escolhida."
+    },
     "task_finder": {
       "blurb": "Compare uma tarefa com o seu perfil: pontos fortes, lacunas e pontuação de adequação.",
       "sample": "Pontuação: 64/100. Fraca adequação: a aplicação móvel está fora dos seus serviços."

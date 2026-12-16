@@ -8,6 +8,8 @@
     "runInProgress": "A run is in progress. If you leave now, it will continue; a successful result uses one run."
   },
   "loading": "Loading {product}…",
+  "configUnavailable": "Could not load settings for {product}.",
+  "retryConfig": "Retry loading settings",
   "unavailable": "{product} is unavailable right now. Please reload the page.",
   "quotaReserved": "Available now: {available}. In progress: {reserved}.",
   "quotaChecking": "Checking remaining runs…",

@@ -28,6 +28,7 @@ export {
   isResultNotFound,
   isResultUnavailable,
   isScenarioActionConflict,
+  isScenarioCheckpointConflict,
 } from "./api/errors";
 export { createInMemoryAsyncStorage } from "./storage/inMemoryAsyncStorage";
 export type { AsyncStorage } from "./storage/asyncStorage";

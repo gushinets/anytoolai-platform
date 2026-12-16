@@ -162,6 +162,28 @@ test.describe("Prepaid Request language contract", () => {
     await page.locator('label:has(input[name="client-update-writer-mode"][value="prepaid_request"])').click();
   });
 
+  test("held Enter cannot resubmit from a focused invalid amount and still inserts newlines in notes", async ({ page }) => {
+    const notes = page.locator("#client-update-writer-billing-notes");
+    const amount = page.locator("#client-update-writer-billing-amount");
+    await notes.fill("Request a deposit for the approved design.");
+    await notes.press("End");
+    await page.keyboard.down("Enter");
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    await expect(notes).toHaveValue("Request a deposit for the approved design.\n\n");
+    await page.locator("form").evaluate(form => {
+      form.addEventListener("submit", () => { form.dataset.submits = String(Number(form.dataset.submits ?? 0) + 1); });
+    });
+    await page.getByRole("button", { name: "Написать запрос" }).focus();
+    await page.keyboard.down("Enter");
+    await expect(amount).toBeFocused();
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    await expect(page.locator("form")).toHaveAttribute("data-submits", "1");
+    await page.keyboard.press("Enter");
+    await expect(page.locator("form")).toHaveAttribute("data-submits", "2");
+  });
+
   test("Russian UI forwards locale but English notes and validated Copy stay English", async ({ page }) => {
     const notes = "The approved design phase wraps up this week; phase 2 starts next.";
     await page.locator("#client-update-writer-billing-notes").fill(notes);

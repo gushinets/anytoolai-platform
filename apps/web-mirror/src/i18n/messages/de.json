@@ -8,6 +8,8 @@
     "runInProgress": "Ein Durchlauf läuft. Wenn du gehst, wird er fortgesetzt; ein erfolgreiches Ergebnis verbraucht einen Durchlauf."
   },
   "loading": "{product} wird geladen…",
+  "configUnavailable": "Die Einstellungen für {product} konnten nicht geladen werden.",
+  "retryConfig": "Einstellungen erneut laden",
   "unavailable": "{product} ist derzeit nicht verfügbar. Bitte laden Sie die Seite neu.",
   "quotaReserved": "Jetzt verfügbar: {available}. In Bearbeitung: {reserved}.",
   "quotaChecking": "Verbleibende Durchläufe werden geprüft…",

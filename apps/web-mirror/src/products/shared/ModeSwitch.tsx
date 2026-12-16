@@ -11,21 +11,19 @@ export function ModeSwitch<Id extends string>({
   name,
   options,
   value,
-  disabled,
   onChange,
 }: {
   legend: string;
   name: string;
-  options: ReadonlyArray<{ id: Id; label: string }>;
+  options: ReadonlyArray<{ id: Id; label: string; disabled: boolean }>;
   value: Id;
-  disabled: boolean;
   onChange: (id: Id) => void;
 }) {
   return (
     <fieldset className={styles.modeGroup}>
       <legend className={styles.legend}>{legend}</legend>
       <div className={styles.modeOptions} style={{ "--mode-count": options.length } as CSSProperties}>
-        {options.map(({ id, label }) => (
+        {options.map(({ id, label, disabled }) => (
           <label key={id} className={styles.modeOption}>
             <input
               className={styles.radio}

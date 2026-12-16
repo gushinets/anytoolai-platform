@@ -5,7 +5,18 @@ import { PlatformApiClient } from "@anytoolai/ce-kit";
 import { makeRoutedFetchClient } from "@anytoolai/ce-kit/test/testUtils/routedFetchClient";
 import { vi } from "vitest";
 
-export type ProductIds = { productId: string; scenarioId: string };
+export type ProductIds = {
+  productId: string;
+  scenarioId: string;
+  outputSchema?: { schemaRef: string; schemaVersion: number };
+};
+
+function outputSchemaFields(ids: ProductIds) {
+  return {
+    schema_ref: ids.outputSchema?.schemaRef ?? `${ids.productId}.output_v1`,
+    schema_version: ids.outputSchema?.schemaVersion ?? 1,
+  };
+}
 
 export function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -31,7 +42,7 @@ export function runtimeConfigResponse(ids: ProductIds & { scenarioIds?: string[]
       version: 1,
       allowed_next_actions: ["copy_result"],
       input_renderer_hint: { renderer: "json_schema", schema_ref: `${ids.productId}.input_v1`, schema_version: 1 },
-      output_renderer_hint: { renderer: "json_schema", schema_ref: `${ids.productId}.output_v1`, schema_version: 1 },
+      output_renderer_hint: { renderer: "json_schema", ...outputSchemaFields(ids) },
     })),
     quota_summary: {
       quota_policy_id: `${ids.productId}.guest_quota_v1`,
@@ -104,8 +115,7 @@ export function resultResponse(ids: ProductIds, overrides: Record<string, unknow
     job_id: "job_1",
     workflow_id: ids.scenarioId,
     workflow_version: 1,
-    schema_ref: `${ids.productId}.output_v1`,
-    schema_version: 1,
+    ...outputSchemaFields(ids),
     created_at: "2026-09-10T00:00:00Z",
     output: { text: RESULT_TEXT },
     ...overrides,
