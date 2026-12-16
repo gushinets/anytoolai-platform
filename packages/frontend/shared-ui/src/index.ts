@@ -1,4 +1,4 @@
-export { Button, type ButtonProps } from "./Button";
+export { Button, preventRepeatedEnter, type ButtonProps } from "./Button";
 export { Card, type CardProps } from "./Card";
 export { CopyButton, type CopyButtonProps } from "./CopyButton";
 export { Input, type InputProps } from "./Input";

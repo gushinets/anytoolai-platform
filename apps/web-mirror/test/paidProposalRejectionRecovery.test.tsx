@@ -35,7 +35,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 function rejectedResult() {
-  return resultResponse(ids, { schema_ref: proposalAiDefinition.outputSchema.schemaRef, output: {
+  return resultResponse(proposalAiDefinition, { output: {
     text: "Internal clarification.",
     gaps: ["missing_task_description", "missing_profile_information"].map(category => ({ category, description: "Missing input", severity: "high" })),
   } });
@@ -65,7 +65,7 @@ function setup(draft: unknown = original, submitted: ProposalAIValues = original
     if (path.endsWith("/start")) { starts.push(init!); return startResponse(); }
     if (path.endsWith("/historical_session")) return sessionResponse({ scenario_id: ids.scenarioId, scenario_session_id: "historical_session", result_artifact_id: "historical_result" });
     if (path.startsWith("/v1/scenario-sessions/")) return sessionResponse({ scenario_id: ids.scenarioId });
-    if (path.endsWith("/historical_result")) return resultResponse(ids, { scenario_session_id: "historical_session", schema_ref: proposalAiDefinition.outputSchema.schemaRef, output: { text: "Historical proposal." } });
+    if (path.endsWith("/historical_result")) return resultResponse(proposalAiDefinition, { scenario_session_id: "historical_session", result_artifact_id: "historical_result", output: { text: "Historical proposal." } });
     if (path.startsWith("/v1/results/")) return controls.result();
     throw new Error("Unexpected guest/quota request: " + path);
   });
@@ -117,7 +117,7 @@ it.each(cases)("replays frozen input and binds only unchanged fields: $name", as
   }
   fireEvent.change(screen.getByLabelText(/^Describe the task/), { target: { value: corrected.taskText } });
   fireEvent.change(screen.getByLabelText(/^Your experience and strengths/), { target: { value: corrected.freelancerPositioning } });
-  controls.result = () => resultResponse(ids, { output: { text: "Corrected paid proposal." } });
+  controls.result = () => resultResponse(proposalAiDefinition, { output: { text: "Corrected paid proposal." } });
   fireEvent.click(screen.getByRole("button", { name: "Generate proposal" }));
   await screen.findByText("Corrected paid proposal.");
   expect(starts).toHaveLength(2);
@@ -276,7 +276,7 @@ it.each([null, "damaged", proposalAiDefinition.emptyValues])("accepted reload us
 
 it("new task retry does not inherit restored identity", async () => {
   const { client, controls } = setup(corrected, corrected);
-  controls.result = () => resultResponse(ids, { output: { text: "Successful proposal." } });
+  controls.result = () => resultResponse(proposalAiDefinition, { output: { text: "Successful proposal." } });
   const route = fetcher.getMockImplementation()!;
   fetcher.mockImplementation(async (url, init) => {
     if (requestPath(url).endsWith("/start") && starts.length === 1) {
@@ -301,7 +301,7 @@ it("new task retry does not inherit restored identity", async () => {
 
 it("accepted restored request retries the session read", async () => {
   const { client, controls } = setup(corrected, corrected);
-  controls.result = () => resultResponse(ids, { output: { text: "Successful proposal." } });
+  controls.result = () => resultResponse(proposalAiDefinition, { output: { text: "Successful proposal." } });
   const route = fetcher.getMockImplementation()!;
   let polls = 0;
   fetcher.mockImplementation(async (url, init) => {

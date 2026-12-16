@@ -1,5 +1,5 @@
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Input } from "../src/Input";
 import { Select } from "../src/Select";
 import { TextArea } from "../src/TextArea";
@@ -19,6 +19,44 @@ describe("field components", () => {
     const field = screen.getByLabelText("Task") as HTMLTextAreaElement;
     expect(field.disabled).toBe(true);
     expect(field.getAttribute("aria-invalid")).toBe("true");
+  });
+
+  it("TextArea accepts Enter repeats only during a press that started in this field", () => {
+    const onKeyDown = vi.fn();
+    const onKeyUp = vi.fn();
+    const onBlur = vi.fn();
+    render(<TextArea onKeyDown={onKeyDown} onKeyUp={onKeyUp} onBlur={onBlur} />);
+    const field = screen.getByRole("textbox");
+    const repeat = () => fireEvent.keyDown(field, { key: "Enter", repeat: true });
+    field.focus();
+    expect(repeat()).toBe(false);
+    expect(fireEvent.keyDown(field, { key: "Enter" })).toBe(true);
+    fireEvent.keyUp(field, { key: "Shift" });
+    expect(repeat()).toBe(true);
+    fireEvent.keyUp(field, { key: "Enter" });
+    expect(repeat()).toBe(false);
+    expect(fireEvent.keyDown(field, { key: "ArrowDown", repeat: true })).toBe(true);
+    expect(onKeyDown).toHaveBeenCalledTimes(5);
+    expect(onKeyUp).toHaveBeenCalledTimes(2);
+
+    fireEvent.keyDown(field, { key: "Enter" });
+    field.blur();
+    field.focus();
+    expect(repeat()).toBe(false);
+    expect(onBlur).toHaveBeenCalledOnce();
+  });
+
+  it("TextArea keeps a local Enter press across renders and forgets it on remount", () => {
+    const { rerender } = render(<TextArea key="first" />);
+    const first = screen.getByRole("textbox");
+    first.focus();
+    fireEvent.keyDown(first, { key: "Enter" });
+    rerender(<TextArea key="first" rows={5} />);
+    expect(fireEvent.keyDown(first, { key: "Enter", repeat: true })).toBe(true);
+    rerender(<TextArea key="next" />);
+    const next = screen.getByRole("textbox");
+    next.focus();
+    expect(fireEvent.keyDown(next, { key: "Enter", repeat: true })).toBe(false);
   });
 
   it("Input forwards standard props", () => {

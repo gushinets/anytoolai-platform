@@ -14,6 +14,7 @@ import {
   isResultNotFound,
   isResultUnavailable,
   isScenarioActionConflict,
+  isScenarioCheckpointConflict,
 } from "../../src/api/errors/classify";
 import type { PlatformApiError } from "../../src/api/errors/types";
 
@@ -35,6 +36,15 @@ describe("isIdempotencyKeyConflict", () => {
       false,
     );
   });
+});
+
+it("recognizes only an explicit 409 checkpoint mismatch", () => {
+  expect(isScenarioCheckpointConflict(backendError("scenario_checkpoint_conflict"))).toBe(true);
+  expect(isScenarioCheckpointConflict(backendError("scenario_checkpoint_conflict", 503))).toBe(false);
+  expect(isScenarioCheckpointConflict(backendError("scenario_checkpoint_not_actionable"))).toBe(false);
+  expect(isScenarioCheckpointConflict(backendError("scenario_next_action_not_allowed"))).toBe(false);
+  expect(isScenarioCheckpointConflict(backendError("scenario_session_not_found", 404))).toBe(false);
+  expect(isScenarioCheckpointConflict({ type: "invalid_response", status: 409, message: "x" })).toBe(false);
 });
 
 describe("isScenarioActionConflict", () => {

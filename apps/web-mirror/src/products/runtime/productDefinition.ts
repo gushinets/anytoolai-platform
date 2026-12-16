@@ -1,6 +1,8 @@
 import type { ComponentType, ReactNode } from "react";
 import type { FieldError } from "./fieldValidation";
 
+export const SELECT_GAP_NEXT_ACTION_ID = "select_gap";
+
 /** Shared by every exhaustive `switch` over a discriminated union in this runtime (`Phase["kind"]`
  * in `ProductRunPage.tsx`, `ProductRunEvent["type"]` in `productRunEventTracking.ts`) --
  * `docs/agent/coding-conventions.md`'s "Exhaustiveness" rule: a `default: return assertNever(x)`
@@ -40,13 +42,13 @@ export type ProductRunEvent =
   // `resultViewed` is false only when the product's `emitsResultViewed` says this completed result
   // does not count as a "viewed" activation; the run itself still completed.
   | { type: "scenario_completed"; scenarioSessionId: string; guestId: string | undefined; resultViewed: boolean }
+  | { type: "result_action_acknowledged"; scenarioSessionId: string; guestId: string | undefined; nextActionId: string }
   | { type: "copy_activated"; scenarioSessionId: string; guestId: string | undefined };
 
 export type ProductFieldsProps<V> = {
   values: V;
   errors: Partial<Record<keyof V, FieldError>>;
-  /** True while the page is locked (a run in flight, an attached session about to start, a handoff being
-   * created or navigated to) or the guest identity is unavailable; the product disables its own inputs. */
+  /** Disable inputs while the page is locked, identity is unavailable or a checkpoint is pending. */
   disabled: boolean;
   onChange: <K extends keyof V>(field: K, value: V[K]) => void;
 };
@@ -58,10 +60,12 @@ export type ProductHandoff = {
   targetProductId: string;
 };
 
+export type CheckpointOutcome = "acknowledged" | "retryable" | "unavailable" | "unverified" | "ignored";
+
 export type ProductResultProps<R> = {
   result: R;
   /**
-   * Writes `text` to the clipboard and, when a checkpoint is active, records the `copy_result`
+   * Writes `text` to the clipboard and, when the displayed artifact permits it, records the `copy_result`
    * next action -- write, then record, exactly once per call (ce-kit's
    * `copyResultAndRecordActivation`). Resolves `true` iff the clipboard write itself succeeded; a
    * failed activation-record never flips this back to `false` (the text is already copied).
@@ -69,6 +73,13 @@ export type ProductResultProps<R> = {
   onCopy: (text: string) => Promise<boolean>;
   /** The runtime's result actions ("New task", the handoff button). The renderer must place them next to its own copy action. */
   secondaryAction?: ReactNode;
+  /** Current completed artifact's permitted non-copy acknowledgements; never gates copying displayed text. */
+  checkpointActions?: {
+    allowed: readonly string[];
+    pending: boolean;
+    draftChanged: boolean;
+    acknowledge: (nextActionId: string, onAcknowledged: () => void) => Promise<CheckpointOutcome>;
+  };
 };
 
 /**
@@ -81,15 +92,8 @@ export type ProductResultProps<R> = {
  * own) that renders `secondaryAction`, and a form whose first `textarea`/`input` is its first
  * field ("New task" focuses it).
  *
- * `onCopy` covers exactly the single-checkpoint "run to completion, then one post-completion
- * activation" shape ProposalAI proved (`copy_result` after `completed`) -- not a
- * general `waiting_for_user`/multi-checkpoint/multiple-next-action contract. `ProductRunPage`
- * currently treats any non-`copy_result`-shaped scenario (a mid-flow `waiting_for_user` needing a
- * product-chosen next action, e.g. Send-Ready's user-selected-angle checkpoint) as `unknown-error`.
- * Generalizing this is deliberately deferred, the same way the runtime itself was: to whichever
- * product first needs a non-single-checkpoint flow, so the generalization is derived from a real
- * multi-checkpoint product instead of guessed at now with none built (ANY-453's own
- * "speculative abstractions" non-goal).
+ * Completed result actions can be acknowledged against their backend checkpoint.
+ * Mid-workflow waiting_for_user remains outside this runtime.
  */
 export type ProductDefinition<V extends Record<string, unknown>, R> = {
   productId: string;
@@ -121,6 +125,9 @@ export type ProductDefinition<V extends Record<string, unknown>, R> = {
   emptyValues: V;
   /** Client-side, for immediate feedback only -- the backend's schema stays authoritative. */
   validate: (values: V) => Partial<Record<keyof V, FieldError>>;
+  /** False for a read-only form whose required inputs cannot be supplied. Does not gate
+   * recovery of an existing operation or ordinary validation of editable fields. */
+  canStartFromValues?: (values: V) => boolean;
   /** Form values -> the scenario-start `input` payload (the product's own input schema shape). */
   toInput: (values: V) => Record<string, unknown>;
   /** Frozen wire input -> submitted form values for recovery, independently of a newer draft.
@@ -144,6 +151,8 @@ export type ProductDefinition<V extends Record<string, unknown>, R> = {
   /** The input echoed by a canonical result. Used as the rejected submission's baseline
    * after the runtime correlates the artifact with the active session. */
   submittedInputFromResult?: (result: R) => V | null;
+  /** Compare the editable draft with the canonical result even when a link supplied no local input. */
+  draftDiffersFromResult?: (values: V, result: R) => boolean;
   /**
    * Whether a completed run's result counts as "viewed" (`web.result_viewed`). Optional, default
    * true. A product whose viewed-activation is narrower than "a result rendered" (Brief Decoder: a
