@@ -58,6 +58,7 @@ PROFILE_TEXT = (
 )
 WEAK_TASK_TEXT = "Need some website help."
 WEAK_PROFILE_TEXT = "I do web stuff."
+WEAK_FIXTURE_SCORE = 31
 WEAK_SCORE_CEILING = 50
 WEAK_CONFIDENCE_CEILING = 0.5
 
@@ -339,6 +340,23 @@ def _run_to_result(
     return started, body["output"]
 
 
+def _assert_fit_inputs(adapter: RecordingProviderAdapter, task: str, profile: str) -> None:
+    assert [(call.step_id, call.action_config_id, call.action_type) for call in adapter.calls] == [
+        ("compare", COMPARE, "text.compare_and_classify"),
+        ("score", SCORE, "text.score_match_by_rubric"),
+    ]
+
+    compare_input, score_input = adapter.input_payload(0), adapter.input_payload(1)
+    assert compare_input["subject_text"] == profile  # the party being judged
+    assert compare_input["reference_text"] == task  # what it is judged against
+    assert compare_input["categories"] == ["strong_fit", "partial_fit", "weak_fit"]
+    assert [c["id"] for c in compare_input["criteria"]] == CRITERION_IDS
+    assert score_input["text_a"] == task  # A02 scores how well text_b fits text_a
+    assert score_input["text_b"] == profile
+    assert score_input["rubric"] == compare_input["criteria"]
+    assert all(c["weight"] > 0 for c in score_input["rubric"])
+
+
 def test_happy_path_composes_the_two_step_result(
     app: Any, request_platform_api, session_factory: SessionFactory
 ) -> None:
@@ -351,19 +369,8 @@ def test_happy_path_composes_the_two_step_result(
         adapter,
     )
 
-    assert tuple(call.action_config_id for call in adapter.calls) == (COMPARE, SCORE)
-    assert tuple(call.step_id for call in adapter.calls) == ("compare", "score")
+    _assert_fit_inputs(adapter, TASK_TEXT, PROFILE_TEXT)
     assert output == _expected_output(TASK_TEXT, PROFILE_TEXT)
-
-    compare_input, score_input = adapter.input_payload(0), adapter.input_payload(1)
-    assert compare_input["subject_text"] == PROFILE_TEXT  # the party being judged
-    assert compare_input["reference_text"] == TASK_TEXT  # what it is judged against
-    assert compare_input["categories"] == ["strong_fit", "partial_fit", "weak_fit"]
-    assert [c["id"] for c in compare_input["criteria"]] == CRITERION_IDS
-    assert score_input["text_a"] == TASK_TEXT  # A02 scores how well text_b fits text_a
-    assert score_input["text_b"] == PROFILE_TEXT
-    assert score_input["rubric"] == compare_input["criteria"]
-    assert all(c["weight"] > 0 for c in score_input["rubric"])
 
     # The one next action this product allows is recorded through the generic endpoint.
     response = asyncio.run(
@@ -409,11 +416,14 @@ def test_weak_input_fixtures_are_reachable_end_to_end(
         adapter,
     )
 
+    _assert_fit_inputs(adapter, WEAK_TASK_TEXT, WEAK_PROFILE_TEXT)
     assert output == _expected_output(WEAK_TASK_TEXT, WEAK_PROFILE_TEXT, ".weak_input")
     # Nothing stated is not a conflict: the prompt makes it `partial` (low-confidence partial_fit).
     assert output["comparison"]["verdict"] == "partial_fit"
     assert output["comparison"]["confidence"] < WEAK_CONFIDENCE_CEILING
     assert output["match"]["score"] < WEAK_SCORE_CEILING
+    assert output["match"]["score"] == WEAK_FIXTURE_SCORE
+    assert output["match"]["strengths"] == []
 
 
 @pytest.mark.parametrize(
