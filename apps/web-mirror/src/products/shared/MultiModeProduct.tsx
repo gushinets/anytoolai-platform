@@ -55,7 +55,7 @@ export function MultiModeProduct<Id extends string, R>({
     return () => shell?.reportBusy(false);
   }, [shell, state.kind, attach.attachSessionId]);
   const { scenarioId } = mode.definition;
-  const canFocusMode = selection.canSelectForm(scenarioId);
+  const canFocusMode = selection.isFormAvailable(scenarioId);
   useIsomorphicLayoutEffect(() => {
     if (!canFocusMode || !takeFormFocus(scenarioId)) return;
     containerRef.current?.querySelector<HTMLInputElement>('input[type="radio"]:checked:not(:disabled)')?.focus();
@@ -63,7 +63,7 @@ export function MultiModeProduct<Id extends string, R>({
   return (
     <div ref={containerRef}>
       <ModeSwitch legend={legend} name={name} options={modes.map((item) => ({
-        id: item.id, label: item.label, disabled: !selection.canSelectForm(item.definition.scenarioId),
+        id: item.id, label: item.label, disabled: !selection.isFormAvailable(item.definition.scenarioId),
       }))} value={mode.id}
         onChange={(id) => {
           const mode = modes.find((candidate) => candidate.id === id);

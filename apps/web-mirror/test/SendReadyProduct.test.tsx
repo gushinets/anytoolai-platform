@@ -83,7 +83,10 @@ describe("Send-Ready journey", () => {
     await screen.findByRole("button", { name: "Generate rewrites" });
     expect(made.calls.filter((c) => c.key === r.START)).toHaveLength(0);
     expect(JSON.parse(made.calls.find((c) => c.key === ACK)!.init.body as string)).toEqual({ checkpoint_id: "checkpoint_1" });
-    expect(events).toContainEqual(expect.objectContaining({ type: "result_action_acknowledged", scenarioSessionId: "session_1", nextActionId: "select_gap" }));
+    expect(events.filter(event => event.type === "result_action_acknowledged")).toEqual([{
+      type: "result_action_acknowledged", scenarioSessionId: "session_1", guestId: "guest_1",
+      nextActionId: "select_gap", webEventType: "web.gap_selected",
+    }]);
     await submitRewrite();
     await screen.findByRole("heading", { name: "Variant 2 — Recommended" });
     expect((JSON.parse(made.calls.find((c) => c.key === r.START)!.init.body as string) as { input: unknown }).input).toEqual({ source_text: SOURCE, selected_gap: GAP });

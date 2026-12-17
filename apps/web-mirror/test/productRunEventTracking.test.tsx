@@ -206,13 +206,21 @@ describe("createProductRunEventTracker", () => {
   });
 });
 
+it("does not infer a web event from an acknowledged action ID", async () => {
+  const { client, calls } = makeClientCapturingRequests({});
+  const track = createProductRunEventTracker(client, "send_ready", createInMemoryAsyncStorage());
+  track({ type: "result_action_acknowledged", nextActionId: "select_gap", scenarioSessionId: "session_1", guestId: "guest_1" });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(clientEventCalls(calls)).toHaveLength(0);
+});
+
 it("tracks a confirmed gap against its diagnosis session with identifiers only", async () => {
   const { client, calls } = makeClientCapturingRequests({
     [CLIENT_EVENTS_ROUTE]: [jsonResponse(200, { event_id: "gap_1", event_type: "web.gap_selected" })],
   });
   const track = createProductRunEventTracker(client, "send_ready", createInMemoryAsyncStorage());
-  track({ type: "result_action_acknowledged", nextActionId: "other", scenarioSessionId: "session_1", guestId: "guest_1" });
-  track({ type: "result_action_acknowledged", nextActionId: "select_gap", scenarioSessionId: "session_1", guestId: "guest_1" });
+  track({ type: "result_action_acknowledged", nextActionId: "select_gap", webEventType: "web.gap_selected",
+    scenarioSessionId: "session_1", guestId: "guest_1" });
   await vi.waitFor(() => expect(clientEventCalls(calls)).toHaveLength(1));
   const { event_id, web_session_id, ...body } = parseBody(calls[0]);
   expect(typeof event_id).toBe("string");

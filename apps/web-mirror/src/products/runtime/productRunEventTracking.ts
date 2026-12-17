@@ -1,5 +1,5 @@
 import { generateIdempotencyKey, getOrCreateWebSessionId, trackClientEvent, type AsyncStorage, type PlatformApiClient, type WebClientEventType } from "@anytoolai/ce-kit";
-import { assertNever, SELECT_GAP_NEXT_ACTION_ID, type ProductRunEvent } from "./productDefinition";
+import { assertNever, type ProductRunEvent } from "./productDefinition";
 
 const FRONTEND_ID = "web_mirror";
 
@@ -20,7 +20,7 @@ function webEventTypeForRunEvent(event: ProductRunEvent): WebClientEventType | u
     case "scenario_completed":
       return "web.result_viewed";
     case "result_action_acknowledged":
-      return event.nextActionId === SELECT_GAP_NEXT_ACTION_ID ? "web.gap_selected" : undefined;
+      return event.webEventType;
     case "copy_activated":
       // No web.* counterpart on purpose -- see this function's caller docstring below.
       return undefined;

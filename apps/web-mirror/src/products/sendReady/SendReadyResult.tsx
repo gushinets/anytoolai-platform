@@ -4,9 +4,11 @@ import { createContext, useContext, useEffect, useRef, useState, type MouseEvent
 import { Button } from "@anytoolai/shared-ui";
 import { ResultView } from "../../components/ResultView";
 import { useHostT, useProductT } from "../../i18n";
-import { assertNever, SELECT_GAP_NEXT_ACTION_ID, type ProductResultProps } from "../runtime/productDefinition";
+import { assertNever, type ProductResultProps } from "../runtime/productDefinition";
 import { MAX_SCORE, readyToSend, selectableGaps, type Diagnosis, type Rewrite } from "./parseSendReady";
 import styles from "./SendReadyProduct.module.css";
+
+export const SELECT_GAP_NEXT_ACTION_ID = "select_gap";
 
 export const SendReadyNavigation = createContext<{
   confirmGap?: (source: string, gap: string, origin: Element | null) => void;
