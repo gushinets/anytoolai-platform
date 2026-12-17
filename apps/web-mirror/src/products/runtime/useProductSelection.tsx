@@ -4,6 +4,7 @@ import { forgetPaidStart, getScenarioSession, readPaidStartRecovery,
 import { Button, Card } from "@anytoolai/shared-ui";
 import { ErrorState } from "../../components/ErrorState";
 import { useHostT, useProductT } from "../../i18n";
+import { useIsomorphicLayoutEffect } from "../../lib/useIsomorphicLayoutEffect";
 import { getPaidPersistence } from "../../lib/portalSession";
 import { createSessionDismissals, readAttachmentSelection, type AttachProps } from "./attachSession";
 import {
@@ -277,13 +278,22 @@ export function useProductSelection(client: PlatformApiClient, scenarios: readon
     return active === null || active === document.body || active === request.origin;
   }
   // An attachment can be readable even when its destination cannot accept a new run.
-  function canSelectForm(scenarioId: string) {
+  function isFormAvailable(scenarioId: string) {
     // Before the first config a fresh form can switch modes without abandoning a result.
-    return state.kind === "ready" && !locked && (available?.includes(scenarioId) ?? !client.portalIdentity) &&
-      (!client.portalIdentity || client.portalIdentity.isCurrent());
+    return state.kind === "ready" && !locked && (available?.includes(scenarioId) ?? !client.portalIdentity);
+  }
+  // isCurrent() can notify the identity boundary. Check after each commit, including
+  // locale-only changes, because same-tab session removal fires no storage event here.
+  useIsomorphicLayoutEffect(() => {
+    if (client.portalIdentity && scenarios.some(scenario => isFormAvailable(scenario.scenarioId))) {
+      client.portalIdentity.isCurrent();
+    }
+  });
+  function canSelectFormNow(scenarioId: string) {
+    return isFormAvailable(scenarioId) && (!client.portalIdentity || client.portalIdentity.isCurrent());
   }
   function selectForm(scenarioId: string, focusOrigin?: Element | null) {
-    if (!canSelectForm(scenarioId)) return;
+    if (!canSelectFormNow(scenarioId)) return;
     paidStart.releaseRejected();
     controllerRef.current?.abort();
     drafts.get(scenarioId)?.mode?.select(scenarioId);
@@ -329,7 +339,7 @@ export function useProductSelection(client: PlatformApiClient, scenarios: readon
   }
   function retry() { formFocus.current = null; setState({ kind: "loading" }); setAttempt((value) => value + 1); }
   return {
-    state, selectForm, canSelectForm, setAvailableScenarios, setLocked, discard, retry, takeFormFocus,
+    state, selectForm, isFormAvailable, canSelectFormNow, setAvailableScenarios, setLocked, discard, retry, takeFormFocus,
     dismissals, paidStart, draft: state.kind === "ready" ? drafts.get(state.selection.scenarioId) : undefined,
   };
 }

@@ -1,11 +1,12 @@
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { Suspense } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { persistPaidStartRecovery, readPaidStartRecovery, writePortalSession, type PlatformApiClient } from "@anytoolai/ce-kit";
+import { persistPaidStartRecovery, PORTAL_SESSION_KEY, readPaidStartRecovery, writePortalSession, type PlatformApiClient } from "@anytoolai/ce-kit";
+import { HOST_MESSAGES } from "../src/i18n/messages";
 import { createPlatformApiClient } from "../src/lib/apiClient";
 import { getPaidPersistence, getPortalIdentity, installPortalSession, requirePortalAuthorization, tabStorage } from "../src/lib/portalSession";
 import { chooseAttachSession, rememberAttachSession, readAttachSessionId, useAttachSession } from "../src/products/runtime/attachSession";
-import { saveProductDraftScenario } from "../src/products/runtime/draftStorage";
+import { readProductDraftScenario, saveProductDraftScenario } from "../src/products/runtime/draftStorage";
 import { ProductRunPage } from "../src/products/runtime/ProductRunPage";
 import { MultiModeProduct } from "../src/products/shared/MultiModeProduct";
 import { ProposalAIProduct, proposalAiDefinition } from "../src/products/proposalAi/ProposalAIProduct";
@@ -27,6 +28,8 @@ const ids = { productId: "proposal_ai", scenarioId: "proposal_ai.generate_v1" };
 const definition = { ...testProductDefinition, ...ids };
 const fetched: string[] = [];
 const fetcher = vi.fn<typeof fetch>();
+// Keep the boundary's expiry timer within the browser's signed 32-bit timeout range.
+const oneHourFromNow = () => new Date(Date.now() + 3_600_000).toISOString();
 function fetchUrl(url: Parameters<typeof fetch>[0]): URL {
   return new URL(typeof url === "string" ? url : url instanceof URL ? url.href : url.url);
 }
@@ -34,12 +37,17 @@ beforeEach(() => {
   window.sessionStorage.clear();
   window.history.replaceState(null, "", "/products/proposal_ai");
   requirePortalAuthorization(true);
-  installPortalSession({ consumerId: "platform-kernel", consumerPolicyRevision: 1, owner, accessToken: "t".repeat(43), expiresAt: "2099-01-01T00:00:00Z" });
+  installPortalSession({ consumerId: "platform-kernel", consumerPolicyRevision: 1, owner, accessToken: "t".repeat(43), expiresAt: oneHourFromNow() });
   fetched.length = 0;
   fetcher.mockReset();
   vi.stubGlobal("fetch", fetcher);
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+});
 
 function AttachedProduct({ client }: { client: PlatformApiClient }) {
   const attach = useAttachSession(ids.productId, undefined);
@@ -199,6 +207,88 @@ async function renderPaidPage(productId: string, session?: string) {
     await params; await searchParams;
   });
 }
+
+const selectorPages = [
+  { productId: diagnoseDefinition.productId, config: sendReadyConfig, field: "Your draft", target: undefined },
+  ...paidModePages.map(({ productId, modes, target, field }) => ({
+    productId, target, field, config: () => modeConfig(productId, modes.map(mode => `${productId}.${mode}_v1`)),
+  })),
+];
+
+async function renderPaidSelector({ productId, config }: typeof selectorPages[number]) {
+  window.history.replaceState(null, "", `/products/${productId}?paid=1`);
+  fetcher.mockImplementation(async (url, init) => {
+    const path = fetchUrl(url).pathname;
+    fetched.push(path);
+    if (path.endsWith("/runtime-config")) return config();
+    if (path === "/v1/client-events") {
+      const { event_id, event_type } = JSON.parse(init!.body as string) as { event_id: string; event_type: string };
+      return Response.json({ event_id, event_type });
+    }
+    throw new Error("unexpected request");
+  });
+  await renderPaidPage(productId);
+  await screen.findByRole("form");
+  await waitFor(() => expect(fetched).toEqual([`/v1/products/${productId}/runtime-config`, "/v1/client-events"]));
+  expect(fetcher.mock.calls[1][1]?.body).toContain("web.product_viewed");
+}
+
+it.each(selectorPages)("reauthorizes $productId on a locale change without updating the boundary during render", async (page) => {
+  await renderPaidSelector(page);
+  const error = vi.spyOn(console, "error");
+  try {
+    window.sessionStorage.removeItem(PORTAL_SESSION_KEY);
+    fireEvent.change(screen.getByLabelText("Language"), { target: { value: "es" } });
+    await screen.findByText(HOST_MESSAGES.es.portalSession.required);
+    expect(getPortalIdentity().kind).toBe("required");
+    expect(screen.queryByRole("form")).toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    const warnings = error.mock.calls.filter(([format, boundary, component]) =>
+      typeof format === "string" && format.includes("Cannot update a component") &&
+      format.includes("while rendering a different component") && boundary === "PortalIdentityBoundary" &&
+      (component === "SendReadyProduct" || component === "MultiModeProduct"));
+    expect(warnings).toHaveLength(0);
+  } finally { error.mockRestore(); }
+});
+
+it.each(selectorPages)("keeps the paid $productId draft and mode on a locale change with the same session", async (page) => {
+  await renderPaidSelector(page);
+  const mode = page.target && screen.getByRole<HTMLInputElement>("radio", { name: page.target });
+  if (mode) fireEvent.click(mode);
+  const draft = "  First line\nSecond line  ";
+  const field = await screen.findByLabelText<HTMLTextAreaElement>(page.field);
+  fireEvent.change(field, { target: { value: draft } });
+  fireEvent.change(screen.getByLabelText("Language"), { target: { value: "es" } });
+  expect(screen.getByLabelText<HTMLSelectElement>(HOST_MESSAGES.es.language.label).value).toBe("es");
+  expect(field.isConnected).toBe(true);
+  expect(field.value).toBe(draft);
+  if (mode) {
+    expect(mode.isConnected).toBe(true);
+    expect(mode.checked).toBe(true);
+  }
+  expect(getPortalIdentity().kind).toBe("authorized");
+  expect(fetched.some(path => path.endsWith("/start"))).toBe(false);
+});
+
+it("refuses a stale mode click before writing the new choice or disturbing recovery", async () => {
+  const page = selectorPages.find(page => page.productId === "client_update_writer")!;
+  await renderPaidSelector(page);
+  const target = screen.getByRole<HTMLInputElement>("radio", { name: page.target });
+  expect(target.disabled).toBe(false);
+  const { productId } = page;
+  const persistence = getPaidPersistence(createPlatformApiClient())!;
+  const saved = { version: 1 as const, kind: "accepted" as const, owner, productId,
+    scenarioId: "client_update_writer.update_v1", scenarioSessionId: "saved_session" };
+  persistPaidStartRecovery(persistence, saved);
+  const previous = readProductDraftScenario(productId, owner);
+  window.sessionStorage.removeItem(PORTAL_SESSION_KEY);
+  fireEvent.click(target);
+  await screen.findByText(HOST_MESSAGES.en.portalSession.required);
+  expect(readProductDraftScenario(productId, owner)).toBe(previous);
+  expect(readPaidStartRecovery(persistence, productId)).toEqual(saved);
+  expect(screen.queryByRole("form")).toBeNull();
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
 
 it.each(paidModePages.flatMap(page => [408, 429, 503].map(status => ({ ...page, status }))))(
   "retries paid $productId configuration after $status without navigating to an unverified mode",
@@ -411,7 +501,7 @@ it("discards a late result from the previous owner without removing the new owne
   const pending = client.request({ path: "/v1/scenario-sessions/old_session" });
   const nextOwner = { ...owner, userId: "22222222-2222-2222-2222-222222222222" };
   // These writes belong to a newer document in the same tab; this document's module is still cached.
-  writePortalSession(tabStorage, { consumerId: "platform-kernel", consumerPolicyRevision: 1, owner: nextOwner, accessToken: "n".repeat(43), expiresAt: "2099-01-01T00:00:00Z" });
+  writePortalSession(tabStorage, { consumerId: "platform-kernel", consumerPolicyRevision: 1, owner: nextOwner, accessToken: "n".repeat(43), expiresAt: oneHourFromNow() });
   window.sessionStorage.setItem("anytoolai.portal_mode.v1", JSON.stringify({ version: 1, owner: nextOwner, custodyId: "newer_document_custody" }));
   const recovery = { version: 1, kind: "accepted", owner: nextOwner, ...ids, scenarioSessionId: "new_owner_session" };
   window.sessionStorage.setItem(`anytoolai.paid_start.v1.${ids.productId}`, JSON.stringify(recovery));
@@ -430,7 +520,7 @@ it("keeps the current client on unchanged page restoration and replaces it on sa
   persistPaidStartRecovery(persistence, { version: 1, kind: "accepted", owner, ...ids, scenarioSessionId: "session_1" });
   await act(async () => { window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })); });
   expect(displayedClient).toBe(original);
-  writePortalSession(tabStorage, { consumerId: "platform-kernel", consumerPolicyRevision: 1, owner, accessToken: "n".repeat(43), expiresAt: "2099-01-01T00:00:00Z" });
+  writePortalSession(tabStorage, { consumerId: "platform-kernel", consumerPolicyRevision: 1, owner, accessToken: "n".repeat(43), expiresAt: oneHourFromNow() });
   await act(async () => { window.dispatchEvent(new Event("focus")); });
   expect(displayedClient).not.toBe(original);
   expect(readPaidStartRecovery(getPaidPersistence(displayedClient!)!, ids.productId)?.kind).toBe("accepted");
@@ -535,7 +625,7 @@ it("an obsolete mode resolver leaves the current owner's pending request intact"
   const obsoleteClient = createPlatformApiClient();
   const nextOwner = { ...owner, userId: "22222222-2222-2222-2222-222222222222" };
   installPortalSession({ consumerId: "platform-kernel", consumerPolicyRevision: 1, owner: nextOwner,
-    accessToken: "n".repeat(43), expiresAt: "2099-01-01T00:00:00Z" });
+    accessToken: "n".repeat(43), expiresAt: oneHourFromNow() });
   const persistence = getPaidPersistence(createPlatformApiClient())!;
   const pending = { version: 1 as const, kind: "pending" as const, owner: nextOwner, ...ids, idempotencyKey: "new_owner_key",
     request: { ...ids, frontendId: "web_mirror", input: { text: "Next owner's private input" } } };
@@ -765,6 +855,42 @@ const diagnosisSession = () => sessionResponse({ scenario_id: diagnoseDefinition
 const diagnosisResult = () => resultResponse(diagnoseDefinition, {
   schema_ref: diagnoseDefinition.outputSchema.schemaRef,
   output: { source_text: "You ignored my message.\nPlease confirm.", ...detectFixture.response_json, assessment: scoreFixture.response_json },
+});
+
+it.each(["Confirm improvement", "Back to diagnosis"])("refuses a stale Send-Ready click on %s", async (action) => {
+  const { productId, scenarioId } = diagnoseDefinition;
+  const persistence = getPaidPersistence(createPlatformApiClient())!;
+  const saved = { version: 1 as const, kind: "accepted" as const, owner, productId, scenarioId, scenarioSessionId: "session_1" };
+  persistPaidStartRecovery(persistence, saved);
+  const onEvent = vi.fn();
+  fetcher.mockImplementation(async url => {
+    const path = fetchUrl(url).pathname;
+    fetched.push(path);
+    if (path.endsWith("runtime-config")) return sendReadyConfig();
+    if (path.endsWith("/session_1") || path.endsWith("/select_gap")) return diagnosisSession();
+    if (path.endsWith("/result_1")) return diagnosisResult();
+    throw new Error("unexpected request");
+  });
+  makeRender(SEND_READY_MESSAGES)(<PortalIdentityBoundary>{client =>
+    <SendReadyProduct client={client} onEvent={onEvent} />
+  }</PortalIdentityBoundary>);
+  fireEvent.click(await screen.findByRole("radio", { name: detectFixture.response_json.issues[0].description }));
+  if (action === "Back to diagnosis") {
+    fireEvent.click(screen.getByRole("button", { name: "Confirm improvement" }));
+    await screen.findByRole("button", { name: "Generate rewrites" });
+    onEvent.mockClear();
+  }
+  const button = screen.getByRole<HTMLButtonElement>("button", { name: action });
+  expect(button.disabled).toBe(false);
+  const requestCount = fetched.length;
+  window.sessionStorage.removeItem(PORTAL_SESSION_KEY);
+  fireEvent.click(button);
+  await screen.findByText(HOST_MESSAGES.en.portalSession.required);
+  expect(screen.queryByRole("form")).toBeNull();
+  expect(readPaidStartRecovery(persistence, productId)).toEqual(saved);
+  expect(fetched).toHaveLength(requestCount);
+  expect(fetched.some(path => path.endsWith("/start"))).toBe(false);
+  expect(onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: "result_action_acknowledged" }));
 });
 
 it.each(["offline", "no rewrite", "disabled web", "storage blocked"])("keeps a paid diagnosis on reload when the destination is unavailable (%s)", async (mode) => {

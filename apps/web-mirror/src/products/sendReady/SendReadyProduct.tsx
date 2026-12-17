@@ -12,7 +12,7 @@ import { ProductSelectionStatus, useProductSelection } from "../runtime/useProdu
 import { TextAreaField } from "../shared/TextAreaField";
 import { isRecord } from "../shared/resultGuards";
 import { authored, validSource, SOURCE_MAX_LENGTH, parseDiagnosis, parseRewrite, type Diagnosis, type Rewrite } from "./parseSendReady";
-import { DiagnosisResult, SendReadyNavigation, RewriteResult } from "./SendReadyResult";
+import { DiagnosisResult, RewriteResult, SELECT_GAP_NEXT_ACTION_ID, SendReadyNavigation } from "./SendReadyResult";
 import styles from "./SendReadyProduct.module.css";
 
 type DiagnosisValues = { sourceText: string };
@@ -86,19 +86,24 @@ export function SendReadyProduct({ client, onEvent, visitId, ...attach }: Attach
   const { state } = selection;
   if (state.kind !== "ready") return <ProductSelectionStatus selection={selection} />;
   const activeSelection = state.selection;
-  const props = { client, onEvent, visitId, selection: activeSelection, onAttachBegin: attach.onAttachBegin, onAttachEnd: attach.onAttachEnd,
+  const props = { client, visitId, selection: activeSelection, onAttachBegin: attach.onAttachBegin, onAttachEnd: attach.onAttachEnd,
     draft: selection.draft, dismissals: selection.dismissals, paidStart: selection.paidStart,
     onLockedChange: selection.setLocked, onAvailableScenarios: selection.setAvailableScenarios, takeFormFocus: selection.takeFormFocus };
-  const canReturn = selection.canSelectForm(diagnoseDefinition.scenarioId);
+  function onDiagnosisEvent(event: ProductRunEvent) {
+    return onEvent?.(event.type === "result_action_acknowledged" && event.nextActionId === SELECT_GAP_NEXT_ACTION_ID
+      ? { ...event, webEventType: "web.gap_selected" }
+      : event);
+  }
+  const canReturn = selection.isFormAvailable(diagnoseDefinition.scenarioId);
   function returnToDiagnosis(preserveSource: boolean) {
-    if (!selection.canSelectForm(diagnoseDefinition.scenarioId)) return;
+    if (!selection.canSelectFormNow(diagnoseDefinition.scenarioId)) return;
     diagnosisForm.current = preserveSource && activeSelection.kind === "form" && confirmed ? { values: { sourceText: confirmed.sourceText } } : undefined;
     setConfirmed(undefined);
     selection.selectForm(diagnoseDefinition.scenarioId, document.activeElement);
   }
   return <SendReadyNavigation.Provider value={{
-    confirmGap: selection.canSelectForm(rewriteDefinition.scenarioId) ? (sourceText, selectedGap, origin) => {
-      if (!selection.canSelectForm(rewriteDefinition.scenarioId)) return;
+    confirmGap: selection.isFormAvailable(rewriteDefinition.scenarioId) ? (sourceText, selectedGap, origin) => {
+      if (!selection.canSelectFormNow(rewriteDefinition.scenarioId)) return;
       diagnosisForm.current = undefined;
       setConfirmed({ sourceText, selectedGap });
       selection.selectForm(rewriteDefinition.scenarioId, origin);
@@ -106,10 +111,10 @@ export function SendReadyProduct({ client, onEvent, visitId, ...attach }: Attach
   }}>
     {activeSelection.scenarioId === rewriteDefinition.scenarioId ? <>
       <Button type="button" variant="secondary" disabled={!canReturn} onClick={() => returnToDiagnosis(true)}>{t("rewrite.backToDiagnosis")}</Button>
-      <ResolvedProductRunPage key="rewrite" definition={rewriteDefinition} {...props}
+      <ResolvedProductRunPage key="rewrite" definition={rewriteDefinition} {...props} onEvent={onEvent}
         initialVisitForm={{ values: confirmed }} onStartAnother={canReturn ? () => returnToDiagnosis(false) : null} />
     </> :
-      <ResolvedProductRunPage key="diagnose" definition={diagnoseDefinition} {...props}
+      <ResolvedProductRunPage key="diagnose" definition={diagnoseDefinition} {...props} onEvent={onDiagnosisEvent}
         initialVisitForm={diagnosisForm.current}
         onVisitFormChange={(change) => {
           if (change === null) diagnosisForm.current = undefined;

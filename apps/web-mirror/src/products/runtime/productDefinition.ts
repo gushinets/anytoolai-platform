@@ -1,7 +1,6 @@
 import type { ComponentType, ReactNode } from "react";
+import type { WebClientEventType } from "@anytoolai/ce-kit";
 import type { FieldError } from "./fieldValidation";
-
-export const SELECT_GAP_NEXT_ACTION_ID = "select_gap";
 
 /** Shared by every exhaustive `switch` over a discriminated union in this runtime (`Phase["kind"]`
  * in `ProductRunPage.tsx`, `ProductRunEvent["type"]` in `productRunEventTracking.ts`) --
@@ -42,7 +41,9 @@ export type ProductRunEvent =
   // `resultViewed` is false only when the product's `emitsResultViewed` says this completed result
   // does not count as a "viewed" activation; the run itself still completed.
   | { type: "scenario_completed"; scenarioSessionId: string; guestId: string | undefined; resultViewed: boolean }
-  | { type: "result_action_acknowledged"; scenarioSessionId: string; guestId: string | undefined; nextActionId: string }
+  // The product decides whether a verified action also represents a web event.
+  | { type: "result_action_acknowledged"; scenarioSessionId: string; guestId: string | undefined;
+      nextActionId: string; webEventType?: WebClientEventType }
   | { type: "copy_activated"; scenarioSessionId: string; guestId: string | undefined };
 
 export type ProductFieldsProps<V> = {
