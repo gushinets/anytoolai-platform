@@ -238,6 +238,12 @@ export function createSessionDismissals(productId: string, linkedId?: string) {
     },
     leave() { live = false; },
     resume() { onReturn = readEntry(productId); },
+    // Capture this at submission. A later pageshow must not rebase a request
+    // already in flight. A readable absence also supersedes the return snapshot.
+    prepareGuestStart() {
+      const current = readEntry(productId);
+      return activeOf(current === undefined ? onReturn : current);
+    },
     // A cached page keeps its original authority over a displayed link. A new
     // own start can supersede the choice observed at return, never a later one.
     // Null means we still cannot establish that choice. Retry before posting.

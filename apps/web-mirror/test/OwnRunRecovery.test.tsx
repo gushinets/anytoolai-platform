@@ -2030,6 +2030,106 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     page.unmount();
   }
 
+  describe("guest selection after Back", () => {
+    async function returnFromLink() {
+      const { visit, original, label } = await firstResult("guest");
+      const back = openOtherDocument(original, visit().client, () => writeResultUrl("attached"), "attached");
+      await screen.findByText("Old attached result.");
+      expect(readAttachSessionId(productId)).toBe("attached");
+      back();
+      return { original, label };
+    }
+
+    async function expectReplacementOnReload(page: ReturnType<typeof render>, text: string) {
+      await screen.findByText("Replacement result.");
+      const saved = readProductDraft(draftKey);
+      expect(saved?.run).toMatchObject({ scenarioSessionId: nextIds.scenario_session_id, input: saved?.values });
+      exitPage(page);
+      const fresh = replacementClient();
+      render(<Page client={fresh.client} />);
+      await screen.findByLabelText(scenario.fields[0]![0]);
+      await act(async () => {});
+      expect(fresh.calls.map(call => call.key).filter(key =>
+        key.startsWith("GET /v1/scenario-sessions/") || key.startsWith("GET /v1/results/") || key.endsWith("/start"),
+      )).toEqual([nextSession, nextResult]);
+      expect(screen.getByText("Replacement result.")).toBeTruthy();
+      expect(screen.getByLabelText<HTMLTextAreaElement>(scenario.fields[0]![0]).value).toBe(text);
+      expect(readProductDraft(draftKey)).toEqual(saved);
+    }
+
+    it.each(["reset", "rewrite"].flatMap(action => [0, 1, 2].map(failures => ({ action, failures }))))(
+      "replaces the intervening link on $action with $failures failed reads during submission",
+      async ({ action, failures }) => {
+        const { original, label } = await returnFromLink();
+        if (action === "reset") {
+          fireEvent.click(screen.getByRole("button", { name: "New task" }));
+          for (const [field, value] of scenario.fields) {
+            fireEvent.change(screen.getByLabelText(field), { target: { value: field === label ? scenario.replacement : value } });
+          }
+        }
+        const reads = blockDraftReads(linkKey, failures);
+        try {
+          fireEvent.click(screen.getByRole("button", { name: action === "reset" ? scenario.submit : scenario.rewrite }));
+          expect(reads.mock.results.filter(result => result.type === "throw")).toHaveLength(failures);
+        } finally {
+          reads.mockRestore();
+        }
+        await expectReplacementOnReload(original, action === "reset" ? scenario.replacement : scenario.fields[0]![1]);
+      },
+    );
+
+    it("keeps the same link selected again after submission but before acceptance", async () => {
+      const { original } = await returnFromLink();
+      const reads = blockDraftReads(linkKey, 2);
+      try {
+        fireEvent.click(screen.getByRole("button", { name: scenario.rewrite }));
+        expect(reads.mock.results.filter(result => result.type === "throw")).toHaveLength(2);
+      } finally {
+        reads.mockRestore();
+      }
+      expect(chooseAttachSession(productId, "attached", "2026-12-17T00:00:00Z")).toBe(true);
+      const later = sessionStorage.getItem(linkKey);
+      await screen.findByText("Replacement result.");
+      exitPage(original);
+      expect(sessionStorage.getItem(linkKey)).toBe(later);
+      const fresh = replacementClient();
+      render(<Page client={fresh.client} />);
+      await screen.findByText("Old attached result.");
+      expect(fresh.calls.some(call => call.key === nextSession || call.key === nextResult || call.key === r.START)).toBe(false);
+    });
+
+    if (scenario.radio) {
+      it.each([false, true].flatMap(read => [false, true].map(write => ({ read, write }))))(
+        "restores the rewritten mode after a sibling edit (block mode reads=$read, writes=$write)",
+        async ({ read, write }) => {
+          const { visit, original } = await firstResult("guest");
+          const sibling = cases.find(row => row.productId === productId && row.mode !== mode)!;
+          const siblingKey = productDraftKey(productId, sibling.mode);
+          const back = openOtherDocument(original, visit().client);
+          await screen.findByText("New own result.");
+          fireEvent.click(screen.getByRole("radio", { name: sibling.radio }));
+          fireEvent.change(await screen.findByLabelText(sibling.fields[0]![0]), { target: { value: sibling.replacement } });
+          const saved = sessionStorage.getItem(siblingKey);
+          expect(saved).toContain(sibling.replacement);
+          expect(readProductDraftScenario(productId)).toBe(`${productId}.${sibling.mode}_v1`);
+          back();
+          const reads = read ? blockDraftReads(modeKey) : undefined;
+          const writes = write ? blockDraftWrites(modeKey, "all") : undefined;
+          try {
+            fireEvent.click(screen.getByRole("button", { name: scenario.rewrite }));
+            if (reads) expect(reads.mock.results.some(result => result.type === "throw")).toBe(true);
+            if (writes) expect(writes).toHaveBeenCalledWith(modeKey, expect.stringContaining(ids.scenarioId));
+          } finally {
+            reads?.mockRestore();
+            writes?.mockRestore();
+          }
+          await expectReplacementOnReload(original, scenario.fields[0]![1]);
+          expect(sessionStorage.getItem(siblingKey)).toBe(saved);
+        },
+      );
+    }
+  });
+
   const third = { scenario_session_id: "session_3", result_artifact_id: "result_3" };
   const thirdSession = "GET /v1/scenario-sessions/session_3";
   const thirdResult = "GET /v1/results/result_3";

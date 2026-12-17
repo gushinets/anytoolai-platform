@@ -226,6 +226,13 @@ The shared runtime, not a product, owns the web side of a handoff:
   submission can replace it on acceptance while preserving any unedited fields.
   This applies only until the next successful read or page exit.
 
+  On a persisted history return, observe the attachment and the selected mode
+  again for new actions. A guest start uses the attachment read at submission,
+  falling back to the observation on return only if the read failed. A successful
+  read of an empty slot takes precedence. An outstanding request or mode save
+  keeps its original comparison revision across subsequent returns. This protects
+  a choice made after submission, even when it selects the same result or mode.
+
   If cleanup and all later saves fail before reload, old data can return and
   newer edits or the guest run can be lost. When ownership cannot be established
   across navigation, the stored run takes priority over an unresolved cleanup.

@@ -99,7 +99,9 @@ function useVisitRecovery(client: PlatformApiClient, scenarios: readonly Selecti
       dismissals.leave();
     }
     function onPageShow(event: PageTransitionEvent) {
-      if (event.persisted && client.portalIdentity?.isCurrent()) dismissals.resume();
+      if (!event.persisted || (client.portalIdentity && !client.portalIdentity.isCurrent())) return;
+      dismissals.resume();
+      if (drafts.size) choice.selection(true);
     }
     window.addEventListener("pageshow", onPageShow);
     window.addEventListener("pagehide", onPageHide);

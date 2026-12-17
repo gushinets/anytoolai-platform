@@ -21,7 +21,8 @@ export function blockDraftWrites(key: string, scope: "all" | "values-only") {
   const set = Storage.prototype.setItem;
   return vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, item, value) {
     if (this === window.sessionStorage && item === key) {
-      const draft: unknown = JSON.parse(value);
+      // The selected Writer mode is a plain string, unlike a form draft.
+      const draft: unknown = scope === "values-only" ? JSON.parse(value) : null;
       if (scope === "all" || (draft !== null && typeof draft === "object" && "values" in draft && !("run" in draft))) {
         throw new DOMException("Full", "QuotaExceededError");
       }

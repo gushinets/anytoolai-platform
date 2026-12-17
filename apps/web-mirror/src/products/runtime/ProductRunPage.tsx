@@ -1359,7 +1359,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       beginDraftSubmission(draft.key, draft);
     }
     if (paid) explicitPaidStartRef.current = { prepared, retire };
-    else guestChoiceRef.current = readActiveAttachSession(productId);
+    else guestChoiceRef.current = draft && dismissals ? dismissals.prepareGuestStart() : readActiveAttachSession(productId);
     activeInputRef.current = values;
     beginStart({ prepared, input: values, outputSchema: boot.outputSchema });
   }

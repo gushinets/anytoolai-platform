@@ -67,33 +67,35 @@ export function saveProductDraftScenario(productId: string, scenarioId: string, 
 /** A delayed save can only replace the selection observed before the failed write. */
 export function createModeChoice(productId: string, owner?: PortalOwner) {
   const read = () => readProductDraftScenarioChoice(productId, owner);
-  let before = read();
-  let pending: { id: string; revision: string } | undefined;
+  // The next user action may use a newer observation after Back. An outstanding
+  // write must still compare against the choice it originally tried to replace.
+  let observed = read();
+  let pending: { id: string; revision: string; before: typeof observed } | undefined;
   function selection(refresh: boolean) {
-    if (refresh || before === undefined) before = read();
-    return before;
+    if (refresh || observed === undefined) observed = read();
+    return observed;
   }
   function select(id: string) {
     const current = read();
-    if (current !== undefined) before = current;
+    if (current !== undefined) observed = current;
     // Consecutive choices during one outage can leave any of this visit's
     // attempts in the slot. Another visit always uses a different revision.
     const revision = current === undefined && pending ? pending.revision : generateIdempotencyKey();
     const value = id + "|" + revision;
     const saved = writeTabValue(scenarioKey(productId, owner), value) === true;
-    if (saved) before = value;
-    pending = saved ? undefined : { id, revision };
+    pending = saved ? undefined : { id, revision, before: observed };
+    if (saved) observed = value;
     return saved;
   }
   function canRetry(current: string | null) {
-    return current === before || (pending && current?.endsWith("|" + pending.revision));
+    return current === pending?.before || (pending && current?.endsWith("|" + pending.revision));
   }
   function retry(leaving = false) {
     if (!pending) return;
     const current = read();
     if (current === undefined) {
-      if (leaving && before === undefined) pending = undefined;
-    } else if (before === undefined || canRetry(current)) select(pending.id);
+      if (leaving && pending.before === undefined) pending = undefined;
+    } else if (pending.before === undefined || canRetry(current)) select(pending.id);
     else pending = undefined;
   }
   function isSelected(id: string) {
