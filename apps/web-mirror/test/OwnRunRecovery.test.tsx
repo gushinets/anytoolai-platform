@@ -10,7 +10,7 @@ import { PROPOSAL_AI_MESSAGES } from "../src/products/proposalAi/messages";
 import { ClientUpdateWriterProduct } from "../src/products/clientUpdateWriter/ClientUpdateWriterProduct";
 import { CLIENT_UPDATE_WRITER_MESSAGES } from "../src/products/clientUpdateWriter/messages";
 import { chooseAttachSession, rememberAttachSession, useAttachSession, readAttachSessionId, type AttachProps } from "../src/products/runtime/attachSession";
-import { productDraftKey, readProductDraft, readProductDraftScenario, saveDraftRun, saveDraftValues } from "../src/products/runtime/draftStorage";
+import { productDraftKey, readProductDraft, readProductDraftScenario, saveDraftRun, saveDraftValues, saveProductDraftScenario } from "../src/products/runtime/draftStorage";
 import { blockDraftReads, blockDraftRemoval, blockDraftWrites, expectNoRunRequests } from "./support/draftRecovery";
 import { makeRender } from "./support/renderWithI18n";
 import { type CapturedCall, type RouteQueues, errorResponse, fetchImplFor, guestIdentityResponse, idempotencyKeyOf, makeClient, makeClientWithDeferredCalls, quotaResponse,
@@ -192,7 +192,7 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
       vi.stubGlobal("fetch", fetchImplFor(routes, calls));
       return { client: createPlatformApiClient(), calls };
     }
-    return { visit, key };
+    return { visit, key, owner };
   }
 
   it("restores a paid draft after one failed verification read of the accepted start", async () => {
@@ -2139,13 +2139,12 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     routes[thirdResult] = [resultResponse(ids, { ...third, output: { text: "Third result." } })];
   }
 
-  it.each(accessModes.flatMap(access =>
-    [false, true].flatMap(edit => [false, true].map(blocked => ({ access, edit, blocked }))),
-  ))("DEV-982 Back after a newer run ($access, edit=$edit, draft read blocked=$blocked)", async ({
-    access, edit, blocked,
-  }) => {
-    // The other document starts B. This one starts A and C.
-    const { visit, key, first, original, label } = await firstResult(access, routes => withThirdRun(routes, 1));
+  async function returnAfterReplacement(access: (typeof accessModes)[number], extend?: (routes: RouteQueues) => void) {
+    const page = await firstResult(access, routes => {
+      withThirdRun(routes, 1);
+      extend?.(routes);
+    });
+    const { visit, key, original, label } = page;
     const originalInput = readProductDraft(key)!.values as Record<string, string>;
     const other = visit();
     const back = openOtherDocument(original, other.client);
@@ -2155,6 +2154,97 @@ describe.each(cases)("$productId/$mode: own run recovery", (scenario) => {
     await screen.findByText("Replacement result.");
     expect(readProductDraft(key)?.run?.scenarioSessionId).toBe("session_2");
     back();
+    return { ...page, originalInput, other };
+  }
+
+  describe("deferred draft actions", () => {
+    it.each(accessModes.flatMap(access => [
+      { access, status: "failed", recoverBeforeFailure: true },
+      { access, status: "failed", recoverBeforeFailure: false },
+      { access, status: "expired", recoverBeforeFailure: false },
+    ]))("retires the displaced $access run after Back ($status, reads recover early=$recoverBeforeFailure)", async ({
+      access, status, recoverBeforeFailure,
+    }) => {
+      const { visit, key, original, label } = await returnAfterReplacement(access, routes => {
+        routes[thirdSession] = [() => {
+          if (recoverBeforeFailure) reads.mockRestore();
+          return sessionResponse({ ...third, scenario_id: ids.scenarioId, status, result_artifact_id: null });
+        }];
+      });
+      const reads = blockDraftReads(key);
+      try {
+        fireEvent.click(screen.getByRole("button", { name: scenario.rewrite }));
+        expect(reads.mock.results.some(result => result.type === "throw")).toBe(true);
+        await screen.findByRole("alert");
+      } finally {
+        reads.mockRestore();
+      }
+      const text = "Edited after the failed rewrite.";
+      fireEvent.change(screen.getByLabelText(label), { target: { value: text } });
+      exitPage(original);
+      const fresh = visit();
+      render(<Page client={fresh.client} />);
+      expect((await screen.findByLabelText<HTMLTextAreaElement>(label)).value).toBe(text);
+      const saved = readProductDraft(key);
+      expect(saved?.values).toMatchObject({ [scenario.primaryField]: text });
+      expect(saved?.run).toBeUndefined();
+      expectNoRunRequests(fresh.calls);
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it.each(accessModes.flatMap(access => [false, true].flatMap(blocked =>
+      (access === "guest" ? ["edit", "submit", "replace"] : ["edit", "submit"]).map(action => ({ access, action, blocked })),
+    )))("keeps a new $access $action after discarding an unrelated 404 link (blocked=$blocked)", async ({
+      access, action, blocked,
+    }) => {
+      const { visit, key, owner } = visits(access);
+      if (action === "replace") await completeOwnResult(visit);
+      else if (scenario.radio) saveProductDraftScenario(productId, ids.scenarioId, owner);
+      writeResultUrl("attached");
+      const linked = visit(false, false, routes => {
+        routes[attachedRoute] = [errorResponse(404, "scenario_session_not_found")];
+      });
+      const page = render(<Page client={linked.client} sessionId="attached" />);
+      const discard = await screen.findByRole("button", { name: "New task" });
+      const label = scenario.fields[0]![0];
+      const reads = blocked ? blockDraftReads(key) : undefined;
+      try {
+        fireEvent.click(discard);
+        await screen.findByLabelText(label);
+        if (action === "replace" && !blocked) await screen.findByText("New own result.");
+        for (const [field, value] of scenario.fields) {
+          fireEvent.change(screen.getByLabelText(field), { target: { value: field === label ? scenario.replacement : value } });
+        }
+        if (action !== "edit") fireEvent.submit(screen.getByRole("form"));
+        if (reads) expect(reads.mock.results.some(result => result.type === "throw")).toBe(true);
+      } finally {
+        reads?.mockRestore();
+      }
+      if (action !== "edit") await screen.findByText("Replacement result.");
+      exitPage(page);
+      const fresh = visit();
+      render(<Page client={fresh.client} />);
+      const field = await screen.findByLabelText<HTMLTextAreaElement>(label);
+      expect(field.value).toBe(scenario.replacement);
+      const saved = readProductDraft(key);
+      expect(saved?.values).toMatchObject({ [scenario.primaryField]: scenario.replacement });
+      if (action === "edit") {
+        expect(saved?.run).toBeUndefined();
+        expectNoRunRequests(fresh.calls);
+      } else {
+        await screen.findByText("Replacement result.");
+        expect(saved?.run).toMatchObject({ scenarioSessionId: nextIds.scenario_session_id, input: saved?.values });
+        expectOnlyReplacement(fresh.calls, access === "paid" && !!scenario.radio);
+      }
+    });
+  });
+
+  it.each(accessModes.flatMap(access =>
+    [false, true].flatMap(edit => [false, true].map(blocked => ({ access, edit, blocked }))),
+  ))("DEV-982 Back after a newer run ($access, edit=$edit, draft read blocked=$blocked)", async ({
+    access, edit, blocked,
+  }) => {
+    const { visit, key, first, original, label, originalInput, other } = await returnAfterReplacement(access);
 
     // Only the editable draft is unreadable. Reads recover before the response to C.
     const typed = "Edited after returning to the first form.";

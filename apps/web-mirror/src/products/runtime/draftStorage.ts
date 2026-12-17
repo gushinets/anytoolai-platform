@@ -162,15 +162,21 @@ function align(recovery: DraftRecovery, current: DraftRecord) {
     (!recovery.previous && !recovery.unreadExit) || [recovery.previous, recovery.attempted].some(v =>
       v && (!recovery.unreadExit || v.task !== undefined) && v.task === now.task && keys.every(k => v[k] === now[k]));
   const reset = recovery.reset;
+  // Only a task reset owns subsequent actions. Discarding an unrelated
+  // link has no say in their validity, just as when the first read succeeds.
+  let resetApplies: boolean | undefined;
   if (reset) {
-    const valid = reset.onlyRun ? reset.onlyRun === now.run :
-      agrees("fieldsVersion", "run") || (!recovery.unreadExit && current === EMPTY) ||
-      (current.task === reset.task && !current.run && current.values === undefined);
-    if (!valid) recovery.reset = undefined;
+    if (reset.onlyRun) {
+      if (reset.onlyRun === now.run) resetApplies = true;
+    } else {
+      resetApplies = agrees("fieldsVersion", "run") || (!recovery.unreadExit && current === EMPTY) ||
+        (current.task === reset.task && !current.run && current.values === undefined);
+    }
+    if (!resetApplies) recovery.reset = undefined;
   }
   function applies(action: DraftAction, part: "fieldsVersion" | "run") {
     if (recovery.unreadExit && action.afterExit === recovery.unreadExit) return true;
-    return reset ? Boolean(recovery.reset) : agrees(part);
+    return resetApplies ?? agrees(part);
   }
   if (recovery.edit && !applies(recovery.edit, "fieldsVersion")) recovery.edit = undefined;
   if (recovery.submission && !applies(recovery.submission, "run")) recovery.submission = undefined;
@@ -293,6 +299,12 @@ export function clearProductDraft(key: string, recovery: DraftRecovery = {}, onl
 
 export function removeDraftRun(key: string, id: string, recovery: DraftRecovery = {}) {
   sync(key, recovery, () => {
-    if (!recovery.target || recovery.target.id === id) recovery.target = { id, retireOnly: !recovery.target };
+    const target = recovery.target;
+    if (!target) recovery.target = { id, retireOnly: true };
+    else if (target.id === id && target.run) {
+      // The failed replacement still owns the predecessor it displaced.
+      // Keep its submission scope, dropping the binding and success callbacks.
+      recovery.target = { id, afterExit: target.afterExit };
+    }
   });
 }

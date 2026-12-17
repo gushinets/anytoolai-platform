@@ -542,6 +542,50 @@ describe("tab draft storage", () => {
     expect(readProductDraft(key)).toEqual(scope === "other mode" ? { values: "same", run: replacement } : { values: "same" });
   });
 
+  it.each([false, true])("keeps a failed post-Back rewrite scoped to its visit (another exit=%s)", anotherExit => {
+    const visit: DraftRecovery = {};
+    saveDraftValues(key, run.input);
+    saveDraftRun(key, run);
+    observeDraft(key, visit);
+    reconcileDraft(key, visit);
+    saveDraftValues(key, later.input);
+    saveDraftRun(key, later);
+
+    const reads = blockDraftReads(key);
+    beginDraftSubmission(key, visit);
+    saveDraftRun(key, replacement, visit);
+    removeDraftRun(key, replacement.scenarioSessionId, visit);
+    if (anotherExit) reconcileDraft(key, visit);
+    reads.mockRestore();
+
+    const newer = { scenarioSessionId: "newer", input: later.input };
+    if (anotherExit) saveDraftRun(key, newer);
+    saveDraftValues(key, "after failure", visit);
+    reconcileDraft(key, visit);
+    expect(readProductDraft(key)).toEqual(anotherExit
+      ? { values: "after failure", run: newer } : { values: "after failure" });
+  });
+
+  it.each([false, true])("checks a new start independently of an unrelated link (another exit=%s)", anotherExit => {
+    const visit: DraftRecovery = {};
+    const reads = blockDraftReads(key);
+    clearProductDraft(key, visit, "unavailable-link");
+    observeDraft(key, visit);
+    saveDraftValues(key, replacement.input, visit);
+    beginDraftSubmission(key, visit);
+    if (anotherExit) reconcileDraft(key, visit);
+    reads.mockRestore();
+    if (anotherExit) {
+      saveDraftValues(key, later.input);
+      saveDraftRun(key, later);
+    }
+
+    saveDraftRun(key, replacement, visit);
+    reconcileDraft(key, visit);
+    const expected = anotherExit ? later : replacement;
+    expect(readProductDraft(key)).toEqual({ values: expected.input, run: expected });
+  });
+
   it.each([false, true])("only retires the matching pending acceptance (matches=%s)", matching => {
     saveDraftValues(key, "current");
     saveDraftRun(key, run);

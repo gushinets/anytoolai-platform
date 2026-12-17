@@ -207,6 +207,9 @@ The shared runtime, not a product, owns the web side of a handoff:
   When a read or write fails, the next edit, submission or acceptance retries
   outstanding changes. Page exit and product unmount retry them for every mode.
   A terminal failure of an unsaved replacement also retires the run it displaced.
+  This uses the original submission's authority through the first successful
+  read after Back. A further page exit requires checking the predecessor again.
+  A failure without a pending replacement can retire only its own session.
   New task drops pending work and removes the draft. If deletion fails, it tries
   to write an empty task to the same key.
   All draft changes are read back, including deletion. On the next successful
@@ -214,6 +217,9 @@ The shared runtime, not a product, owns the web side of a handoff:
   last confirmed revision or the attempted write. Compare task and field
   revision for edits, task and predecessor for runs, and all three for reset.
   Consecutive resets without a read in one document reuse the empty task ID.
+  Discarding an unavailable link requests cleanup only for its session ID.
+  If the next read finds an empty draft or another run, ignore that cleanup
+  and check later edits and submissions against their own revisions.
   A missing key can confirm removal during the visit. A read error cannot.
   Restore fields, submitted input and start time from one draft observation.
 
