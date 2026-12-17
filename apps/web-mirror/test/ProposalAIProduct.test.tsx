@@ -8,6 +8,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProposalAIProduct, proposalAiDefinition } from "../src/products/proposalAi/ProposalAIProduct";
 import { ResolvedProductRunPage, type VisitFormSnapshot } from "../src/products/runtime/ProductRunPage";
+import { createVisitPaidStart } from "../src/products/runtime/useProductSelection";
 import {
   errorResponse,
   guestIdentityResponse,
@@ -26,6 +27,8 @@ import {
 import { getClientStorage } from "../src/products/runtime/clientStorage";
 import { createProductRunEventTracker } from "../src/products/runtime/productRunEventTracking";
 import { PROPOSAL_AI_MESSAGES } from "../src/products/proposalAi/messages";
+import { readProductDraft } from "../src/products/runtime/draftStorage";
+import { blockDraftWrites, expectNoRunRequests } from "./support/draftRecovery";
 import { makeRender } from "./support/renderWithI18n";
 import { expectDataProcessingNotice } from "./support/expectDataProcessingNotice";
 import { simulateBrowserTranslation } from "@anytoolai/shared-ui/test/support/simulateBrowserTranslation";
@@ -759,15 +762,18 @@ describe("ProposalAI draft and run restore (ANY-841)", () => {
     await fillDraft();
     fireEvent.click(screen.getByRole("button", { name: "Generate proposal" }));
     await screen.findByText(PROPOSAL_TEXT);
+    const accepted = readProductDraft(key)?.run;
+    expect(accepted?.startedAtMs).toEqual(expect.any(Number));
     if (edited) fireEvent.change(screen.getByLabelText(/^Describe the task/), { target: { value: "A different brief" } });
     cleanup();
     const second = recoveryClient();
     render(<ProposalAIProduct client={second.client} />);
     expect(await screen.findByText(PROPOSAL_TEXT)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Regenerate proposal" })).toBeTruthy();
+    expect(readProductDraft(key)?.run).toEqual(accepted);
+    expect(screen.queryByText(/previous details/i) !== null).toBe(edited);
     if (edited) {
       expect((screen.getByLabelText(/^Describe the task/) as HTMLTextAreaElement).value).toBe("A different brief");
-      expect(screen.getByText(/previous details/i)).toBeTruthy();
     } else await expectDraft();
     expect(second.calls.some((call) => call.key === ROUTES.START)).toBe(false);
   });
@@ -942,8 +948,8 @@ describe("ProposalAI draft and run restore (ANY-841)", () => {
     expect((await screen.findByLabelText(/^Describe the task/) as HTMLTextAreaElement).value).toBe("");
     expect((screen.getByLabelText("Proposal language") as HTMLSelectElement).value).toBe("auto");
     expect((document.getElementById("proposal-ai-tone-warm") as HTMLInputElement).checked).toBe(true);
+    await waitFor(() => expect(JSON.parse(window.sessionStorage.getItem(key)!)).not.toHaveProperty("run"));
     expect(second.calls.some((call) => call.key === ROUTES.SESSION)).toBe(false);
-    expect((JSON.parse(window.sessionStorage.getItem(key)!) as { run?: unknown }).run).toBeUndefined();
   });
 });
 
@@ -1224,7 +1230,7 @@ describe("ProposalAI missing source information (ANY-843)", () => {
     expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
     expect(onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: "scenario_completed" }));
     expect(onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: "copy_activated" }));
-    expect(JSON.parse(window.sessionStorage.getItem(draftKey)!)).toEqual({ v: 1, values: input });
+    expect(readProductDraft(draftKey)).toEqual({ values: input });
   });
 
   it("clears a previous result and uses a fresh request after correction", async () => {
@@ -1276,27 +1282,42 @@ describe("ProposalAI missing source information (ANY-843)", () => {
 
   it("retires a rejected saved run in the shared visit snapshot if storage cannot clear it", async () => {
     window.sessionStorage.setItem(draftKey, JSON.stringify({ v: 1, values: input, run: { scenarioSessionId: "session_1", input } }));
+    const draft = { key: draftKey };
+    const paidStart = createVisitPaidStart();
     let snapshot: VisitFormSnapshot<typeof proposalAiDefinition.emptyValues> = {};
     const change = (next: typeof snapshot | null) => { snapshot = next === null ? {} : { ...snapshot, ...next }; };
     const selection = { kind: "form", scenarioId: IDS.scenarioId } as const;
-    const storage = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("Storage blocked"); });
+    const storage = blockDraftWrites(draftKey, "values-only");
     try {
       const first = makeClient(responses());
       const page = render(<ResolvedProductRunPage client={first.client} definition={proposalAiDefinition}
-        selection={selection} initialVisitForm={snapshot} onVisitFormChange={change} />);
+        selection={selection} draft={draft} paidStart={paidStart} initialVisitForm={snapshot} onVisitFormChange={change} />);
       await screen.findByText(PROPOSAL_AI_MESSAGES.en.validation.missing_task_description);
       expect(first.calls.filter((call) => call.key === ROUTES.SESSION)).toHaveLength(1);
-      expect(snapshot?.runRecovery).toEqual({ kind: "selected", sessionId: null });
-      expect(JSON.parse(window.sessionStorage.getItem(draftKey)!)).toMatchObject({ run: { scenarioSessionId: "session_1" } });
+      expect(readProductDraft(draftKey)).toEqual({ values: input, run: { scenarioSessionId: "session_1", input } });
       page.unmount();
       const second = makeClient(responses());
       render(<ResolvedProductRunPage client={second.client} definition={proposalAiDefinition}
-        selection={selection} initialVisitForm={snapshot} onVisitFormChange={change} />);
+        selection={selection} draft={draft} paidStart={paidStart} initialVisitForm={snapshot} onVisitFormChange={change} />);
       await screen.findByText(PROPOSAL_AI_MESSAGES.en.validation.missing_task_description);
-      expect(second.calls.some((call) => call.key === ROUTES.SESSION || call.key === ROUTES.START)).toBe(false);
+      expectNoRunRequests(second.calls);
     } finally {
       storage.mockRestore();
     }
+
+    const taskText = "  Write a product description for a bakery.  ";
+    fireEvent.change(screen.getByLabelText(/^Describe the task/), { target: { value: taskText } });
+    expect(readProductDraft(draftKey)).toEqual({ values: { ...input, taskText } });
+    cleanup();
+    const fresh = makeClient(responses());
+    render(<ProposalAIProduct client={fresh.client} />);
+    expect((await screen.findByLabelText<HTMLTextAreaElement>(/^Describe the task/)).value).toBe(taskText);
+    await act(async () => {});
+    expect(screen.getByLabelText<HTMLTextAreaElement>(/^Your experience and strengths/).value).toBe(input.freelancerPositioning);
+    expect(screen.queryByText(PROPOSAL_AI_MESSAGES.en.validation.missing_task_description)).toBeNull();
+    expect(screen.queryByText(PROPOSAL_AI_MESSAGES.en.validation.missing_profile_information)).toBeNull();
+    expect(screen.queryByText("Created from previous details")).toBeNull();
+    expectNoRunRequests(fresh.calls);
   });
 
   it("ends rejection of an attachment without deleting another saved run", async () => {

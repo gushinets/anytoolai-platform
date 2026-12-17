@@ -87,6 +87,7 @@ export function SendReadyProduct({ client, onEvent, visitId, ...attach }: Attach
   if (state.kind !== "ready") return <ProductSelectionStatus selection={selection} />;
   const activeSelection = state.selection;
   const props = { client, onEvent, visitId, selection: activeSelection, onAttachBegin: attach.onAttachBegin, onAttachEnd: attach.onAttachEnd,
+    draft: selection.draft, dismissals: selection.dismissals, paidStart: selection.paidStart,
     onLockedChange: selection.setLocked, onAvailableScenarios: selection.setAvailableScenarios, takeFormFocus: selection.takeFormFocus };
   const canReturn = selection.canSelectForm(diagnoseDefinition.scenarioId);
   function returnToDiagnosis(preserveSource: boolean) {

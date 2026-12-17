@@ -169,8 +169,19 @@ The shared runtime, not a product, owns the web side of a handoff:
   `useAttachSession` owns attachment persistence and URL consumption through `AttachProps`.
   The selection, retry/discard and storage-failure rules below govern restoration.
   Once selected, `ProductRunPage` polls the already-queued session without a new start or
-  reservation; backend success consumes the existing reservation. A normal end clears only
-  the matching attachment whose polling began; explicit discard also works before polling.
+  reservation. Backend success consumes the existing reservation. A normal end clears only
+  the matching attachment whose polling began. Explicit discard also works before polling.
+  If storage cannot be read or the removal cannot be confirmed, the visit keeps the
+  original session ID and retries on edit, page exit or product unmount. Each attempt
+  preserves a different active selection and any unrelated background fallback.
+  The route and the resolver share the first attachment lookup. An unreadable key
+  gets one immediate retry. A guest without a readable selection can still edit
+  and submit a form, but an older run cannot silently replace an unknown selection.
+  If a previously known selection cannot be checked after a session lookup, the user
+  can retry resolution. A displayed link can recover its missing reference until
+  the document leaves. After that, cleanup requires a previously known reference
+  or the exact revision the visit attempted to write. Discarding an unavailable
+  link also resets any draft bound to that session, leaving other modes intact.
   Guest session/result GETs retain their existing opaque public-handle behavior without a
   guest-id parameter. Paid session/result reads require a valid delegated identity and matching
   saved execution owner; knowing the session ID does not authorize access. The session itself
@@ -183,23 +194,80 @@ The shared runtime, not a product, owns the web side of a handoff:
 - Guest products opting in through `ProductDefinition.draft` keep form values and their last accepted
   scenario session in the tab's `sessionStorage`
   (`anytoolai.product_draft.<productId>.<messageScope>`). Reload resumes polling without a new start.
-  "New task" clears both; terminal failure clears only the matching saved run and keeps the draft.
-  A failed attachment preserves a different saved own run. User text stays in
-  tab storage, never events, URLs or logs. ProposalAI and all three Client Update Writer modes opt in;
-  handoff attachment takes precedence. The last selected draft scenario is stored separately under
-  `anytoolai.product_draft_scenario.<productId>`. Multi-mode pages resolve it against their current
-  opt-in definitions before mounting a form, so reload opens the correct mode without briefly
-  polling another mode's saved run. Explicit mode selection, field edits, own starts and verified
-  result links remember that scenario; background restoration does not replace it. New task clears
-  the current mode's fields/run and retains the mode selection; other modes keep separate drafts.
+  "New task" clears both. Terminal failure clears only the matching saved run and keeps the draft.
+  A failed attachment preserves a different saved own run. The same v1 record
+  also holds an opaque task ID and a revision for the editable fields. Older records
+  remain readable. The first edit or submission can establish the task ID before
+  a session exists. Only an edit changes the field revision, even if the user
+  changes a field back to its original value.
+
+  Each mode remembers its latest unsaved edit and pending change to the run for
+  the product visit. Edits preserve the stored run. Acceptance preserves the
+  current fields and binds the session to its submitted input and start time.
+  When a read or write fails, the next edit, submission or acceptance retries
+  outstanding changes. Page exit and product unmount retry them for every mode.
+  A terminal failure of an unsaved replacement also retires the run it displaced.
+  This uses the original submission's authority through the first successful
+  read after Back. A further page exit requires checking the predecessor again.
+  A failure without a pending replacement can retire only its own session.
+  New task drops pending work and removes the draft. If deletion fails, it tries
+  to write an empty task to the same key.
+  All draft changes are read back, including deletion. On the next successful
+  read, compare pending changes with the same stored record. It can match the
+  last confirmed revision or the attempted write. Compare task and field
+  revision for edits, task and predecessor for runs, and all three for reset.
+  Consecutive resets without a read in one document reuse the empty task ID.
+  Discarding an unavailable link requests cleanup only for its session ID.
+  If the next read finds an empty draft or another run, ignore that cleanup
+  and check later edits and submissions against their own revisions.
+  A missing key can confirm removal during the visit. A read error cannot.
+  Restore fields, submitted input and start time from one draft observation.
+
+  A failed read does not prove that the slot is empty. Across navigation a delayed
+  acceptance needs the same known task and predecessor, including the case where
+  that task had no previous run. A delayed edit needs the same task and field
+  revision. The visit can use its last confirmed observation, but cannot infer
+  ownership from the first record it sees on Back. An explicit action after Back
+  can precede the first successful read. A new edit keeps the stored run. A new
+  submission can replace it on acceptance while preserving any unedited fields.
+  This applies only until the next successful read or page exit.
+
+  On a persisted history return, observe the attachment and the selected mode
+  again for new actions. A guest start uses the attachment read at submission,
+  falling back to the observation on return only if the read failed. A successful
+  read of an empty slot takes precedence. An outstanding request or mode save
+  keeps its original comparison revision across subsequent returns. This protects
+  a choice made after submission, even when it selects the same result or mode.
+
+  If cleanup and all later saves fail before reload, old data can return and
+  newer edits or the guest run can be lost. When ownership cannot be established
+  across navigation, the stored run takes priority over an unresolved cleanup.
+  User text stays in tab storage, never events, URLs or logs. ProposalAI and all three
+  Client Update Writer modes opt in. Handoff attachment takes precedence.
+  The last selected draft scenario is stored separately under
+  `anytoolai.product_draft_scenario.<productId>`. The value is `scenarioId|revision`.
+  Readers also accept a plain scenario ID from older clients. On rollback an older
+  client can open the default mode until the user selects the saved mode again.
+  The fields remain under their original keys.
+  Multi-mode pages validate the scenario against current opt-in definitions before
+  mounting a form. Explicit mode selection, field edits, own starts and verified
+  links record a new revision. Consecutive attempts while reads are blocked
+  share a revision until the visit can verify the choice. A missed save can be retried on acceptance
+  or exit. A later selection wins even if the person chose the same mode again.
+  New task clears only the current mode's fields and run, retaining the selected mode.
 - Once an own start and its scenario selection are confirmed saved, the per-product attachment
   entry records a preferred own-run reference (draft key and session id). The route lets draft
   recovery resume that run immediately, including while an old attached result is still displayed.
-  Rejected/ambiguous starts retain the previous attachment; failed persistence delays its
-  retirement until the new result commits. Only the replaced attachment reference is retired;
-  other pending attachments remain fallbacks. A late
+  Until the binding is saved the previous attachment is still recoverable. A delayed
+  save follows the same rule as an immediate save. A guest replacement retires
+  the old attachment and selects the saved draft in a single attachment write.
+  Each explicit link selection has a revision so a missed verification can be
+  retried without clearing a later selection of the same session. Once the draft
+  wins or a newer selection takes precedence, the original link leaves the URL.
+  Other pending attachments remain fallbacks. A late
   background Accept cannot replace the preferred own run, while an explicit attachment open can.
   Clearing or losing the referenced saved run releases its priority over remaining attachments.
+  Without a competing attachment, selecting a mode does not read another mode's draft.
 - The web host owns the configured Portal consumer audience. Next derives public
   `NEXT_PUBLIC_PORTAL_CONSUMER_ID` from the single build input
   `ANYTOOLAI_PORTAL_CONSUMER_ID` (default `platform-kernel`); CE-kit receives the
@@ -218,8 +286,48 @@ The shared runtime, not a product, owns the web side of a handoff:
   selection retains priority for that visit without replacing a pending paid request.
   Automatic paid form restoration requires the exact selected session ID to match
   the draft binding. It runs after hydration independently of runtime-config success,
-  once and without overwriting edits; latest editable values remain separate from
-  original execution input. Unbound/older drafts offer an explicit Restore saved
+  once and without overwriting edits. Paid submission retries any missed edit before
+  sending. A successful save drops the retired binding for that owner and mode.
+  Every deferred binding rechecks the owner and accepted operation before saving
+  so that a dismissal in another document survives Back.
+  An unavailable form draft alone still allows editing. If the paid tab
+  cannot determine which attachment to resume, it offers a retry before
+  opening a form. A guest can still enter text during this outage.
+  Selection passes the original pending request to the runtime. An unreadable
+  paid operation offers a retry before any automatic recovery or new submission.
+  The SDK still verifies ownership and the frozen request before replay.
+  Submitting a cached form with no missed edit leaves the current fields intact.
+  If storage stays unavailable through reload, the old draft can remain and edits may be lost.
+  The same pending-change rule applies per owner and mode. Replaying a frozen paid
+  request preserves the latest stored editable fields. If they cannot be read, replay
+  leaves the draft untouched and the accepted session remains in `paid_start`.
+  New task and terminal failures dismiss the corresponding paid result. If removal
+  fails, the product visit retries the original operation on edit, page exit or
+  product unmount, even after a mode change. Each attempt checks the owner, product
+  and scenario. An accepted result can still have a pending record if saving the
+  session ID failed. Only the original prepared request can remove its own pending
+  key. A restored result can remove only its matching accepted session.
+  A paid request may be sent only after its pending record is verified. If a
+  failed first write provably left the slot unchanged, a new attempt is safe.
+  Otherwise a potentially stored request requires the same idempotency key and
+  frozen body on retry. Only its matching pending record can become accepted.
+
+  A definite capacity rejection allows edits when that attempt is the only one
+  that could have executed. The product visit retries a failed release even if
+  the user switches modes. At page exit another document can replay any pending
+  operation still in storage. From then on a late rejection cannot release the
+  shared key, even if it arrives before the other document's successful response.
+  The original page can retry that operation with the submitted input while
+  preserving later field edits. A proven key conflict still ends that request.
+  After acceptance, a thrown verification read gets one more read. If verification
+  still fails, the visit can confirm the operation on edit, submission or exit
+  without another POST. It can finish a pending write only for the same key and
+  frozen request. Binding the draft requires a current identity and an exact match
+  of owner, product, scenario and accepted session. On page exit the visit settles
+  the operation before saving the drafts, including when no component unmount follows.
+  If another document already replayed the request and chose New task, an older
+  response can still display locally without recreating either recovery record.
+  Unbound/older drafts offer an explicit Restore saved
   draft action when editing is allowed. This only fills fields: no replay, key
   change, new request or invented result input. Opt-out products remain unchanged.
   Products may supply `parseInputValues` to recover submitted form values from a frozen pending
@@ -260,10 +368,19 @@ The shared runtime, not a product, owns the web side of a handoff:
   failed. An invalid link preserves previous recovery and attachment selection.
   A background attachment is not an explicit choice; a terminal background result
   yields to a saved different mode. Existing `active` records retain their priority
-  until explicitly left; a new own paid submission leaves the previous choice and URL
-  after persisting pending recovery, before sending. Failed persistence keeps the old
-  result reachable; automatic replay/retry and late responses do not change the choice. Storage versions and
-  the prepared-start replay path are unchanged.
+  until explicitly left. The route retains the confirmed active selection even
+  when it displays a different session from an unsaved link. A new explicit paid
+  submission leaves that choice and URL once the pending write is confirmed,
+  before sending. A failed write keeps the old result reachable. Background
+  replays and late responses do not select a result. Retrying a failed dismissal
+  checks the original role, ID and revision, so a newer choice and its fallback survive.
+  On return from the browser's back/forward cache, the active selection becomes
+  the one a new own request can supersede. A displayed link and any request
+  prepared before navigation retain their original selection. If the selection
+  was unreadable on return, check again before preparing the new paid request.
+  If it is still unreadable, offer Retry before sending. Retrying with unchanged
+  input reuses the prepared request. Editing after a definite rejection creates
+  a new request with its own selection and idempotency key.
 - The SDK polls in bounded 600-second windows. The web runtime renews a window only after a healthy
   `started`/`running` snapshot, continuing the same session. Every awaited window checks abort,
   active session and current paid identity; a read failure retries the accepted session without

@@ -8,6 +8,7 @@ import {
   COPY_RESULT_NEXT_ACTION_ID,
   createHandoff,
   createWindowNavigator,
+  forgetPaidStart,
   getResult,
   getRuntimeConfig,
   isAmbiguousFailure,
@@ -25,9 +26,7 @@ import {
   nextAction,
   pollScenarioSession,
   prepareScenarioStart,
-  readPaidStartRecovery,
   restorePaidScenarioStart,
-  clearPaidStartRecovery,
   refreshGuestIdentity,
   type AsyncStorage,
   type PlatformApiClient,
@@ -41,15 +40,18 @@ import { ErrorState } from "../../components/ErrorState";
 import { DataProcessingNotice, DATA_NOTICE_ID } from "../../components/DataProcessingNotice";
 import { LanguageSwitcher, PORTAL_ACCOUNT_PRODUCTS_TITLES, useHostT, useProductT } from "../../i18n";
 import { getClientStorage } from "./clientStorage";
+import { getPaidPersistence } from "../../lib/portalSession";
 import { webBaseUrlFromProductLocation } from "../../lib/hostUrls";
-import { forgetChosenAttachSession, preferSavedOwnRun, type AttachProps } from "./attachSession";
-import { productDraftKey, readProductDraft, readProductDraftScenario, saveDraftValues, saveDraftRun, saveProductDraftScenario, clearProductDraft } from "./draftStorage";
+import { readActiveAttachSession, type AttachProps } from "./attachSession";
+import {
+  beginDraftSubmission, clearProductDraft, observeDraft, removeDraftRun, type StoredDraft,
+  retryDraftChanges, saveDraftRun, saveDraftValues,
+} from "./draftStorage";
 import { callSafely } from "./callSafely";
-import { ProductSelectionStatus, useProductSelection, type ProductSelection } from "./useProductSelection";
+import { ProductSelectionStatus, useProductSelection, type ProductSelection, type VisitDraft, type VisitPaidStart } from "./useProductSelection";
 import { isProductEnabled } from "./enabledProducts";
 import { useLatest } from "./useLatest";
 import { portalPaidDenialDestination } from "../../lib/portalUrls";
-import { getPaidPersistence } from "../../lib/portalSession";
 import type { FieldError } from "./fieldValidation";
 import { ProductQuotaStore, UNKNOWN_QUOTA, type QuotaAdmission } from "./quotaAdmission";
 import { ProductShellContext } from "./ProductShellContext";
@@ -323,21 +325,16 @@ type Phase<R, K extends PropertyKey> =
 export function ProductRunPage<V extends Record<string, unknown>, R>(props: ProductRunPageProps<V, R>) {
   const selection = useProductSelection(props.client, [props.definition], props);
   if (selection.state.kind !== "ready") return <ProductSelectionStatus selection={selection} />;
-  return <ResolvedProductRunPage {...props} selection={selection.state.selection} takeFormFocus={selection.takeFormFocus} />;
+  return <ResolvedProductRunPage {...props} draft={selection.draft} dismissals={selection.dismissals}
+    paidStart={selection.paidStart} selection={selection.state.selection} takeFormFocus={selection.takeFormFocus} />;
 }
 
 type RejectedInput<V> = Partial<Record<keyof V, { input: Partial<V>; error: FieldError }>>;
-
-type VisitRunRecovery =
-  | { kind: "unselected"; retiredIds: readonly string[] }
-  | { kind: "selected"; sessionId: string | null };
 
 /** Form-owned data that must survive a mode remount, not a fresh product visit. */
 export type VisitFormSnapshot<V> = {
   values?: V;
   rejectedInput?: RejectedInput<V> | null;
-  /** Before an own run is selected, a terminal attachment must not exclude unrelated saved runs. */
-  runRecovery?: VisitRunRecovery;
 };
 
 export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
@@ -348,6 +345,9 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   onLockedChange,
   onStartAnother,
   visitId,
+  draft,
+  dismissals,
+  paidStart,
   selection,
   onAttachBegin,
   onAttachEnd,
@@ -357,6 +357,8 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   onAvailableScenarios,
 }: ProductRunPageProps<V, R> & {
   selection: ProductSelection;
+  draft: VisitDraft | undefined;
+  paidStart: VisitPaidStart;
   onAvailableScenarios?: (ids: readonly string[]) => void;
   takeFormFocus?: (scenarioId: string) => boolean;
   initialVisitForm?: VisitFormSnapshot<V>;
@@ -366,15 +368,8 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   const attachSessionId = selection.kind === "session" ? selection.sessionId : undefined;
   const { Fields, Result } = definition;
   const paid = client.portalIdentity !== undefined;
-  const draftOwner = client.portalIdentity?.owner;
-  const visitRunRecoveryRef = useRef(initialVisitForm?.runRecovery);
   const [paidPersistence] = useState(() => getPaidPersistence(client));
-  const [recoveryState] = useState(() => {
-    try {
-      return { recovery: paidPersistence ? readPaidStartRecovery(paidPersistence, definition.productId) : null, failed: false };
-    } catch { return { recovery: null, failed: true }; }
-  });
-  const recovery = selection.kind !== "form" && recoveryState.recovery?.scenarioId === definition.scenarioId ? recoveryState.recovery : null;
+  const recovery = selection.kind === "pending" ? selection : null;
   const restoredStartRef = useRef<PreparedScenarioStart | null>(null);
   const th = useHostT();
   const tp = useProductT();
@@ -481,6 +476,8 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     // Retain the session-owned identity after resumedRunRef clears on success.
     resumed: boolean;
   } | null>(null);
+  const guestChoiceRef = useRef<string | null | undefined>(undefined);
+  const explicitPaidStartRef = useRef<{ prepared: PreparedScenarioStart; retire?: () => void } | null>(null);
   // Reading an attached result does not require the identity needed to continue to a new run.
   const checkpointTarget = boot.kind === "ready" && !identityUnavailable && phase.kind === "result" &&
     displayedResult?.checkpointId ? displayedResult : null;
@@ -495,11 +492,14 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // Opt-out runs and failed persistence keep the attachment until the replacement result commits.
   const previousDisplayedRef = useRef(displayedResult);
   useEffect(() => {
-    if (previousDisplayedRef.current?.attached && displayedResult && !displayedResult.attached) {
-      callSafely(onAttachEndRef.current);
+    if (!paid && previousDisplayedRef.current?.attached && displayedResult && !displayedResult.attached) {
+      if (draft) dismissals?.flush();
+      else if (guestChoiceRef.current !== undefined && readActiveAttachSession(definition.productId) === guestChoiceRef.current) {
+        callSafely(onAttachEndRef.current);
+      }
     }
     previousDisplayedRef.current = displayedResult;
-  }, [displayedResult, onAttachEndRef]);
+  }, [definition.productId, displayedResult, dismissals, draft, onAttachEndRef, paid]);
   useEffect(() => {
     if (phase.kind === "paid-access-denied" || (phase.kind === "retryable-error" && phase.reason === "paidAccessUnavailable")) {
       resultHeadingRef.current?.focus();
@@ -545,17 +545,14 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   const unchangedLanguageInput = Object.values(validateFields(values)).some(error => error?.code === "language_source_unresolved") ||
     (phase.kind === "unknown-error" && phase.inputError === "language_source_unresolved" &&
     activeInputRef.current !== null && shallowEqualValues(normalizeValues(activeInputRef.current), normalizeValues(values)));
-  const activePreparedRef = useRef<PreparedScenarioStart | null>(null);
   // A later rejection settles only that attempt. Earlier unresolved sends of the same key may
   // still accept, so keep their lock and recovery handle across automatic and manual retries.
-  const uncertainStartsRef = useRef(new WeakSet<PreparedScenarioStart>());
+  const { uncertain: uncertainStarts, sessions: startedSessions } = paidStart;
   const startInFlightRef = useRef(false);
-  // Once accepted, retry polls this session instead of sending another start.
-  const startedSessionsRef = useRef(new WeakMap<PreparedScenarioStart, string>());
   function quotaBlocksSubmit(): boolean {
     // A definitely capacity-rejected key can still create its first execution; only recovery bypasses admission.
     const recoveringStart = reusesStart && pendingStart !== null &&
-      (uncertainStartsRef.current.has(pendingStart.prepared) || startedSessionsRef.current.has(pendingStart.prepared));
+      (uncertainStarts.has(pendingStart.prepared) || startedSessions.has(pendingStart.prepared));
     return !recoveringStart && (quotaAdmission?.blocksNewRun() ?? (phase.kind === "quota-exhausted"));
   }
   // True while the run on screen is the attached session (no local submit since): "Try again"
@@ -590,8 +587,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // reattachment handle. Capacity rejection permits editing/mode changes only when every earlier
   // send of that key also had a definite rejection. Retain the key for an unchanged retry.
   const capacityRejectedSafely = phase.kind === "retryable-error" &&
-    phase.reason === "quotaCapacityReserved" && pendingStart !== null &&
-    !uncertainStartsRef.current.has(pendingStart.prepared);
+    phase.reason === "quotaCapacityReserved" && pendingStart !== null && !uncertainStarts.has(pendingStart.prepared);
   //
   // Code review finding: `result-fetch-error` needs the same "unsafe to abandon" treatment for a
   // different reason -- that phase means the scenario session already completed and consumed its
@@ -620,7 +616,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // booting attach nor a handoff request is a run on screen yet.
   // A selected durable pending start is protected even before the replay effect claims it.
   // An explicitly selected historical session may have its own background pending recovery.
-  const pendingReplayBooting = selection.kind === "pending" && recovery?.kind === "pending" && restoredStartRef.current === null;
+  const pendingReplayBooting = recovery !== null && restoredStartRef.current === null;
   const locked = busy || attachBooting || pendingReplayBooting || handoffLocked;
   useIsomorphicLayoutEffect(() => {
     if (locked || !pendingErrorFocusRef.current) return;
@@ -655,7 +651,6 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   useIsomorphicLayoutEffect(() => () => shell?.reportBusy(false), [shell]);
 
   const productId = definition.productId;
-  const draftKey = definition.draft ? productDraftKey(productId, definition.messageScope, draftOwner) : null;
   const parseStoredValues = useCallback((raw: unknown): V | null => {
     if (!definition.draft || raw === undefined) return null;
     try {
@@ -664,31 +659,21 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       return null;
     }
   }, [definition]);
-  function rememberRunRecovery(recovery: VisitRunRecovery) {
-    visitRunRecoveryRef.current = recovery;
-    onVisitFormChange?.({ runRecovery: recovery });
-  }
-
   function retireDraftRun(sessionId: string) {
-    if (draftKey === null) return;
-    const recovery = visitRunRecoveryRef.current;
-    if (recovery?.kind === "selected") {
-      if (recovery.sessionId === sessionId) rememberRunRecovery({ kind: "selected", sessionId: null });
-    } else {
-      const retiredIds = recovery?.retiredIds ?? [];
-      if (!retiredIds.includes(sessionId)) rememberRunRecovery({ kind: "unselected", retiredIds: [...retiredIds, sessionId] });
-    }
-    // The visit decision is authoritative even if reading or clearing the disk record fails.
-    if (readProductDraft(draftKey)?.run?.scenarioSessionId === sessionId) saveDraftRun(draftKey, null);
+    if (draft && !paid && !attachActiveRef.current) callSafely(onAttachEndRef.current);
+    if (draft) removeDraftRun(draft.key, sessionId, draft);
   }
 
-  const restoredDraftRef = useRef(false);
+  const restoredDraftRef = useRef<StoredDraft | null>(null);
   const pendingVisitValuesRef = useRef<V | null>(null);
   const [manualDraft, setManualDraft] = useState<V | null>(null);
-  useEffect(() => {
-    if (restoredDraftRef.current || draftKey === null || (client.portalIdentity && !client.portalIdentity.isCurrent())) return;
-    restoredDraftRef.current = true;
-    const stored = readProductDraft(draftKey);
+  // Resolve the draft before capturing the displayed form, even when it stays empty.
+  useIsomorphicLayoutEffect(() => {
+    if (restoredDraftRef.current || !draft || (client.portalIdentity && !client.portalIdentity.isCurrent())) return;
+    const stored = observeDraft(draft.key, draft);
+    // A read blocked during mount gets another chance before polling or replay begins.
+    if (!stored && boot.kind === "loading") return;
+    restoredDraftRef.current = stored ?? {};
     if (paid && attachSessionId && stored?.run?.scenarioSessionId === attachSessionId) {
       activeInputRef.current = parseStoredValues(stored.run.input);
     }
@@ -708,7 +693,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       // An older draft has no proof of belonging to this result. Restore only on request.
       setManualDraft(restored);
     }
-  }, [client, draftKey, parseStoredValues, attachSessionId, paid, selection.kind, initialVisitForm, definition.emptyValues]);
+  }, [boot.kind, client, draft, parseStoredValues, attachSessionId, paid, selection.kind, initialVisitForm, definition.emptyValues]);
   useIsomorphicLayoutEffect(() => {
     // A mode can be left during boot; only committed form values may supersede storage.
     if ((boot.kind !== "ready" && boot.kind !== "recovery") || !formRef.current ||
@@ -718,19 +703,14 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   }, [boot.kind, values, client, onVisitFormChange]);
   const scenarioId = definition.scenarioId;
   const { schemaRef, schemaVersion } = definition.outputSchema;
-  function forgetPaidRecovery() {
+  function dismissPaidSession(sessionId: string) {
     if (!paidPersistence || !paidPersistence.isCurrent()) return;
-    try {
-      if (activePreparedRef.current) {
-        activePreparedRef.current.forgetRecovery();
-        activePreparedRef.current = null;
-        return;
-      }
-      const saved = readPaidStartRecovery(paidPersistence, productId);
-      // Ending a selected historical result only forgets that result, never another operation.
-      if (!attachActiveRef.current || saved?.kind !== "accepted" || saved.scenarioSessionId !== attachedSessionRef.current) return;
-      clearPaidStartRecovery(paidPersistence.storage, productId);
-    } catch { /* Retain recovery if tab storage cannot safely read or remove it. */ }
+    const prepared = paidStart.takeSession(sessionId);
+    // The accepted session may still be stored as its original pending request.
+    if (prepared) {
+      dismissals?.dismiss(prepared.forgetRecovery);
+    } else dismissals?.dismiss(() =>
+      forgetPaidStart(paidPersistence, { productId, scenarioId, scenarioSessionId: sessionId }));
   }
   // See `ProductRunPageProps.visitId`'s own docstring: falls back to `productId` alone (the old
   // behavior) when no route wrapper supplies a per-visit id.
@@ -839,14 +819,15 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     const compatibleInput = definition.recoverLegacyInput?.(recovery.request.input) ?? undefined;
     const prepared = restorePaidScenarioStart(recovery, paidPersistence, compatibleInput);
     restoredStartRef.current = prepared;
-    const storedValues = draftKey === null ? null : parseStoredValues(readProductDraft(draftKey)?.values);
+    const storedValues = !draft ? null : parseStoredValues(restoredDraftRef.current?.values);
     // The submitted baseline must survive edits to the current draft and accepted-session reload.
     if (definition.parseInputValues) {
       activeInputRef.current = definition.parseInputValues(compatibleInput ?? recovery.request.input);
     } else if (storedValues !== null && shallowEqualValues(definition.toInput(storedValues), recovery.request.input)) {
       activeInputRef.current = storedValues;
     }
-    uncertainStartsRef.current.add(prepared);
+    uncertainStarts.add(prepared);
+    if (draft) beginDraftSubmission(draft.key, draft);
     beginStart({ prepared, input: values, outputSchema: boot.outputSchema });
     // The stored wire request is authoritative; empty UI values must never replace it on recovery.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -861,7 +842,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     attachedSessionRef.current = attachSessionId;
     setAttachBegun(true);
     attachActiveRef.current = true;
-    const ownRun = paid && draftKey !== null ? readProductDraft(draftKey)?.run : undefined;
+    const ownRun = paid && draft ? restoredDraftRef.current?.run : undefined;
     setRunStartedAtMs(ownRun?.scenarioSessionId === attachSessionId ? ownRun.startedAtMs ?? Date.now() : Date.now());
     setPhase({ kind: "running", scenarioSessionId: attachSessionId });
     void runPoll({ scenarioSessionId: attachSessionId, outputSchema: boot.outputSchema });
@@ -871,13 +852,10 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
 
   useEffect(() => {
     // Paid starts have one owner-bound recovery record, including unresolved requests.
-    if (paid || boot.kind !== "ready" || draftKey === null || attachSessionId || resumeCheckedRef.current) return;
+    if (paid || boot.kind !== "ready" || !draft || selection.kind !== "form" || selection.skipResume || resumeCheckedRef.current) return;
     resumeCheckedRef.current = true;
-    const run = readProductDraft(draftKey)?.run;
-    const recovery = visitRunRecoveryRef.current;
-    if (!run || (recovery?.kind === "selected" ? recovery.sessionId !== run.scenarioSessionId
-      : recovery?.retiredIds.includes(run.scenarioSessionId))) return;
-    rememberRunRecovery({ kind: "selected", sessionId: run.scenarioSessionId });
+    const run = restoredDraftRef.current?.run;
+    if (!run) return;
     const input = parseStoredValues(run.input);
     if (input === null) {
       retireDraftRun(run.scenarioSessionId);
@@ -891,25 +869,33 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- resume once after boot, like the attach effect above
   }, [boot.kind]);
 
-  async function runStart({ prepared, outputSchema }: PendingStart<V>, startedAtMs: number, selectOwnStart: boolean) {
+  async function runStart({ prepared, outputSchema }: PendingStart<V>, startedAtMs: number) {
     // Snapshotted once: this call's own controller, checked consistently across every await below
     // regardless of which controller (if any) controllerRef points to by the time each resolves.
     const controller = controllerRef.current;
-    const startOptions = { signal: controller?.signal, timeoutMs: START_TIMEOUT_MS };
-    let result = await prepared.execute(client, {
-      ...startOptions,
-      // A failed write keeps the old URL recoverable. Only this explicit attempt changes
-      // selection; automatic replay/retry and late acceptance must not do so.
-      onRecoveryPersisted: selectOwnStart ? () => {
-        forgetChosenAttachSession(productId);
+    const submittedInput = activeInputRef.current;
+    const guestChoice = guestChoiceRef.current;
+    let verified = false;
+    const rememberPrepared = () => paidStart.expose(prepared);
+    const startOptions = {
+      signal: controller?.signal, timeoutMs: START_TIMEOUT_MS,
+      onRecoveryPersisted: () => {
+        rememberPrepared();
+        const start = explicitPaidStartRef.current;
+        if (start?.prepared !== prepared) return;
+        explicitPaidStartRef.current = null;
         callSafely(onAttachEndRef.current);
-      } : undefined,
-    });
+        start.retire?.();
+      },
+      onRecoveryUnverified: rememberPrepared,
+      onRecoveryAccepted: () => { verified = true; },
+    };
+    let result = await prepared.execute(client, startOptions);
     // One automatic retry of an ambiguous failure (network, timeout, 5xx). It reuses the prepared
     // handle, so the same Idempotency-Key makes it safe: the backend returns the session it already
     // created instead of spending quota twice. A definite 4xx is not retried automatically.
     if (!controller?.signal.aborted && !result.ok && isAmbiguousFailure(result.error)) {
-      uncertainStartsRef.current.add(prepared);
+      uncertainStarts.add(prepared);
       result = await prepared.execute(client, startOptions);
     }
     if (controller?.signal.aborted || (client.portalIdentity && !client.portalIdentity.isCurrent())) {
@@ -932,14 +918,15 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
         // This attempt created no execution. Earlier uncertain sends of this key may still
         // accept; busy retains their lock while the same-key retry remains available.
         // Otherwise release the tab slot for mode changes; the handle retains its retry key.
-        if (!uncertainStartsRef.current.has(prepared)) forgetPaidRecovery();
+        paidStart.releaseRejected("definite");
         setPhase({ kind: "retryable-error", reason: "quotaCapacityReserved" });
         return;
       }
       // Even an enveloped 4xx may reject before an earlier send commits. Do not abandon its
       // key, enter a paywall, or replace its guest identity while that outcome is unresolved.
       // A key/hash conflict proves this immutable request cannot own the accepted execution.
-      if (uncertainStartsRef.current.has(prepared) && !isIdempotencyKeyConflict(result.error)) {
+      const keyConflict = isIdempotencyKeyConflict(result.error);
+      if (uncertainStarts.has(prepared) && !keyConflict) {
         const reason = paid && isPaidAccessUnavailable(result.error) ? "paidAccessUnavailable" : "startFailed";
         setPhase({ kind: "retryable-error", reason });
         return;
@@ -948,7 +935,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
         quotaAdmission?.markExhausted();
         quotaAdmission?.refresh("advisory");
         setPendingStart(null);
-        forgetPaidRecovery();
+        paidStart.releaseRejected("definite");
         setPhase({ kind: "quota-exhausted" });
         return;
       }
@@ -970,7 +957,6 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
           admission?.refresh("advisory");
         }
         setPendingStart(null);
-        forgetPaidRecovery();
         setPhase({ kind: "retryable-error", reason: "tryAgain" });
         return;
       }
@@ -982,7 +968,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
         // No earlier send is unresolved, or the key belongs to a different request. Editing
         // and a fresh key are safe, including after a sequence of definite capacity rejections.
         setPendingStart(null);
-        forgetPaidRecovery();
+        paidStart.releaseRejected(keyConflict ? "key-conflict" : "definite");
         setPhase(paid && isPaidAccessDenied(result.error)
           ? { kind: "paid-access-denied" }
           : { kind: "retryable-error", reason: "startFailed" });
@@ -994,20 +980,18 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       // Idempotency-Key) stays exactly as set by the caller, so a retry collapses onto whatever the
       // backend actually did rather than risk a second, capacity-reserving start. See `busy`'s own
       // comment for why this is also why a mode switch must stay blocked here.
-      uncertainStartsRef.current.add(prepared);
+      uncertainStarts.add(prepared);
       setPhase({ kind: "retryable-error", reason: "startFailed" });
       return;
     }
-    startedSessionsRef.current.set(prepared, result.value.scenarioSessionId);
-    if (!paid && draftKey !== null) saveProductDraftScenario(productId, scenarioId, draftOwner);
-    // Guest own-run recovery starts after acceptance; paid recovery already persisted the exact request/key.
-    if (draftKey !== null) {
-      rememberRunRecovery({ kind: "selected", sessionId: result.value.scenarioSessionId });
-      saveDraftRun(draftKey, { scenarioSessionId: result.value.scenarioSessionId, input: activeInputRef.current, startedAtMs });
-      if (!paid && readProductDraftScenario(productId) === scenarioId && preferSavedOwnRun(productId, draftKey, result.value.scenarioSessionId)) {
-        // Reload follows the accepted own run even while the old result remains on screen.
-        if (displayedResult?.attached) callSafely(onAttachEndRef.current);
-      }
+    startedSessions.set(prepared, result.value.scenarioSessionId);
+    if (draft) {
+      draft.mode?.retry();
+      const sessionId = result.value.scenarioSessionId;
+      const select = () => dismissals?.replace(draft.key, sessionId, guestChoice,
+        () => draft.mode?.isSelected(scenarioId), () => callSafely(onAttachEndRef.current));
+      saveDraftRun(draft.key, { scenarioSessionId: sessionId, input: submittedInput, startedAtMs }, draft,
+        paid ? undefined : select, paid ? { confirm: prepared.confirmRecovery, verified } : undefined);
     }
     setPhase({ kind: "running", scenarioSessionId: result.value.scenarioSessionId });
     void runPoll({ scenarioSessionId: result.value.scenarioSessionId, outputSchema });
@@ -1084,7 +1068,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     retireDraftRun(scenarioSessionId);
     resumedRunRef.current = null;
     setPendingStart(null);
-    forgetPaidRecovery();
+    dismissPaidSession(scenarioSessionId);
     if (attachActiveRef.current) {
       // A terminal failure of the attached session (failed/expired, unknown id, unusable result): the
       // route must stop restoring it, or every reload would just show the same error again.
@@ -1219,8 +1203,8 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
         }
       }
       retireDraftRun(scenarioSessionId);
-      forgetPaidRecovery();
-      if (attachActiveRef.current || displayedResult?.attached) callSafely(onAttachEndRef.current);
+      dismissPaidSession(scenarioSessionId);
+      if (attachActiveRef.current) callSafely(onAttachEndRef.current);
       attachActiveRef.current = false;
       resumedRunRef.current = null;
       activeInputRef.current = null;
@@ -1252,24 +1236,27 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     setPhase({ kind: "result", scenarioSessionId, checkpointId, result: extracted });
   }
 
-  // Shared by handleSubmit/handleRetry: both begin a (new or reused) prepared start the same way.
-  function beginStart(start: PendingStart<V>, selectOwnStart = false) {
+  function beginStart(start: PendingStart<V>) {
     if (startInFlightRef.current) return;
     const { prepared } = start;
+    const reusing = pendingStart?.prepared === prepared;
+    if (draft && reusing) retryDraftChanges(draft.key, draft);
     setPendingStart(start);
     actionableResultRef.current = null;
-    activePreparedRef.current = prepared;
-    const startedAtMs = pendingStart?.prepared === prepared && !capacityRejectedSafely
-      ? runStartedAtMs ?? Date.now()
-      : Date.now();
-    setRunStartedAtMs(startedAtMs);
     resumedRunRef.current = null;
     // Not the end of the attach yet: if this start fails, the attached result is still what is on screen.
     attachActiveRef.current = false;
+    const sessionId = startedSessions.get(prepared);
+    if (sessionId !== undefined) {
+      resumePolling(sessionId);
+      return;
+    }
+    const startedAtMs = reusing && !capacityRejectedSafely ? runStartedAtMs ?? Date.now() : Date.now();
+    setRunStartedAtMs(startedAtMs);
     startInFlightRef.current = true;
     setPhase({ kind: "submitting" });
     emitEvent(onEventRef.current, { type: "form_submitted", guestId });
-    void runStart(start, startedAtMs, selectOwnStart).finally(() => { startInFlightRef.current = false; });
+    void runStart(start, startedAtMs).finally(() => { startInFlightRef.current = false; });
   }
 
   function normalizeValues(next: V): V {
@@ -1330,10 +1317,6 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     ) {
       return;
     }
-    if (recoveryState.failed) {
-      setPhase({ kind: "retryable-error", reason: "storageUnavailable" });
-      return;
-    }
     const errors = validateFields(values);
     for (const field in errors) {
       liveValidationFieldsRef.current.add(field);
@@ -1342,39 +1325,43 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
     pendingErrorFocusRef.current = hasErrors ? () => true : null;
     setFieldErrors(errors);
     if (hasErrors) return;
-    const reuseExisting = reusesStart;
     if (quotaBlocksSubmit()) return;
-    if (!reuseExisting && pendingStart) {
-      if (uncertainStartsRef.current.has(pendingStart.prepared) || startedSessionsRef.current.has(pendingStart.prepared)) return;
-      try { pendingStart.prepared.forgetRecovery(); }
-      catch { setPhase({ kind: "retryable-error", reason: "storageUnavailable" }); return; }
-    }
-    const start = reuseExisting ? pendingStart : {
-      prepared: prepareScenarioStart({
-        productId,
-        scenarioId: boot.scenarioId,
-        frontendId: boot.frontendId,
-        input: definition.toInput(values),
-        ...(paid ? {} : { guestId }),
-      }, paidPersistence),
-      input: values,
-      outputSchema: boot.outputSchema,
-    };
-    if (paid && draftKey !== null) {
-      saveDraftValues(draftKey, values);
-      saveProductDraftScenario(productId, scenarioId, draftOwner);
-    }
-    activeInputRef.current = values;
-    // This start already created its session (only its polling failed): follow that session instead
-    // of sending the start again, which an edge could answer with a 4xx that releases the key.
-    const startedSession = startedSessionsRef.current.get(start.prepared);
-    if (startedSession !== undefined) {
-      resumedRunRef.current = null;
-      attachActiveRef.current = false;
-      resumePolling(startedSession);
+    if (pendingStart && !reusesStart && (
+      uncertainStarts.has(pendingStart.prepared) || startedSessions.has(pendingStart.prepared) ||
+      (paidStart.isExposed(pendingStart.prepared) && !capacityRejectedSafely)
+    )) {
       return;
     }
-    beginStart(start, paid);
+    paidStart.releaseRejected();
+    draft?.beforeStart?.();
+    if (reusesStart) {
+      activeInputRef.current = pendingStart.input;
+      beginStart(pendingStart);
+      return;
+    }
+    // Edited values on Retry create a new request. An unchanged retry above
+    // keeps the original request's choice, including across navigation.
+    const retire = paid ? dismissals?.preparePaidStart(displayedResult?.scenarioSessionId) : undefined;
+    if (retire === null) {
+      setPendingStart(null);
+      setPhase({ kind: "retryable-error", reason: "storageUnavailable" });
+      return;
+    }
+    const prepared = prepareScenarioStart({
+      productId,
+      scenarioId: boot.scenarioId,
+      frontendId: boot.frontendId,
+      input: definition.toInput(values),
+      ...(paid ? {} : { guestId }),
+    }, paidPersistence);
+    if (draft) {
+      draft.mode?.select(scenarioId);
+      beginDraftSubmission(draft.key, draft);
+    }
+    if (paid) explicitPaidStartRef.current = { prepared, retire };
+    else guestChoiceRef.current = draft && dismissals ? dismissals.prepareGuestStart() : readActiveAttachSession(productId);
+    activeInputRef.current = values;
+    beginStart({ prepared, input: values, outputSchema: boot.outputSchema });
   }
 
   function handleSubmit(event: FormEvent) {
@@ -1393,24 +1380,17 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
   // can continue without editable values; starting from the form cannot.
   function resolveRetryAction(): (() => void) | undefined {
     if (phase.kind !== "retryable-error") return undefined;
-    if (recoveryState.failed || phase.reason === "savedOperationPending") {
+    if (phase.reason === "storageUnavailable" && !pendingStart) return submitCurrentValues;
+    if (phase.reason === "savedOperationPending") {
       return () => window.location.reload();
     }
     const attached = attachedSessionRef.current;
     if (attachActiveRef.current && attached) {
       return () => resumePolling(attached);
     }
-    if (paid && pendingStart && pendingStart.prepared === restoredStartRef.current) {
-      // A reload restored the frozen wire request, not editable product form values.
-      const prepared = pendingStart.prepared;
-      return () => {
-        const sessionId = startedSessionsRef.current.get(prepared);
-        if (sessionId) {
-          resumePolling(sessionId);
-        } else {
-          beginStart(pendingStart);
-        }
-      };
+    if (paid && pendingStart && uncertainStarts.has(pendingStart.prepared)) {
+      // The replay owns a frozen request. Editable form values may have changed before exit.
+      return () => beginStart(pendingStart);
     }
     const resumed = resumedRunRef.current;
     if (resumed !== null) {
@@ -1589,27 +1569,25 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       return;
     }
     actionableResultRef.current = null;
-    if (paid) forgetChosenAttachSession(productId);
     setValues(definition.emptyValues);
     // A failed deletion must not resurrect the old draft or run during this visit.
-    visitRunRecoveryRef.current = { kind: "selected", sessionId: null };
-    onVisitFormChange?.(draftKey === null ? null : {
-      values: definition.emptyValues, rejectedInput: null, runRecovery: visitRunRecoveryRef.current,
-    });
+    if (draft) {
+      clearProductDraft(draft.key, draft);
+    }
+    onVisitFormChange?.(draft ? { values: definition.emptyValues, rejectedInput: null } : null);
     setManualDraft(null);
-    if (draftKey !== null) clearProductDraft(draftKey);
     setFieldErrors({});
     rejectedInputRef.current = null;
     liveValidationFieldsRef.current.clear();
     setPendingStart(null);
-    forgetPaidRecovery();
+    dismissPaidSession(phase.scenarioSessionId);
     activeSessionRef.current = null;
     activeInputRef.current = null;
     attachActiveRef.current = false;
-    if (displayedResult?.attached) {
-      // Leaving the attached result itself ("New task" after an own run says nothing about an attach).
+    if (displayedResult?.attached || (draft && !paid)) {
       callSafely(onAttachEndRef.current);
     }
+    if (paid) dismissals?.leaveChoice();
     setDisplayedResult(null);
     setHandoffStatus("idle");
     setPhase({ kind: "idle" });
@@ -1633,15 +1611,15 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
       markEventFired(client, eventScopeKey, "form_started");
       emitEvent(onEventRef.current, { type: "form_started", guestId });
     }
-    restoredDraftRef.current = true;
+    restoredDraftRef.current = {};
     setManualDraft(null);
     const next = { ...values, [field]: value };
     setValues(next);
     onVisitFormChange?.({ values: next });
-    if (draftKey !== null) {
-      saveDraftValues(draftKey, next);
-      saveProductDraftScenario(productId, scenarioId, draftOwner);
-    }
+    paidStart.releaseRejected();
+    draft?.mode?.select(scenarioId);
+    if (draft) saveDraftValues(draft.key, next, draft);
+    dismissals?.flush();
     // Previously invalid fields stay live after correction, until New task resets the form.
     setFieldErrors(liveFieldErrors(next));
   }
@@ -1697,7 +1675,7 @@ export function ResolvedProductRunPage<V extends Record<string, unknown>, R>({
             onVisitFormChange?.({ values: manualDraft });
             setFieldErrors(liveFieldErrors(manualDraft));
             setManualDraft(null);
-            if (draftKey !== null) saveProductDraftScenario(productId, scenarioId, draftOwner);
+            draft?.mode?.select(scenarioId);
           }}>{th("workspace.restoreDraft")}</Button>
         ) : null}
         <Fields values={values} errors={fieldErrors} disabled={editsDisabled} onChange={updateField} />

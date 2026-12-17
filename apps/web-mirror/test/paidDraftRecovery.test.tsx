@@ -1,5 +1,5 @@
 import { StrictMode } from "react";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { persistPaidStartRecovery, readPaidStartRecovery } from "@anytoolai/ce-kit";
 import { createPlatformApiClient } from "../src/lib/apiClient";
@@ -8,7 +8,8 @@ import { ProductRunPage } from "../src/products/runtime/ProductRunPage";
 import { MultiModeProduct } from "../src/products/shared/MultiModeProduct";
 import { productDraftKey, readProductDraft, readProductDraftScenario, saveDraftRun, saveDraftValues, saveProductDraftScenario } from "../src/products/runtime/draftStorage";
 import { testProductDefinition, TEST_PRODUCT_IDS, TEST_PRODUCT_MESSAGES_EN } from "./fixtures/testProductDefinition";
-import { resultResponse, runtimeConfigResponse, sessionResponse, startResponse } from "./fixtures/platformResponses";
+import { errorResponse, resultResponse, runtimeConfigResponse, sessionResponse, startResponse } from "./fixtures/platformResponses";
+import { blockDraftReads, blockDraftRemoval, blockDraftWrites } from "./support/draftRecovery";
 import { englishForAllLocales, makeRender } from "./support/renderWithI18n";
 
 const render = makeRender(englishForAllLocales({ ...TEST_PRODUCT_MESSAGES_EN, other: TEST_PRODUCT_MESSAGES_EN.run }));
@@ -98,6 +99,174 @@ it.each((["pending", "accepted"] as const).flatMap((kind) => (["guest", "paid"] 
   expect(readPaidStartRecovery(persistence, TEST_PRODUCT_IDS.productId)).toMatchObject({ kind: "accepted", scenarioSessionId: "session_1" });
 });
 
+it.each([
+  { replay: true, unreadable: false }, { replay: true, unreadable: true }, { replay: false, unreadable: false },
+])("preserves independently edited fields on paid acceptance (replay=$replay, unreadable=$unreadable)", async ({ replay, unreadable }) => {
+  const key = productDraftKey(TEST_PRODUCT_IDS.productId, definition.messageScope, owner);
+  const persistence = getPaidPersistence(createPlatformApiClient())!;
+  const frozen = { text: "Frozen input" };
+  const edited = { text: "  Later editable fields  " };
+  saveDraftValues(key, frozen);
+  if (replay) persistPaidStartRecovery(persistence, {
+    version: 1, kind: "pending", owner, ...TEST_PRODUCT_IDS, idempotencyKey: "original_key",
+    request: { ...TEST_PRODUCT_IDS, frontendId: "web_mirror", input: frozen },
+  });
+  const respond = fetcher.getMockImplementation()!;
+  let reads: ReturnType<typeof blockDraftReads> | undefined;
+  fetcher.mockImplementation(async (url, init) => {
+    const response = await respond(url, init);
+    if (new URL(typeof url === "string" ? url : url instanceof URL ? url.href : url.url).pathname.endsWith("/start")) {
+      saveDraftValues(key, edited);
+      if (unreadable) reads = blockDraftReads(key);
+    }
+    return response;
+  });
+  try {
+    open();
+    if (!replay) {
+      await screen.findByLabelText("Text");
+      fireEvent.click(screen.getByRole("button", { name: "Run" }));
+    }
+    await screen.findByText("Generated result text.");
+    expect(starts).toHaveLength(1);
+    expect(starts[0].body).toContain(frozen.text);
+    if (replay) expect(new Headers(starts[0].headers).get("Idempotency-Key")).toBe("original_key");
+    if (unreadable) expect(reads).toHaveBeenCalledWith(key);
+  } finally {
+    reads?.mockRestore();
+  }
+  expect(readProductDraft(key)?.values).toEqual(edited);
+  if (!unreadable) expect(readProductDraft(key)?.run?.input).toEqual(frozen);
+  expect(readPaidStartRecovery(persistence, TEST_PRODUCT_IDS.productId)).toMatchObject({ kind: "accepted", scenarioSessionId: "session_1" });
+});
+
+it("saves deferred paid fields when the start responds and its accepted binding is still unverified", async () => {
+  const { productId } = TEST_PRODUCT_IDS;
+  const key = productDraftKey(productId, definition.messageScope, owner);
+  const recoveryKey = `anytoolai.paid_start.v1.${productId}`;
+  const values = { text: "  Live paid fields  " };
+  const respond = fetcher.getMockImplementation()!;
+  const writes = blockDraftWrites(key, "all");
+  let reads: ReturnType<typeof blockDraftReads> | undefined;
+  fetcher.mockImplementation(async (url, init) => {
+    const response = await respond(url, init);
+    const path = new URL(typeof url === "string" ? url : url instanceof URL ? url.href : url.url).pathname;
+    if (path.endsWith("/start")) {
+      writes.mockRestore();
+      reads = blockDraftReads(recoveryKey);
+    }
+    return response;
+  });
+  try {
+    open();
+    fireEvent.change(await screen.findByLabelText("Text"), { target: { value: values.text } });
+    expect(writes).toHaveBeenCalledWith(key, expect.any(String));
+    expect(readProductDraft(key)).toBeUndefined();
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
+    await screen.findByText("Generated result text.");
+    expect(reads).toHaveBeenCalledWith(recoveryKey);
+    expect(readProductDraft(key)).toEqual({ values });
+    expect(starts).toHaveLength(1);
+  } finally {
+    reads?.mockRestore();
+    writes.mockRestore();
+  }
+  expect(readPaidStartRecovery(getPaidPersistence(createPlatformApiClient())!, productId)).toMatchObject({ kind: "pending" });
+});
+
+it.each(["before", "after"] as const)("keeps the replayed paid session when the first document receives a 429 %s replay acceptance", async (order) => {
+  const { productId } = TEST_PRODUCT_IDS;
+  const persistence = getPaidPersistence(createPlatformApiClient())!;
+  const respond = fetcher.getMockImplementation()!;
+  const release: Array<(response: Response) => void> = [];
+  fetcher.mockImplementation(async (url, init) => {
+    const path = new URL(typeof url === "string" ? url : url instanceof URL ? url.href : url.url).pathname;
+    if (path.endsWith("/start") && starts.length < 2) {
+      starts.push(init!);
+      return new Promise<Response>(resolve => release.push(resolve));
+    }
+    return respond(url, init);
+  });
+  const first = open();
+  fireEvent.change(await screen.findByLabelText("Text"), { target: { value: "Original paid input" } });
+  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  await waitFor(() => expect(starts).toHaveLength(1));
+  fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
+  first.container.remove();
+  const second = open();
+  await waitFor(() => expect(starts).toHaveLength(2));
+  const key = new Headers(starts[0]!.headers).get("Idempotency-Key");
+  expect(key).toBeTruthy();
+  expect(new Headers(starts[1]!.headers).get("Idempotency-Key")).toBe(key);
+  expect(starts[1]!.body).toEqual(starts[0]!.body);
+
+  async function rejectFirst() {
+    second.container.remove();
+    document.body.append(first.container);
+    fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+    await act(async () => { release[0]!(errorResponse(429, "quota_capacity_reserved")); });
+    expect(await within(first.container).findByText("Capacity is temporarily in use. Please try again shortly.")).toBeTruthy();
+    expect(within(first.container).getByLabelText<HTMLTextAreaElement>("Text").disabled).toBe(true);
+  }
+  if (order === "before") await rejectFirst();
+  const afterEarlyRejection = order === "before" ? readPaidStartRecovery(persistence, productId) : undefined;
+  await act(async () => { release[1]!(startResponse()); });
+  await within(second.container).findByText("Generated result text.");
+  if (order === "after") await rejectFirst();
+  if (order === "before") expect(afterEarlyRejection).toMatchObject({ kind: "pending", idempotencyKey: key });
+  expect(readPaidStartRecovery(persistence, productId)).toMatchObject({ kind: "accepted", scenarioSessionId: "session_1" });
+  expect(starts).toHaveLength(2);
+
+  first.unmount();
+  second.unmount();
+  paths.length = 0;
+  open();
+  await screen.findByText("Generated result text.");
+  expect(paths).toContain("/v1/scenario-sessions/session_1");
+  expect(starts).toHaveLength(2);
+});
+
+it("keeps New task after a second document replays and dismisses a pending paid start", async () => {
+  const { productId } = TEST_PRODUCT_IDS;
+  const key = productDraftKey(productId, definition.messageScope, owner);
+  const persistence = getPaidPersistence(createPlatformApiClient())!;
+  const respond = fetcher.getMockImplementation()!;
+  const first = open();
+  fireEvent.change(await screen.findByLabelText("Text"), { target: { value: "First task" } });
+  let release!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => { release = resolve; });
+  fetcher.mockImplementation(async (url, init) => {
+    const response = await respond(url, init);
+    return starts.length === 1 && init === starts[0] ? pending : response;
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  await waitFor(() => expect(starts).toHaveLength(1));
+  fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
+  first.container.remove();
+
+  const second = open();
+  await screen.findByText("Generated result text.");
+  expect(starts).toHaveLength(2);
+  expect(new Headers(starts[1].headers).get("Idempotency-Key")).toBe(new Headers(starts[0].headers).get("Idempotency-Key"));
+  fireEvent.click(screen.getByRole("button", { name: "New task" }));
+  fireEvent.change(textField(), { target: { value: "Replacement" } });
+  expect(readPaidStartRecovery(persistence, productId)).toBeNull();
+  second.unmount();
+  document.body.append(first.container);
+  fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+  release(startResponse());
+  await screen.findByText("Generated result text.");
+  first.unmount();
+
+  paths.length = 0;
+  open();
+  await screen.findByLabelText("Text");
+  expect(readPaidStartRecovery(persistence, productId)).toBeNull();
+  expect(readProductDraft(key)).toEqual({ values: { text: "Replacement" } });
+  expect(textField().value).toBe("Replacement");
+  expect(paths.filter(path => !path.endsWith("runtime-config"))).toEqual([]);
+});
+
 it("keeps the paid draft and selected mode isolated even when another owner's entries remain", () => {
   const key = productDraftKey(TEST_PRODUCT_IDS.productId, definition.messageScope, otherOwner);
   saveDraftValues(key, { text: "Other owner private text" });
@@ -142,6 +311,138 @@ it("clears a paid form and accepted recovery on New task without affecting guest
   expect(textField().value).toBe("");
   expect(paths.some((path) => path.startsWith("/v1/scenario-sessions/"))).toBe(false);
   expect(window.sessionStorage.getItem(guestKey)).toContain("Guest draft survives");
+});
+
+it("keeps a later paid binding and its execution recovery when editing an older page", async () => {
+  const key = productDraftKey(TEST_PRODUCT_IDS.productId, definition.messageScope, owner);
+  const persistence = getPaidPersistence(createPlatformApiClient())!;
+  open();
+  fireEvent.change(await screen.findByLabelText("Text"), { target: { value: "Original paid task" } });
+  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  await screen.findByText("Generated result text.");
+  expect(readProductDraft(key)?.run?.scenarioSessionId).toBe("session_1");
+
+  const run = { scenarioSessionId: "session_2", input: { text: "Later paid task" }, startedAtMs: Date.now() };
+  const accepted = { version: 1, kind: "accepted", owner, ...TEST_PRODUCT_IDS, scenarioSessionId: run.scenarioSessionId } as const;
+  persistPaidStartRecovery(persistence, accepted);
+  saveDraftRun(key, run);
+  const values = { text: "Edited on the earlier page" };
+  fireEvent.change(textField(), { target: { value: values.text } });
+  expect(readProductDraft(key)).toEqual({ values, run });
+  expect(readPaidStartRecovery(persistence, TEST_PRODUCT_IDS.productId)).toEqual(accepted);
+  expect(starts).toHaveLength(1);
+  expect(paths).not.toContain("/v1/scenario-sessions/session_2");
+});
+
+it.each(["same", "owner", "scenario", "session", "pending"])("rechecks a restored paid result before deferred dismissal (%s)", async change => {
+  const { productId } = TEST_PRODUCT_IDS;
+  const key = `anytoolai.paid_start.v1.${productId}`;
+  const accepted = { version: 1, kind: "accepted", owner, ...TEST_PRODUCT_IDS, scenarioSessionId: "session_1" } as const;
+  persistPaidStartRecovery(getPaidPersistence(createPlatformApiClient())!, accepted);
+  const page = open();
+  await screen.findByText("Generated result text.");
+  const removal = blockDraftRemoval(key);
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    expect(removal).toHaveBeenCalledWith(key);
+  } finally {
+    removal.mockRestore();
+  }
+  const replacement = change === "pending"
+    ? { version: 1, kind: "pending", owner, ...TEST_PRODUCT_IDS, idempotencyKey: "later_key",
+      request: { ...TEST_PRODUCT_IDS, frontendId: "web_mirror", input: { text: "Later request" } } }
+    : { ...accepted, owner: change === "owner" ? otherOwner : owner,
+      scenarioId: change === "scenario" ? "test_product.other_v1" : accepted.scenarioId,
+      scenarioSessionId: change === "session" ? "session_2" : accepted.scenarioSessionId };
+  sessionStorage.setItem(key, JSON.stringify(replacement));
+  fireEvent.change(textField(), { target: { value: "Replacement" } });
+  page.unmount();
+  expect(sessionStorage.getItem(key)).toBe(change === "same" ? null : JSON.stringify(replacement));
+  expect(starts).toHaveLength(0);
+});
+
+it.each([
+  { firstSave: "edit", unreadable: false }, { firstSave: "submit", unreadable: false },
+  { firstSave: "edit", unreadable: true }, { firstSave: "submit", unreadable: true },
+])("drops a stale paid run on $firstSave after New task (unreadable=$unreadable)", async ({ firstSave, unreadable }) => {
+  const { productId } = TEST_PRODUCT_IDS;
+  const key = productDraftKey(productId, definition.messageScope, owner);
+  const persistence = getPaidPersistence(createPlatformApiClient())!;
+  const isolated = [undefined, otherOwner].map(scope => productDraftKey(productId, definition.messageScope, scope));
+  for (const otherKey of isolated) saveDraftValues(otherKey, { text: "Unrelated draft" });
+  const page = open();
+  fireEvent.change(await screen.findByLabelText("Text"), { target: { value: "Original paid task" } });
+  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  await screen.findByText("Generated result text.");
+  expect(readProductDraft(key)?.run?.scenarioSessionId).toBe("session_1");
+  if (unreadable) {
+    fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
+    saveDraftRun(key, { scenarioSessionId: "other_document", input: { text: "Later paid task" } });
+    fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+  }
+  const saved = readProductDraft(key);
+  const reads = unreadable ? blockDraftReads(key) : undefined;
+  const removal = blockDraftRemoval(key, `anytoolai.paid_start.v1.${productId}`);
+  const resetWrites = blockDraftWrites(key, "all");
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    expect(removal.mock.calls.filter(([item]) => item === key)).toHaveLength(1);
+    expect(resetWrites).toHaveBeenCalledWith(key, expect.any(String));
+    expect(textField().value).toBe("");
+    if (reads) expect(reads).toHaveBeenCalledWith(key);
+  } finally {
+    resetWrites.mockRestore();
+    reads?.mockRestore();
+    removal.mockRestore();
+  }
+  expect(readProductDraft(key)).toEqual(saved);
+  const values = { text: "  Replacement paid task  " };
+  const writes = firstSave === "submit" ? blockDraftWrites(key, "all") : undefined;
+  try {
+    fireEvent.change(textField(), { target: { value: values.text } });
+    expect(textField().value).toBe(values.text);
+    expect(readProductDraft(key)).toEqual(writes ? saved : { values });
+  } finally {
+    writes?.mockRestore();
+  }
+
+  if (firstSave === "edit") {
+    page.unmount();
+    paths.length = 0;
+    open();
+    await screen.findByLabelText("Text");
+    expect(textField().value).toBe(values.text);
+    expect(paths.filter(path => !path.endsWith("runtime-config"))).toEqual([]);
+    expect(starts).toHaveLength(1);
+  }
+
+  const next = { scenario_session_id: "session_2", result_artifact_id: "result_2" };
+  let accept!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => { accept = resolve; });
+  const respond = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation(async (url, init) => {
+    const path = new URL(typeof url === "string" ? url : url instanceof URL ? url.href : url.url).pathname;
+    if (path.endsWith("/start")) { starts.push(init!); return pending; }
+    if (path === "/v1/scenario-sessions/session_2") return sessionResponse({ ...next, scenario_id: TEST_PRODUCT_IDS.scenarioId });
+    if (path === "/v1/results/result_2") return resultResponse(TEST_PRODUCT_IDS, { ...next, output: { text: "Replacement result." } });
+    return respond(url, init);
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  try {
+    await waitFor(() => expect(starts).toHaveLength(2));
+    expect(readProductDraft(key)).toEqual({ values });
+    const idempotencyKey = new Headers(starts[1].headers).get("Idempotency-Key");
+    expect(idempotencyKey).not.toBe(new Headers(starts[0].headers).get("Idempotency-Key"));
+    expect(readPaidStartRecovery(persistence, productId)).toMatchObject({
+      kind: "pending", owner, idempotencyKey, request: { input: values },
+    });
+  } finally {
+    accept(startResponse({ scenario_session_id: next.scenario_session_id }));
+  }
+  await screen.findByText("Replacement result.");
+  expect(readProductDraft(key)).toMatchObject({ values, run: { scenarioSessionId: "session_2", input: values } });
+  expect(readPaidStartRecovery(persistence, productId)).toMatchObject({ kind: "accepted", owner, scenarioSessionId: "session_2" });
+  for (const otherKey of isolated) expect(readProductDraft(otherKey)).toEqual({ values: { text: "Unrelated draft" } });
 });
 
 it("restores own form after completed paid run and reload", async () => {
@@ -350,4 +651,41 @@ it.each(["started", "running", "waiting_for_user"] as const)("keeps accepted %s 
   await waitFor(() => expect(screen.getByRole<HTMLInputElement>("radio", { name: "First" }).checked).toBe(true));
   expect(readProductDraftScenario(TEST_PRODUCT_IDS.productId, owner)).toBe("test_product.other_v1");
   expect(starts).toHaveLength(0);
+});
+
+it.each(["edit", "pagehide", "unmount", "mode switch"])("paid rejection still blocked on mode unmount, storage recovers at second mode %s", async trigger => {
+  const { productId } = TEST_PRODUCT_IDS;
+  const modes = [
+    { id: "first", label: "First", definition },
+    { id: "second", label: "Second", definition: { ...definition, scenarioId: "test_product.other_v1", messageScope: "other" } },
+  ] as const;
+  const client = createPlatformApiClient();
+  const saved = () => readPaidStartRecovery(getPaidPersistence(client)!, productId);
+  const respond = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation(async (url, init) => {
+    const path = new URL(typeof url === "string" ? url : url instanceof URL ? url.href : url.url).pathname;
+    if (path.endsWith("/start") && starts.length === 0) { starts.push(init!); return errorResponse(429, "quota_capacity_reserved"); }
+    return respond(url, init);
+  });
+  const page = render(<MultiModeProduct client={client} modes={modes} legend="Mode" name="mode" retainModeInputsForVisit />);
+  const removal = blockDraftRemoval(`anytoolai.paid_start.v1.${productId}`);
+  try {
+    fireEvent.change(await screen.findByLabelText("Text"), { target: { value: "Original paid input" } });
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
+    await screen.findByText("Capacity is temporarily in use. Please try again shortly.");
+    expect(saved()?.kind).toBe("pending");
+    if (trigger === "mode switch") removal.mockRestore();
+    fireEvent.click(screen.getByRole("radio", { name: "Second" }));
+    await screen.findByLabelText("Text");
+    expect(textField().value).toBe("");
+  } finally { removal.mockRestore(); }
+  if (trigger === "edit") fireEvent.change(textField(), { target: { value: "Newer input in other mode" }});
+  if (trigger === "pagehide") fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
+  if (trigger === "unmount") page.unmount();
+  expect(saved()).toBeNull();
+  page.unmount();
+  render(<MultiModeProduct client={client} modes={modes} legend="Mode" name="mode" retainModeInputsForVisit />);
+  await screen.findByLabelText("Text");
+  await act(async () => {});
+  expect(starts).toHaveLength(1);
 });

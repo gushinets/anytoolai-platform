@@ -7,9 +7,9 @@
 import { StrictMode } from "react";
 import type { PlatformApiClient } from "@anytoolai/ce-kit";
 import { useAttachSession, readAttachSessionId } from "../src/products/runtime/attachSession";
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readProductDraftScenario, saveProductDraftScenario } from "../src/products/runtime/draftStorage";
+import { productDraftKey, readProductDraft, readProductDraftScenario, saveDraftRun, saveProductDraftScenario } from "../src/products/runtime/draftStorage";
 import { ProductRunPage } from "../src/products/runtime/ProductRunPage";
 import type { ProductDefinition, ProductRunEvent } from "../src/products/runtime/productDefinition";
 import {
@@ -33,6 +33,7 @@ import {
   startResponse,
 } from "./fixtures/platformResponses";
 import { CLIENT_UPDATE_WRITER_MESSAGES } from "../src/products/clientUpdateWriter/messages";
+import { blockDraftRemoval, blockDraftWrites, expectNoRunRequests } from "./support/draftRecovery";
 import { makeRender } from "./support/renderWithI18n";
 import { expectDataProcessingNotice } from "./support/expectDataProcessingNotice";
 import { simulateBrowserTranslation } from "@anytoolai/shared-ui/test/support/simulateBrowserTranslation";
@@ -641,16 +642,7 @@ describe("Client Update Writer product definitions", () => {
 // test, since ProductRunPage caches it per (client, productId): a mode switch reuses this same
 // response rather than fetching a fresh, mode-specific one.
 function fullRuntimeConfigResponse(ids: (typeof MODE_IDS)[keyof typeof MODE_IDS]) {
-  return runtimeConfigResponse(ids, {
-    scenario_ids: Object.values(MODE_IDS).map((modeIds) => modeIds.scenarioId),
-    scenarios: Object.values(MODE_IDS).map((modeIds) => ({
-      scenario_id: modeIds.scenarioId,
-      version: 1,
-      allowed_next_actions: ["copy_result"],
-      input_renderer_hint: { renderer: "json_schema", schema_ref: `${modeIds.productId}.input_v1`, schema_version: 1 },
-      output_renderer_hint: { renderer: "json_schema", schema_ref: `${modeIds.productId}.output_v1`, schema_version: 1 },
-    })),
-  });
+  return runtimeConfigResponse({ ...ids, scenarioIds: Object.values(MODE_IDS).map(mode => mode.scenarioId) });
 }
 
 describe("ClientUpdateWriterProduct (mode switcher)", () => {
@@ -1223,12 +1215,16 @@ describe.each(MODE_SCENARIOS)("Client Update Writer $mode draft recovery", (scen
     await selectAndFill();
     fireEvent.click(screen.getByRole("button", { name: scenario.submit }));
     await screen.findByText("Saved own result.");
+    const key = productDraftKey(scenario.ids.productId, scenario.mode);
+    const accepted = readProductDraft(key)?.run;
+    expect(accepted?.startedAtMs).toEqual(expect.any(Number));
     if (edited) fireEvent.change(screen.getByLabelText(scenario.edited[0]), { target: { value: scenario.edited[1] } });
     cleanup();
     const second = makeClient(recoveryRoutes());
     render(<ClientUpdateWriterProduct client={second.client} />);
     await screen.findByText("Saved own result.");
     await expectRestoredFields(edited);
+    expect(readProductDraft(key)?.run).toEqual(accepted);
     expect(screen.getByRole("button", { name: scenario.regenerate })).toBeTruthy();
     expect(screen.queryByText("Created from previous details") !== null).toBe(edited);
     expect(second.calls.some((call) => call.key.endsWith("/start"))).toBe(false);
@@ -1495,21 +1491,107 @@ it.each(["healthy", "remove", "remove and write"] as const)("New task clears onl
     fireEvent.click(screen.getByRole("radio", { name: "Reply Draft" }));
     await screen.findByLabelText("Client message");
     fireEvent.click(screen.getByRole("radio", { name: "Update" }));
-    if (failure === "remove and write") {
-      await screen.findByLabelText("Progress notes");
-      expect(screen.queryByText("New result.")).toBeNull();
-      expect((screen.getByLabelText("Progress notes") as HTMLTextAreaElement).value).toBe("New note");
-      expect(made.calls.filter((call) => call.key === "GET /v1/scenario-sessions/session_2")).toHaveLength(1);
-    } else {
-      await screen.findByText("New result.");
-      expect(made.calls.filter((call) => call.key === "GET /v1/scenario-sessions/session_2")).toHaveLength(2);
-    }
+    await screen.findByText("New result.");
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Progress notes").value).toBe("New note");
+    expect(made.calls.filter((call) => call.key === "GET /v1/scenario-sessions/session_2")).toHaveLength(2);
     expect(made.calls.filter((call) => call.key === r.SESSION)).toHaveLength(1);
     expect(made.calls.filter((call) => call.key.endsWith("/start"))).toHaveLength(2);
   } finally {
     removal?.mockRestore();
     write?.mockRestore();
   }
+});
+
+const updateKey = productDraftKey(MODE_IDS.update.productId, "update");
+
+async function editAndReloadUpdate(tone: string) {
+  const progressNotes = "  Corrected progress notes  ";
+  fireEvent.change(screen.getByLabelText("Progress notes"), { target: { value: progressNotes } });
+  expect(readProductDraft(updateKey)).toEqual({ values: { progressNotes, tone } });
+  cleanup();
+  const next = makeClient({
+    ...bootAndHappyPathRoutes(MODE_IDS.update, { text: "Retired result." }).queues,
+    [routesFor(MODE_IDS.update).RUNTIME_CONFIG]: [fullRuntimeConfigResponse(MODE_IDS.update)],
+  });
+  render(<ClientUpdateWriterProduct client={next.client} />);
+  expect((await screen.findByLabelText<HTMLTextAreaElement>("Progress notes")).value).toBe(progressNotes);
+  await act(async () => {});
+  expect(screen.getByRole<HTMLInputElement>("radio", { name: "Update" }).checked).toBe(true);
+  expect(screen.getByRole<HTMLInputElement>("radio", { name: tone }).checked).toBe(true);
+  expect(screen.queryByText("Something went wrong writing your update. Please try again.")).toBeNull();
+  expect(screen.queryByText("Retired result.")).toBeNull();
+  expect(screen.queryByText("Created from previous details")).toBeNull();
+  expectNoRunRequests(next.calls);
+}
+
+it("resumes a later run saved while a reset mode is unmounted", async () => {
+  const ids = MODE_IDS.update;
+  const r = routesFor(ids);
+  const next = { scenario_session_id: "session_2", scenario_id: ids.scenarioId, result_artifact_id: "result_2" };
+  const made = makeClient({
+    ...bootAndHappyPathRoutes(ids, { text: "Former update." }).queues,
+    [r.RUNTIME_CONFIG]: [fullRuntimeConfigResponse(ids)],
+    [r.QUOTA]: Array.from({ length: 8 }, () => quotaResponse(ids)),
+    "GET /v1/scenario-sessions/session_2": [sessionResponse(next)],
+    "GET /v1/results/result_2": [resultResponse(ids, { ...next, output: { text: "Later update." } })],
+  });
+  render(<ClientUpdateWriterProduct client={made.client} />);
+  fireEvent.change(await screen.findByLabelText("Progress notes"), { target: { value: "Former note" } });
+  fireEvent.click(screen.getByRole("button", { name: "Write update" }));
+  await screen.findByText("Former update.");
+  fireEvent.click(screen.getByRole("button", { name: "New task" }));
+  fireEvent.click(screen.getByRole("radio", { name: "Reply Draft" }));
+  await screen.findByLabelText("Client message");
+
+  const run = { scenarioSessionId: "session_2", input: { progressNotes: "Later note", tone: "neutral" } };
+  saveDraftRun(updateKey, run);
+  fireEvent.click(screen.getByRole("radio", { name: "Update" }));
+  await screen.findByText("Later update.");
+  expect(screen.getByLabelText<HTMLTextAreaElement>("Progress notes").value).toBe("");
+  fireEvent.change(screen.getByLabelText("Progress notes"), { target: { value: "Edited note" } });
+  expect(readProductDraft(updateKey)?.run).toEqual(run);
+  expect(made.calls.filter(call => call.key === r.SESSION)).toHaveLength(1);
+  expect(made.calls.filter(call => call.key === r.START)).toHaveLength(1);
+});
+
+it("keeps a sibling run through a failed reset, mode round trip, edit and reload", async () => {
+  const ids = MODE_IDS.update;
+  const r = routesFor(ids);
+  const siblingKey = productDraftKey(ids.productId, "reply_draft");
+  const values = { clientMessage: "When is delivery?", replyGoal: "Confirm Friday.", tone: "firm" };
+  const sibling = { v: 1, values, run: { scenarioSessionId: "reply_session", input: values } };
+  window.sessionStorage.setItem(siblingKey, JSON.stringify(sibling));
+  const reply = { scenario_session_id: "reply_session", scenario_id: MODE_IDS.reply_draft.scenarioId, result_artifact_id: "reply_result" };
+  const first = makeClient({
+    ...bootAndHappyPathRoutes(ids, { text: "Original update." }).queues,
+    [r.RUNTIME_CONFIG]: [fullRuntimeConfigResponse(ids)],
+    [r.QUOTA]: Array.from({ length: 8 }, () => quotaResponse(ids)),
+    "GET /v1/scenario-sessions/reply_session": [sessionResponse(reply)],
+    "GET /v1/results/reply_result": [resultResponse(MODE_IDS.reply_draft, { ...reply, output: { text: "Saved reply." } })],
+  });
+  render(<ClientUpdateWriterProduct client={first.client} />);
+  fireEvent.change(await screen.findByLabelText("Progress notes"), { target: { value: "Former note" } });
+  fireEvent.click(screen.getByRole("button", { name: "Write update" }));
+  await screen.findByText("Original update.");
+  const removal = blockDraftRemoval(updateKey);
+  const writes = blockDraftWrites(updateKey, "all");
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    expect(readProductDraft(updateKey)?.run?.scenarioSessionId).toBe("session_1");
+  } finally {
+    writes.mockRestore();
+    removal.mockRestore();
+  }
+  fireEvent.click(screen.getByRole("radio", { name: "Reply Draft" }));
+  await screen.findByText("Saved reply.");
+  expect(screen.getByLabelText<HTMLTextAreaElement>("Client message").value).toBe(values.clientMessage);
+  expect(screen.getByRole<HTMLInputElement>("radio", { name: "firm" }).checked).toBe(true);
+  fireEvent.click(screen.getByRole("radio", { name: "Update" }));
+  expect((await screen.findByLabelText<HTMLTextAreaElement>("Progress notes")).value).toBe("");
+  expect(first.calls.filter(call => call.key === r.SESSION)).toHaveLength(1);
+  await editAndReloadUpdate("neutral");
+  expect(JSON.parse(window.sessionStorage.getItem(siblingKey)!)).toEqual(sibling);
+  expect(readProductDraftScenario(ids.productId)).toBe(ids.scenarioId);
 });
 
 it.each([
@@ -1533,10 +1615,13 @@ it.each([
   fireEvent.click(screen.getByRole("button", { name: "Write update" }));
   await waitFor(() => expect(made.calls.filter((call) => call.key === r.SESSION)).toHaveLength(1));
   // With values present, clearing only the run rewrites the draft rather than removing its key.
-  const storage = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("Storage blocked"); });
+  expect(readProductDraft(updateKey)?.run?.scenarioSessionId).toBe("session_1");
+  const storage = blockDraftWrites(updateKey, "values-only");
   try {
     made.resolveCall(r.SESSION, 0, session());
     await screen.findByText("Something went wrong writing your update. Please try again.");
+    expect(storage.mock.calls.filter(([key]) => key === updateKey)).toHaveLength(1);
+    expect(readProductDraft(updateKey)?.run?.scenarioSessionId).toBe("session_1");
     fireEvent.click(screen.getByRole("radio", { name: "Reply Draft" }));
     await screen.findByLabelText("Client message");
     fireEvent.click(screen.getByRole("radio", { name: "Update" }));
@@ -1547,6 +1632,7 @@ it.each([
   } finally {
     storage.mockRestore();
   }
+  await editAndReloadUpdate("warm");
 });
 
 it.each(["missing session", "invalid input"] as const)("retires a saved run with %s despite failed storage cleanup", async (kind) => {
@@ -1562,7 +1648,7 @@ it.each(["missing session", "invalid input"] as const)("retires a saved run with
     [r.QUOTA]: Array.from({ length: 8 }, () => quotaResponse(ids)),
     [r.SESSION]: [errorResponse(404, "scenario_session_not_found")],
   });
-  const storage = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => { throw new Error("Removal blocked"); });
+  const storage = blockDraftWrites(key, "all");
   try {
     render(<ClientUpdateWriterProduct client={made.client} />);
     await screen.findByLabelText("Progress notes");
@@ -1577,9 +1663,14 @@ it.each(["missing session", "invalid input"] as const)("retires a saved run with
   } finally {
     storage.mockRestore();
   }
+  expect(readProductDraft(key)?.run?.scenarioSessionId).toBe("session_1");
+  await editAndReloadUpdate("neutral");
 });
 
-it.each([false, true])("a failed attachment retires only its own saved identity (matching=%s)", async (matching) => {
+it.each([
+  { matching: true, edit: false }, { matching: false, edit: false },
+  { matching: true, edit: true }, { matching: false, edit: true },
+])("a failed attachment retires only its own saved identity (matching=$matching, edit=$edit)", async ({ matching, edit }) => {
   const ids = MODE_IDS.update;
   const r = routesFor(ids);
   const key = "anytoolai.product_draft.client_update_writer.update";
@@ -1606,10 +1697,15 @@ it.each([false, true])("a failed attachment retires only its own saved identity 
   } finally {
     storage.mockRestore();
   }
+  const edited = "Revised after the attachment failed";
+  if (edit) {
+    fireEvent.change(screen.getByLabelText("Progress notes"), { target: { value: edited } });
+    expect(readProductDraft(key)?.run).toEqual(matching ? undefined : { scenarioSessionId: "session_1", input: values });
+  }
   fireEvent.click(screen.getByRole("radio", { name: "Reply Draft" }));
   await screen.findByLabelText("Client message");
   fireEvent.click(screen.getByRole("radio", { name: "Update" }));
-  expect((await screen.findByLabelText("Progress notes") as HTMLTextAreaElement).value).toBe(values.progressNotes);
+  expect((await screen.findByLabelText("Progress notes") as HTMLTextAreaElement).value).toBe(edit ? edited : values.progressNotes);
   if (!matching) await screen.findByText("Saved own result.");
   expect(made.calls.filter((call) => call.key === "GET /v1/scenario-sessions/attached")).toHaveLength(2);
   expect(made.calls.filter((call) => call.key === r.SESSION)).toHaveLength(matching ? 0 : 1);

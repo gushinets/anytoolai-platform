@@ -16,6 +16,7 @@ import { handoffPreviewPayload } from "@anytoolai/ce-kit/test/handoffs/fixtures"
 import { testProductDefinition, TEST_PRODUCT_MESSAGES_EN } from "./fixtures/testProductDefinition";
 import { errorResponse, resultResponse, runtimeConfigResponse, sessionResponse, startResponse } from "./fixtures/platformResponses";
 import { englishForAllLocales, makeRender } from "./support/renderWithI18n";
+import { blockDraftRemoval } from "./support/draftRecovery";
 
 import { ProposalAIProduct, proposalAiDefinition } from "../src/products/proposalAi/ProposalAIProduct";
 import { PROPOSAL_AI_MESSAGES } from "../src/products/proposalAi/messages";
@@ -305,7 +306,10 @@ it("retries a restored uncertain request without validating an empty product for
   expect(parseBody(starts[0].body)).toMatchObject({ input: { text: "frozen private input" } });
 });
 
-it.each([false, true])("retries a definitely rejected paid start with a new key only for edited input (%s)", async (edited) => {
+it.each([
+  { edited: true, blocked: false }, { edited: true, blocked: true },
+  { edited: false, blocked: false }, { edited: false, blocked: true },
+])("retries a rejected start with a new key only for edits (edited=$edited, blocked=$blocked)", async ({ edited, blocked }) => {
   routeFetch();
   const routed = fetcher.getMockImplementation()!;
   let rejected: RequestInit | undefined;
@@ -314,19 +318,87 @@ it.each([false, true])("retries a definitely rejected paid start with a new key 
     if (path.endsWith("/start") && !rejected) { rejected = init!; return errorResponse(429, "quota_capacity_reserved"); }
     return routed(url, init);
   });
-  render(<ProductRunPage client={createPlatformApiClient()} definition={{ ...testProductDefinition, ...ids }} />);
+  const client = createPlatformApiClient();
+  const saved = () => readPaidStartRecovery(getPaidPersistence(client)!, ids.productId);
+  const page = render(<ProductRunPage client={client} definition={{ ...testProductDefinition, ...ids }} />);
   fireEvent.change(await screen.findByLabelText("Text"), { target: { value: "Original input" } });
-  fireEvent.click(screen.getByRole("button", { name: "Run" }));
-  await screen.findByText("Capacity is temporarily in use. Please try again shortly.");
-  // A definite rejection has no reservation; another mode or a reload may start new work.
-  expect(readPaidStartRecovery(getPaidPersistence(createPlatformApiClient())!, ids.productId)).toBeNull();
-  if (edited) fireEvent.change(screen.getByLabelText("Text"), { target: { value: "Edited input" } });
+  const removal = blocked ? blockDraftRemoval(`anytoolai.paid_start.v1.${ids.productId}`) : undefined;
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
+    await screen.findByText("Capacity is temporarily in use. Please try again shortly.");
+    if (blocked) expect(saved()?.kind).toBe("pending");
+    else expect(saved()).toBeNull();
+  } finally { removal?.mockRestore(); }
+  if (edited) {
+    fireEvent.change(screen.getByLabelText("Text"), { target: { value: "Edited input" } });
+    expect(saved()).toBeNull();
+  }
   fireEvent.click(screen.getByRole("button", { name: "Run" }));
   await screen.findByText("Generated result text.");
   const originalKey = new Headers(rejected?.headers).get("Idempotency-Key");
   const retryKey = new Headers(starts[0].headers).get("Idempotency-Key");
   expect(retryKey === originalKey).toBe(!edited);
   expect(parseBody(starts[0].body)).toMatchObject({ input: { text: edited ? "Edited input" : "Original input" } });
+  page.unmount();
+  expect(saved()).toMatchObject({ kind: "accepted", scenarioSessionId: "session_1" });
+});
+
+it.each([true, false])("retries deferred rejection deletion at page exit (still blocked: %s)", async stillBlocked => {
+  routeFetch(ids.scenarioId, () => errorResponse(429, "quota_capacity_reserved"));
+  const removal = blockDraftRemoval(`anytoolai.paid_start.v1.${ids.productId}`);
+  const client = await submitPaidStart();
+  await screen.findByText("Capacity is temporarily in use. Please try again shortly.");
+  const saved = () => readPaidStartRecovery(getPaidPersistence(client)!, ids.productId);
+  const previous = saved();
+  expect(previous?.kind).toBe("pending");
+  if (!stillBlocked) removal.mockRestore();
+  fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
+  if (stillBlocked) removal.mockRestore();
+  fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+  expect(saved()).toEqual(stillBlocked ? previous : null);
+  const field = screen.getByLabelText<HTMLTextAreaElement>("Text");
+  expect(field.disabled).toBe(stillBlocked);
+  fireEvent.change(field, { target: { value: "Edited input" } });
+  expect(saved()).toEqual(stillBlocked ? previous : null);
+  expect(starts).toHaveLength(1);
+});
+
+it.each([true, false])("only releases a rejected unverified write that stayed in this document (page exit: %s)", async leftPage => {
+  routeFetch(ids.scenarioId, () => errorResponse(429, "quota_capacity_reserved"));
+  const key = `anytoolai.paid_start.v1.${ids.productId}`;
+  const get = Storage.prototype.getItem;
+  const set = Storage.prototype.setItem;
+  let failVerification = false;
+  const read = vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, item) {
+    if (this === sessionStorage && item === key && failVerification) throw new Error("Verification failed");
+    return get.call(this, item);
+  });
+  const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, item, value) {
+    set.call(this, item, value);
+    if (this === sessionStorage && item === key) failVerification = true;
+  });
+  const client = await submitPaidStart();
+  try {
+    await screen.findByText("Browser storage is unavailable. Enable it and retry the same request.");
+    expect(starts).toHaveLength(0);
+  } finally {
+    read.mockRestore();
+    write.mockRestore();
+  }
+  const saved = () => readPaidStartRecovery(getPaidPersistence(client)!, ids.productId);
+  const pending = saved();
+  if (pending?.kind !== "pending") throw new Error("Pending write expected");
+  if (leftPage) {
+    fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
+    fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByText("Capacity is temporarily in use. Please try again shortly.");
+  expect(starts).toHaveLength(1);
+  expect(new Headers(starts[0].headers).get("Idempotency-Key")).toBe(pending.idempotencyKey);
+  expect(parseBody(starts[0].body)).toMatchObject({ input: pending.request.input });
+  expect(saved()).toEqual(leftPage ? pending : null);
+  expect(screen.getByLabelText<HTMLTextAreaElement>("Text").disabled).toBe(leftPage);
 });
 
 it("keeps an uncertain paid key when a later attempt gets a definite capacity rejection", async () => {
@@ -766,4 +838,53 @@ it.each(["fresh", "accepted", "pending", "pending-newer-draft"] as const)("compl
   expect(starts).toHaveLength(startsBefore + 1);
   expect(new Headers(starts.at(-1)!.headers).get("Idempotency-Key")).not.toBe(rejectedKey);
   expect(parseBody(starts.at(-1)!.body)).toMatchObject({ input: proposalAiDefinition.toInput(corrected), guest_id: null });
+});
+
+it.each(["Edited input", "", "Original input"])("blocked capacity removal then edit %s followed by pagehide → Retry replays only the original key", async edited => {
+  routeFetch(ids.scenarioId, () => starts.length === 1 ? errorResponse(429, "quota_capacity_reserved") : startResponse());
+  const removal = blockDraftRemoval(`anytoolai.paid_start.v1.${ids.productId}`);
+  const client = await submitPaidStart();
+  await screen.findByText("Capacity is temporarily in use. Please try again shortly.");
+  const field = screen.getByLabelText<HTMLTextAreaElement>("Text");
+  expect(field.disabled).toBe(false);
+  fireEvent.change(field, { target: { value: edited } });
+  expect(field.value).toBe(edited);
+  const saved = () => readPaidStartRecovery(getPaidPersistence(client)!, ids.productId);
+  const previous = saved();
+  expect(previous?.kind).toBe("pending");
+  fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
+  removal.mockRestore();
+  fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+  expect(saved()).toEqual(previous);
+  expect(field.disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Run" }).disabled).toBe(true);
+  const retry = screen.getByRole<HTMLButtonElement>("button", { name: "Try again" });
+  expect(retry.disabled).toBe(false);
+  await act(async () => { fireEvent.click(retry); });
+  expect(starts).toHaveLength(2);
+  expect(starts[1].body).toEqual(starts[0].body);
+  expect(new Headers(starts[1].headers).get("Idempotency-Key")).toBe(new Headers(starts[0].headers).get("Idempotency-Key"));
+  await screen.findByText("Generated result text.");
+});
+it("silent failed removal on definite 429 may not let a stale request reclaim a dismissed session", async () => {
+  routeFetch(ids.scenarioId, () => starts.length === 1 ? errorResponse(429, "quota_capacity_reserved") : startResponse());
+  const key = `anytoolai.paid_start.v1.${ids.productId}`;
+  const base = Storage.prototype.removeItem;
+  const removal = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (this: Storage, item) {
+    if (this === sessionStorage && item === key) return;
+    return base.call(this, item);
+  });
+  const client = await submitPaidStart();
+  await screen.findByText("Capacity is temporarily in use. Please try again shortly.");
+  const saved = () => readPaidStartRecovery(getPaidPersistence(client)!, ids.productId);
+  expect(saved()?.kind).toBe("pending");
+  fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
+  removal.mockRestore();
+  expect(saved()?.kind).toBe("pending");
+  // Another document has since recovered the request, seen the result and cleared it.
+  window.sessionStorage.removeItem(key);
+  fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Try again" })); });
+  expect(starts).toHaveLength(1);
+  expect(saved()).toBeNull();
 });

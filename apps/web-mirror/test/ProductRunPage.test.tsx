@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { Component, StrictMode, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProductRunPage, type ProductRunPageProps } from "../src/products/runtime/ProductRunPage";
+import { readProductDraft } from "../src/products/runtime/draftStorage";
 import type { ProductRunEvent } from "../src/products/runtime/productDefinition";
 import {
   RESULT_TEXT,
@@ -31,6 +32,7 @@ import {
   type TestProductValues,
 } from "./fixtures/testProductDefinition";
 import { englishForAllLocales, makeRender } from "./support/renderWithI18n";
+import { blockDraftReads, expectNoRunRequests } from "./support/draftRecovery";
 const render = makeRender(englishForAllLocales(TEST_PRODUCT_MESSAGES_EN));
 
 
@@ -2319,6 +2321,21 @@ describe("opt-in draft recovery", () => {
     expect(window.sessionStorage.getItem(key)).toBe(stored);
   });
 
+  it("loads unsent fields after a transient v1 read failure", async () => {
+    const values = { text: "  Unsent draft  " };
+    window.sessionStorage.setItem(key, JSON.stringify({ v: 1, values }));
+    const reads = blockDraftReads(key, 1);
+    try {
+      const routed = makeClient(bootRoutes());
+      render(<ProductRunPage definition={definition} client={routed.client} />);
+      expect((await screen.findByLabelText<HTMLTextAreaElement>("Text")).value).toBe(values.text);
+      expect(reads.mock.results.filter(result => result.type === "throw")).toHaveLength(1);
+      expectNoRunRequests(routed.calls);
+    } finally {
+      reads.mockRestore();
+    }
+  });
+
   it("resumes only once under StrictMode and derives completion identity from the session", async () => {
     seed();
     const routed = makeClient(happyPathRoutes());
@@ -2359,7 +2376,10 @@ describe("opt-in draft recovery", () => {
     const routed = makeClient({ ...bootRoutes(), [ROUTES.SESSION]: [sessionResponse({ status })] });
     render(<ProductRunPage definition={definition} client={routed.client} />);
     expect(await screen.findByText(RUN_FAILED)).toBeTruthy();
-    expect(JSON.parse(window.sessionStorage.getItem(key)!)).toEqual({ v: 1, values: { text: "Stored draft" } });
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Text").value).toBe("Stored draft");
+    expect(readProductDraft(key)).toEqual({ values: { text: "Stored draft" } });
+    expect(routed.calls.filter(call => call.key === ROUTES.SESSION || call.key === ROUTES.START || call.key === ROUTES.RESULT)
+      .map(call => call.key)).toEqual([ROUTES.SESSION]);
   });
 
   it("retains the accepted run across a transient result fetch failure and retries only that artifact", async () => {

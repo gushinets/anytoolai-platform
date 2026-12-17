@@ -9,11 +9,12 @@ import { HANDOFF_MESSAGES } from "../src/components/handoffMessages";
 import { createPlatformApiClient } from "../src/lib/apiClient";
 import { getPaidPersistence, installPortalSession, requirePortalAuthorization } from "../src/lib/portalSession";
 import { productDraftKey, readProductDraft, saveDraftValues, saveProductDraftScenario } from "../src/products/runtime/draftStorage";
-import { chooseAttachSession, readAttachSessionId } from "../src/products/runtime/attachSession";
+import { chooseAttachSession, readAttachSessionId, rememberAttachSession } from "../src/products/runtime/attachSession";
 import { proposalAiDefinition } from "../src/products/proposalAi/ProposalAIProduct";
 import { updateDefinition, replyDraftDefinition, prepaidRequestDefinition } from "../src/products/clientUpdateWriter/ClientUpdateWriterProduct";
 import { errorResponse, resultResponse, runtimeConfigResponse, sessionResponse, startResponse } from "./fixtures/platformResponses";
 import { makeRender } from "./support/renderWithI18n";
+import { blockDraftReads, blockDraftRemoval, blockDraftWrites } from "./support/draftRecovery";
 
 const routerPush = vi.hoisted(() => vi.fn());
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: routerPush }), notFound: () => { throw new Error("not found"); } }));
@@ -153,6 +154,31 @@ it.each([false, true])("explicit C survives reload over completed recovery A (sc
   expect(readPaidStartRecovery(recovery(), productId)).toMatchObject({ scenarioSessionId: "A" });
   page.unmount(); open();
   await screen.findByText("Result C");
+  expect(starts).toHaveLength(0);
+});
+
+it.each(["before reset", "before edit", "background handoff"])("keeps a later attachment after New task (%s)", async change => {
+  const page = open(`?session=A&scenario=${scenarioId}`);
+  await screen.findByText("Result A");
+  const chooseLater = () => chooseAttachSession(productId, "C", "2026-11-13T00:00:00Z");
+  if (change === "before reset") chooseLater();
+  const key = `anytoolai.attach_session.${productId}`;
+  const fault = change === "background handoff" ? blockDraftReads(key) : blockDraftRemoval(key);
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    if (change !== "before reset") expect(fault).toHaveBeenCalledWith(key);
+  } finally {
+    fault.mockRestore();
+  }
+  if (change === "before edit") chooseLater();
+  if (change === "background handoff") rememberAttachSession(productId, "C", "2026-11-13T00:00:00Z");
+  fireEvent.change(screen.getByLabelText("Progress notes"), { target: { value: "Replacement" } });
+  page.unmount();
+  expect(readAttachSessionId(productId)).toBe("C");
+  sessions.length = 0;
+  open();
+  await screen.findByText("Result C");
+  expect(sessions).not.toContain("A");
   expect(starts).toHaveLength(0);
 });
 
@@ -361,6 +387,68 @@ it.each(["pending", "accepted", "storage-refused"])("a new %s start leaves an un
   expect(new Set(starts.map((start) => start.body)).size).toBe(1);
 });
 
+it.each([
+  { selectionBlocked: false, startBlocked: false, initialReadFailures: 0 },
+  { selectionBlocked: true, startBlocked: false, initialReadFailures: 0 },
+  { selectionBlocked: true, startBlocked: true, initialReadFailures: 0 },
+  { selectionBlocked: false, startBlocked: false, initialReadFailures: 1 },
+  { selectionBlocked: false, startBlocked: false, initialReadFailures: 2 },
+  { selectionBlocked: true, startBlocked: false, initialReadFailures: 2 },
+])("recovers after opening C over a saved D (initial read failures=$initialReadFailures, selection write fails=$selectionBlocked, start write fails=$startBlocked)", async ({
+  initialReadFailures, selectionBlocked, startBlocked,
+}) => {
+  expect(chooseAttachSession(productId, "D", "2026-11-13T00:00:00Z")).toBe(true);
+  const key = `anytoolai.attach_session.${productId}`;
+  const fault = selectionBlocked ? blockDraftWrites(key, "all") : undefined;
+  const reads = blockDraftReads(key, initialReadFailures, raw => raw?.includes('"active":"D"') === true);
+  const page = open("?session=C");
+  try {
+    await screen.findByText("Result C");
+    expect(reads.mock.results.filter(result => result.type === "throw")).toHaveLength(initialReadFailures);
+    if (fault) expect(fault.mock.calls.some(([item]) => item === key)).toBe(true);
+    expect(readAttachSessionId(productId)).toBe(selectionBlocked ? "D" : "C");
+    expect(new URL(window.location.href).searchParams.get("session")).toBe(selectionBlocked ? "C" : null);
+  } finally {
+    fault?.mockRestore();
+    reads.mockRestore();
+  }
+
+  const progressNotes = "A newer own start";
+  fireEvent.change(screen.getByLabelText("Progress notes"), { target: { value: progressNotes } });
+  fireEvent.click(screen.getByRole("radio", { name: /warm/i }));
+  const paidKey = `anytoolai.paid_start.v1.${productId}`;
+  const paidFault = startBlocked ? blockDraftWrites(paidKey, "all") : undefined;
+  fireEvent.click(screen.getByRole("button", { name: "Write update" }));
+  if (paidFault) {
+    try {
+      await screen.findByRole("button", { name: "Try again" });
+      expect(paidFault.mock.calls.some(([item]) => item === paidKey)).toBe(true);
+    } finally {
+      paidFault.mockRestore();
+    }
+    expect(starts).toHaveLength(0);
+    expect(readPaidStartRecovery(recovery(), productId)).toBeNull();
+    expect(readAttachSessionId(productId)).toBe("D");
+    expect(new URL(window.location.href).searchParams.get("session")).toBe("C");
+    return;
+  }
+  await screen.findByText("Result A");
+  expect(new URL(window.location.href).searchParams.has("session")).toBe(false);
+  expect(new URL(window.location.href).searchParams.has("scenario")).toBe(false);
+  expect(readPaidStartRecovery(recovery(), productId)).toMatchObject({ kind: "accepted", scenarioSessionId: "A" });
+
+  page.unmount();
+  sessions.length = 0;
+  open();
+  const restored = await screen.findByText(/^Result [ACD]$/);
+  expect(restored.textContent).toBe("Result A");
+  expect(screen.getByLabelText<HTMLTextAreaElement>("Progress notes").value).toBe(progressNotes);
+  expect(screen.getByRole<HTMLInputElement>("radio", { name: /warm/i }).checked).toBe(true);
+  expect(sessions).not.toContain("C");
+  expect(sessions).not.toContain("D");
+  expect(starts).toHaveLength(1);
+});
+
 it.each([false, true])("a missing old recovery does not hide selected C (single mode=%s)", async (singleMode) => {
   if (singleMode) responseDefinitions = [proposalAiDefinition];
   const { productId, scenarioId } = responseDefinitions[0];
@@ -373,6 +461,150 @@ it.each([false, true])("a missing old recovery does not hide selected C (single 
   expect(sessions).toContain("C");
   expect(readPaidStartRecovery(recovery(), productId)).toMatchObject({ scenarioSessionId: "A" });
   expect(readAttachSessionId(productId)).toBe("C");
+  expect(starts).toHaveLength(0);
+});
+
+it.each(["later choice", "Back to the unsaved link", "start retry"])("a refused link write preserves selection ownership through %s", async change => {
+  const key = `anytoolai.attach_session.${productId}`;
+  chooseAttachSession(productId, "D", "2026-11-13T00:00:00Z");
+  const refusal = blockDraftWrites(key, "all");
+  const page = open("?session=C");
+  try {
+    await screen.findByText("Result C");
+    expect(refusal).toHaveBeenCalledWith(key, expect.any(String));
+    expect(new URL(window.location.href).searchParams.get("session")).toBe("C");
+  } finally {
+    refusal.mockRestore();
+  }
+  fireEvent.change(screen.getByLabelText("Progress notes"), { target: { value: "A newer own start" } });
+  fireEvent.click(screen.getByRole("radio", { name: /warm/i }));
+  if (change !== "start retry") {
+    const restored = change === "Back to the unsaved link";
+    if (restored) fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
+    chooseAttachSession(productId, "E", "2026-11-12T00:00:00Z");
+    if (restored) fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Write update" }));
+  } else {
+    const paidKey = `anytoolai.paid_start.v1.${productId}`;
+    const startRefusal = blockDraftWrites(paidKey, "all");
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Write update" }));
+      await screen.findByRole("button", { name: "Try again" });
+      expect(startRefusal).toHaveBeenCalledWith(paidKey, expect.any(String));
+      expect(starts).toHaveLength(0);
+      expect(readAttachSessionId(productId)).toBe("D");
+    } finally {
+      startRefusal.mockRestore();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  }
+  await screen.findByText("Result A");
+  expect(new URL(window.location.href).searchParams.has("session")).toBe(false);
+  page.unmount();
+  sessions.length = 0;
+  open();
+  await screen.findByText(change === "start retry" ? "Result A" : "Result E");
+  expect(sessions).not.toContain("C");
+  expect(sessions).not.toContain("D");
+  expect(starts).toHaveLength(1);
+});
+
+it.each([
+  { failures: 1, action: "close", restored: "D" },
+  { failures: Infinity, action: "close", restored: "D" },
+  { failures: Infinity, action: "start", restored: "A" },
+  { failures: Infinity, action: "later choice", restored: "E" },
+])("keeps a confirmed or unverified link addressable on $action (read failures=$failures)", async ({ failures, action, restored }) => {
+  const key = `anytoolai.attach_session.${productId}`;
+  chooseAttachSession(productId, "D", "2026-11-13T00:00:00Z");
+  const reads = blockDraftReads(key, failures, raw => raw?.includes('"active":"C"') === true);
+  const page = open("?session=C");
+  try {
+    await screen.findByText("Result C");
+    expect(reads).toHaveBeenCalledWith(key);
+    expect(new URL(window.location.href).searchParams.get("session")).toBe(failures === 1 ? null : "C");
+  } finally {
+    reads.mockRestore();
+  }
+  expect(readAttachSessionId(productId)).toBe("C");
+  if (action === "close") {
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    expect(readAttachSessionId(productId)).toBe("D");
+  } else {
+    if (action === "later choice") chooseAttachSession(productId, "E", "2026-11-12T00:00:00Z");
+    fireEvent.change(screen.getByLabelText("Progress notes"), { target: { value: "A newer own start" } });
+    fireEvent.click(screen.getByRole("radio", { name: /warm/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Write update" }));
+    await screen.findByText("Result A");
+  }
+  expect(location.search).toBe("");
+  page.unmount();
+  sessions.length = 0;
+  open();
+  await screen.findByText(`Result ${restored}`);
+  expect(sessions).not.toContain("C");
+  expect(starts).toHaveLength(action === "close" ? 0 : 1);
+});
+
+it.each([false, true])("displays an older document's verified URL without replacing the later document's choice (initial read blocked=%s)", async blocked => {
+  chooseAttachSession(productId, "D", "2026-11-13T00:00:00Z");
+  deferredSession = "C";
+  const reads = blocked ? blockDraftReads(`anytoolai.attach_session.${productId}`) : undefined;
+  const first = open("?session=C");
+  try {
+    await waitFor(() => expect(resolveSession.length).toBeGreaterThan(0));
+    if (reads) expect(reads.mock.results.some(result => result.type === "throw")).toBe(true);
+  } finally {
+    reads?.mockRestore();
+  }
+  fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
+  first.container.remove();
+  const later = open("?session=E");
+  await screen.findByText("Result E");
+  expect(readAttachSessionId(productId)).toBe("E");
+  later.unmount();
+
+  history.replaceState(null, "", `/products/${productId}?session=C`);
+  document.body.append(first.container);
+  fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+  deferredSession = undefined;
+  await act(async () => { resolveSession.forEach((resolve) => resolve()); });
+  await screen.findByText("Result C");
+  expect(new URL(window.location.href).searchParams.get("session")).toBe("C");
+  expect(readAttachSessionId(productId)).toBe("E");
+  expect(starts).toHaveLength(0);
+});
+
+it.each([false, true])("a late Update link preserves the Reply Draft selected after closing a later result (initial D=%s)", async stored => {
+  if (stored) chooseAttachSession(productId, "D", "2026-11-13T00:00:00Z");
+  deferredSession = "C";
+  const first = open("?session=C");
+  await waitFor(() => expect(resolveSession.length).toBeGreaterThan(0));
+  fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
+  first.container.remove();
+
+  const later = open("?session=E");
+  await screen.findByText("Result E");
+  fireEvent.click(screen.getByRole("radio", { name: "Reply Draft" }));
+  fireEvent.change(await screen.findByLabelText("Client message"), { target: { value: draft.clientMessage } });
+  fireEvent.change(screen.getByLabelText("Reply goal"), { target: { value: draft.replyGoal } });
+  expect(readAttachSessionId(productId)).toBe(stored ? "D" : undefined);
+  later.unmount();
+
+  history.replaceState(null, "", `/products/${productId}?session=C`);
+  document.body.append(first.container);
+  fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+  deferredSession = undefined;
+  await act(async () => { resolveSession.forEach((resolve) => resolve()); });
+  await screen.findByText("Result C");
+  expect(location.search).toBe("?session=C");
+  expect(readAttachSessionId(productId)).toBe(stored ? "D" : undefined);
+  first.unmount();
+
+  sessions.length = 0;
+  open("");
+  await expectB();
+  expect(sessions).not.toContain("C");
   expect(starts).toHaveLength(0);
 });
 
