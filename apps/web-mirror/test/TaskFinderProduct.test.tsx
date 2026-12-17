@@ -35,7 +35,7 @@ function expectedCopy(raw: ReturnType<typeof output>): string {
     `Gaps\n${raw.match.gaps.length ? raw.match.gaps.map((s) => `- ${s}`).join("\n") : "Not specified."}`,
   ].join("\n\n");
 }
-const ids = { productId: "task_finder", scenarioId: "task_finder.fit_v1" };
+const ids = { productId: "task_finder", scenarioId: "task_finder.fit_v1", outputSchema: definition.outputSchema };
 const r = routesFor(ids);
 function routes(raw = output()) {
   return {
@@ -45,10 +45,22 @@ function routes(raw = output()) {
     [r.NEXT_ACTION]: [sessionResponse()],
   };
 }
-async function submit() {
+function renderPage(responses = routes()) {
+  const { client, calls } = makeClientCapturingRequests(responses);
+  const events: ProductRunEvent[] = [];
+  render(<TaskFinderProduct client={client} onEvent={(event) => events.push(event)} />);
+  return { calls, events };
+}
+function expectViewedOnce(events: ProductRunEvent[]) {
+  expect(events.filter((event) => event.type === "scenario_completed")).toEqual([
+    expect.objectContaining({ scenarioSessionId: "session_1", resultViewed: true }),
+  ]);
+}
+const VALID_INPUT = { task: "Build a dashboard.", profile: "React developer." };
+async function submit({ task, profile } = VALID_INPUT) {
   await waitFor(() => expect((screen.getByRole("button", { name: "Check fit" }) as HTMLButtonElement).disabled).toBe(false));
-  fireEvent.change(screen.getByLabelText("Task description"), { target: { value: "Build a dashboard." } });
-  fireEvent.change(screen.getByLabelText("Your profile"), { target: { value: "React developer." } });
+  fireEvent.change(screen.getByLabelText("Task description"), { target: { value: task } });
+  fireEvent.change(screen.getByLabelText("Your profile"), { target: { value: profile } });
   fireEvent.click(screen.getByRole("button", { name: "Check fit" }));
 }
 afterEach(() => { cleanup(); window.localStorage.clear(); window.sessionStorage.clear(); });
@@ -120,8 +132,7 @@ describe("Task Finder parser", () => {
 
 describe("Task Finder page", () => {
   it("renders separate score/verdict, copies the exact contract text, activates once and resets", async () => {
-    const made = makeClientCapturingRequests(routes()); const events: ProductRunEvent[] = [];
-    render(<TaskFinderProduct client={made.client} onEvent={(e) => events.push(e)} />);
+    const { calls, events } = renderPage();
     await waitFor(() => expect(screen.getByText(TASK_FINDER_MESSAGES.en.description)).toBeTruthy());
     await waitFor(() => expect(screen.getByText("3 of 3 runs remaining.")).toBeTruthy());
     await submit();
@@ -129,29 +140,41 @@ describe("Task Finder page", () => {
     expect(screen.getByText("Weak fit")).toBeTruthy();
     expect(document.querySelector("meter")?.getAttribute("value")).toBe("64");
     expect(document.body.textContent).not.toMatch(/SENTINEL|"confidence":/);
+    await waitFor(() => expectViewedOnce(events));
+    expect(calls.some((call) => call.key === r.NEXT_ACTION)).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Copy" }));
     await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expectedCopy(output())));
-    await waitFor(() => expect(made.calls.filter((c) => c.key === r.NEXT_ACTION)).toHaveLength(1));
-    expect(JSON.parse(made.calls.find((c) => c.key === r.NEXT_ACTION)!.init.body as string)).toMatchObject({ checkpoint_id: "checkpoint_1" });
-    expect(events.filter((e) => e.type === "scenario_completed")).toEqual([expect.objectContaining({ resultViewed: true })]);
+    await waitFor(() => expect(calls.filter((c) => c.key === r.NEXT_ACTION)).toHaveLength(1));
+    expect(JSON.parse(calls.find((c) => c.key === r.NEXT_ACTION)!.init.body as string)).toMatchObject({ checkpoint_id: "checkpoint_1" });
+    expectViewedOnce(events);
     fireEvent.click(screen.getByRole("button", { name: "New task" }));
     expect((screen.getByLabelText("Task description") as HTMLTextAreaElement).value).toBe("");
     await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Task description")));
     expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
   });
+  it("counts a rendered zero score as viewed without copying", async () => {
+    const raw = output();
+    raw.match.score = 0;
+    for (const criterion of raw.match.criterion_scores) criterion.score = 0;
+    const { calls, events } = renderPage(routes(raw));
+    await submit();
+    await screen.findByText("0 / 100");
+    await waitFor(() => expectViewedOnce(events));
+    expect(calls.some((call) => call.key === r.NEXT_ACTION)).toBe(false);
+  });
   it("renders weak-input partial fit with an unspecified strengths list", async () => {
-    const made = makeClientCapturingRequests(routes(output(".weak_input")));
-    render(<TaskFinderProduct client={made.client} />); await submit();
+    renderPage(routes(output(".weak_input")));
+    await submit({ task: "Need some website help.", profile: "I do web stuff." });
     await waitFor(() => expect(screen.getByText("31 / 100")).toBeTruthy());
     expect(screen.getByText("Partial fit")).toBeTruthy(); expect(screen.getByText("Not specified.")).toBeTruthy();
   });
-  it.each(["", " \n\t", "a".repeat(4001)])("rejects invalid form input without starting (case %#)", async (text) => {
-    const made = makeClientCapturingRequests(routes()); render(<TaskFinderProduct client={made.client} />);
-    await waitFor(() => expect((screen.getByRole("button", { name: "Check fit" }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.change(screen.getByLabelText("Task description"), { target: { value: text } });
-    fireEvent.click(screen.getByRole("button", { name: "Check fit" }));
-    expect(screen.getAllByRole("alert").length).toBeGreaterThan(0);
-    expect(made.calls.some((c) => c.key === r.START)).toBe(false);
+  describe.each(["task", "profile"])("invalid %s", (field) => {
+    it.each(["", " \n\t", "a".repeat(4001)])("rejects invalid input without starting (case %#)", async (text) => {
+      const { calls } = renderPage();
+      await submit({ ...VALID_INPUT, [field]: text });
+      expect(screen.getAllByRole("alert").length).toBeGreaterThan(0);
+      expect(calls.some((call) => call.key === r.START)).toBe(false);
+    });
   });
   it("keeps the copied text English with Russian UI", async () => {
     window.localStorage.setItem(LOCALE_STORAGE_KEY, "ru"); const copy = vi.fn(async () => true);
@@ -160,18 +183,28 @@ describe("Task Finder page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Скопировать" }));
     await waitFor(() => expect(copy).toHaveBeenCalledWith(expectedCopy(output())));
   });
-  it.each(["failed", "invalid"])("shows safe failure for %s results", async (failure) => {
+  it.each(["failed session", "invalid output", "missing score", "quota exhausted"])("shows %s safely without activation", async (failure) => {
     const base = routes();
-    if (failure === "failed") base[r.SESSION] = [sessionResponse({ status: "failed", result_artifact_id: null })];
-    else base[r.RESULT] = [resultResponse(ids, { output: {} })];
-    const made = makeClientCapturingRequests(base); render(<TaskFinderProduct client={made.client} />); await submit();
-    await waitFor(() => expect(screen.getByText(TASK_FINDER_MESSAGES.en.fit.runFailed)).toBeTruthy());
-    expect((screen.getByLabelText("Task description") as HTMLTextAreaElement).value).toBe("Build a dashboard.");
+    if (failure === "failed session") {
+      base[r.SESSION] = [sessionResponse({ status: "failed", result_artifact_id: null })];
+    } else if (failure === "invalid output") {
+      base[r.RESULT] = [resultResponse(ids, { output: {} })];
+    } else if (failure === "missing score") {
+      const raw = output();
+      const { score: _score, ...match } = raw.match;
+      base[r.RESULT] = [resultResponse(ids, { output: { ...raw, match } })];
+    } else {
+      base[r.START] = [errorResponse(429, "quota_exhausted")];
+    }
+    const { calls, events } = renderPage(base);
+    await submit();
+    await screen.findByText(failure === "quota exhausted" ? /used all your/ : TASK_FINDER_MESSAGES.en.fit.runFailed);
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Task description").value).toBe(VALID_INPUT.task);
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Your profile").value).toBe(VALID_INPUT.profile);
+    expect(screen.queryByRole("heading", { name: TASK_FINDER_MESSAGES.en.result.fitScore })).toBeNull();
+    expect(screen.queryByText(/\/ 100$/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
-  });
-  it("renders backend quota exhaustion", async () => {
-    const made = makeClientCapturingRequests({ ...routes(), [r.START]: [errorResponse(429, "quota_exhausted")] });
-    render(<TaskFinderProduct client={made.client} />); await submit();
-    await waitFor(() => expect(screen.getByText(/used all your/)).toBeTruthy());
+    expect(events.some((event) => event.type === "scenario_completed")).toBe(false);
+    expect(calls.some((call) => call.key === r.NEXT_ACTION)).toBe(false);
   });
 });
