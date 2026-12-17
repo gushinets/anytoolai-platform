@@ -1,13 +1,13 @@
 # ANY-247: Task Finder web runtime and QA
 
 ## Status
-- State: blocked
+- State: completed
 - Owner: agent
 - Created: 2026-11-09
-- Last updated: 2026-11-09
-- Review date: 2026-11-16
-- Next action: Rerun full-check on a host with passwordless sudo, then review the completed implementation.
-- Blocker: full-check requires passwordless sudo for its existing activation-marker permission test.
+- Last updated: 2026-12-17
+- Review date: 2026-12-17
+- Next action: None. DEV-10 verification is complete.
+- Blocker: None. The November host limitation is recorded below.
 
 ## Goal
 Deliver Task Finder through the shared web runtime with deterministic browser evidence.
@@ -503,3 +503,72 @@ frontend and PostgreSQL suites passed separately. Config, architecture, document
 generated-document checks in quick-check passed; documentation validation also passed after
 updating this execution record. Existing local-skill-name references found in five unrelated
 historical execution plans were left untouched; none was introduced here.
+
+## DEV-10 verification — 2026-12-17
+
+Started on `feature/DEV-10` at `10bcab3c35d531301bd0292234f054704b05d22f`.
+The working tree already had an unrelated edit to `AGENTS.md` and four untracked entries.
+They remain outside this change. Doctor passed with managed Python 3.12.13, Node 24.22.1 and
+pnpm 10.34.1. The system Python 3.14 lacked pytest and Pydantic.
+
+Both the bundle (`9bab277f`) and web delivery (`8364cbdb`) are in this revision. The dynamic
+product route still resolves `task_finder` to `TaskFinderProduct` and the shared `ProductRunPage`
+with the local product allowlist unset. The original smoke submitted the dashboard pair even
+when it substituted the weak output. The shared runtime reports a view after rendering.
+Brief Decoder remains fifth in the committed validation order. Task Finder is outside that order.
+
+### Results on the DEV-10 changes
+
+- The new request assertion failed with the original helper. Chromium showed `31 / 100` while
+  the start POST contained the React dashboard task and experienced profile. Six other cases passed.
+  The corrected test submits “Need some website help.” and “I do web stuff.” and checks the exact
+  input object and `web_mirror` on the Task Finder start route.
+- All 82 focused Python tests passed across the API, bundle, renderer contract, endpoint and
+  composition suites. Both API runs check the two ordered actions, resolved task and profile,
+  shared rubric and positive weights. Selecting `.weak_input` for both actions in the recording
+  adapter produced a stored score of 31, `partial_fit` and no strengths. Ruff checks passed.
+- All 188 focused web tests passed across Task Finder, the shared run page and event tracking.
+  Scores of 64 and 0 each produced one view signal before any copy. A failed session, invalid
+  output, missing score and quota denial retained both fields and produced no view or copy.
+  Each field independently blocked blank, whitespace-only and over-limit values.
+- All seven Chromium smoke cases passed with no retries or skips. The standard result GET returned
+  both inputs and the expected comparison and match, with `64 / 100` and “Weak fit” on screen.
+  For the vague pair the default worker also stored 64 and `weak_fit`. Only the browser response
+  was replaced to show 31 and “Partial fit”. Each session had one job, two ordered actions and
+  provider calls, one completion and one view. Copy matched the English text and added one
+  independent action. The fourth guest start returned HTTP 429 with `quota_exhausted` after
+  three successes. Layout, overflow, reset, focus and error recovery checks passed.
+- Smoke lint and typecheck passed. The original development volume rejected the default database
+  credentials. The browser runs used a fresh worktree-scoped PostgreSQL 18 stack from the same
+  revision with the test changes. Both stacks started for these checks were shut down with
+  `dev-down`. No existing database was reset.
+
+### Full check
+
+The host still requires interactive authentication for the activation-marker permission test.
+The first container setup lacked the Compose CLI and ran as root, causing two environment-file
+tests and one deployment-lock test to fail. All nine targeted runner checks passed after switching
+to a regular container user with the Compose CLI and permission to run the marker check as
+`nobody`. Host permissions and test selection stayed unchanged.
+
+`python scripts/agent/runner.py full-check` passed in that isolated Linux environment with
+Python 3.12.16, Node 24.22.1, pnpm 10.34.1 and `LITELLM_LOCAL_MODEL_COST_MAP=True`.
+The three test files matched the workspace byte for byte.
+
+| Stage | Result |
+| --- | --- |
+| Backend baseline | 8,479 passed, 12 Windows-only skips, 818 deselected, three Pydantic warnings in LiteLLM tests |
+| Frontend | 2,616 web, 455 CE kit, 59 shared UI, 59 Atom Lab unit, 349 Atom Lab browser and six stakeholder demo tests passed |
+| Workspace checks | Lint, typecheck, OpenAPI drift check and builds passed |
+| Freelancer Suite and quick-check harness | 1,802 passed |
+
+Focused counts overlap the full check. The seven Task Finder browser cases ran separately.
+
+### Earlier CI evidence
+
+PR #264 at `0f950355` passed [full-check](https://github.com/gushinets/anytoolai-platform/actions/runs/42653919161/job/129287499329)
+and [Task Finder smoke](https://github.com/gushinets/anytoolai-platform/actions/runs/42653918768/job/129287207352).
+The starting revision passed [full-check](https://github.com/gushinets/anytoolai-platform/actions/runs/50057164984/job/154318614353).
+The [smoke at `7a14bca2`](https://github.com/gushinets/anytoolai-platform/actions/runs/50034514935)
+used the same tree (`edfcac76`). These runs predate DEV-10. All new evidence uses deterministic
+fixtures. Live scoring quality and deployment availability remain outside this verification.
