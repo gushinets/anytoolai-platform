@@ -661,15 +661,33 @@ def test_source_identifier_exemption_only_covers_the_same_whole_key(
     assert _field_key_leaks(leaked_key, source_facts=(f"Preserve `{source_identifier}`.",))
 
 
-def test_questions_prompt_respects_answers_and_exclusions_in_brief() -> None:
+def _registered_prompt(prompt_ref: str) -> str:
     (entry,) = (
         item
         for item in _load_yaml("prompts.yaml")["prompts"]
-        if item["prompt_ref"] == "brief_decoder.generate_questions.v1"
+        if item["prompt_ref"] == prompt_ref
     )
-    prompt = " ".join((PRODUCT_DIR / entry["template_path"]).read_text(encoding="utf-8").split())
+    return " ".join((PRODUCT_DIR / entry["template_path"]).read_text(encoding="utf-8").split())
+
+
+def test_questions_prompt_respects_answers_and_exclusions_in_brief() -> None:
+    prompt = _registered_prompt("brief_decoder.generate_questions.v1")
     assert "Skip questions the brief already answers" in prompt
     assert "Honor explicit requirements and exclusions" in prompt
+
+
+@pytest.mark.parametrize(
+    ("prompt_ref", "rule"),
+    [
+        ("brief_decoder.detect_issues.v1", "A feasibility concern alone is not a contradiction."),
+        ("brief_decoder.detect_issues.v1", "Preserve the stated amounts, dates, status and scope."),
+        ("brief_decoder.generate_questions.v1", "Do not infer flexibility from a feasibility concern."),
+        ("brief_decoder.generate_questions.v1", "Ask only for a genuinely missing fact or skip the issue."),
+        ("brief_decoder.generate_questions.v1", "Filter candidates before ranking"),
+    ],
+)
+def test_feasibility_prompts_preserve_stated_constraints(prompt_ref: str, rule: str) -> None:
+    assert rule in _registered_prompt(prompt_ref)
 
 
 def test_summary_prompt_names_gaps_in_words_not_field_keys() -> None:
