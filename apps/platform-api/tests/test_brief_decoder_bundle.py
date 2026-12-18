@@ -677,6 +677,102 @@ def test_document_and_preview_use_structured_sources_for_new_and_stored_results(
     }
 
 
+def test_distinct_questions_for_one_issue_keep_result_and_document_order(
+    app: Any, request_platform_api, session_factory: SessionFactory, tmp_path: Path
+) -> None:
+    coordination = (
+        "We still need to decide who resolves conflicting feedback, how to send consolidated "
+        "feedback, and which revision rounds and changes are included."
+    )
+    workspace = "We must grant clinic workspace access before work starts, but it is still pending."
+    constraints = [
+        "We will provide approved outlines and photos.",
+        "The medical director and marketing lead must review every article.",
+        "Publish only after medical sign-off.",
+        workspace,
+    ]
+    goal = "We want to explain our services."
+    deliverable = "We need six articles about our clinic for the website."
+    source = " ".join([goal, deliverable, *constraints, coordination])
+    values = {
+        "project_goal": goal,
+        "deliverables": [deliverable],
+        "constraints": constraints,
+    }
+    brief = {"values": values, "missing_fields": ["deadline", "budget", "target_audience"]}
+    issues = [
+        {
+            "category": "ambiguity",
+            "description": "Disagreement resolution, feedback delivery, and revisions are open.",
+            "severity": "medium",
+            "evidence": coordination,
+        },
+        {
+            "category": "missing_information",
+            "description": "The freelancer still needs access to the clinic workspace to start.",
+            "severity": "high",
+            "evidence": workspace,
+        },
+    ]
+    questions = [
+        {
+            "category": "missing_information",
+            "priority": "high",
+            "source_issue_index": 1,
+            "question": "Who can grant access to the clinic workspace before work starts?",
+            "rationale": "Workspace access is required before work can begin.",
+        },
+        {
+            "category": "ambiguity",
+            "priority": "medium",
+            "source_issue_index": 0,
+            "question": (
+                "If the medical director and marketing lead disagree, "
+                "who should resolve their feedback?"
+            ),
+            "rationale": "A decision owner keeps conflicting comments from delaying review.",
+        },
+        {
+            "category": "ambiguity",
+            "priority": "medium",
+            "source_issue_index": 0,
+            "question": "How will you send consolidated feedback on each article?",
+            "rationale": "A delivery method helps the freelancer work from the agreed feedback.",
+        },
+        {
+            "category": "ambiguity",
+            "priority": "medium",
+            "source_issue_index": 0,
+            "question": "Which revision rounds and types of changes are included?",
+            "rationale": "Agreeing on the included revisions helps bound the work.",
+        },
+    ]
+    extraction = {**brief, "values": {**values, "analysis_language": "en"}}
+    responses = (extraction, {"issues": issues}, {"questions": questions})
+    for action, response in zip(STEP_ORDER, responses, strict=True):
+        (tmp_path / f"{action}.json").write_text(
+            json.dumps({"response_json": response}), encoding="utf-8"
+        )
+
+    adapter = RecordingProviderAdapter(tmp_path)
+    _, output, presentation = _run_to_result(
+        app, request_platform_api, session_factory, source, adapter
+    )
+
+    assert tuple(call.action_config_id for call in adapter.calls) == STEP_ORDER
+    questions_input = adapter.input_payload(2)
+    assert questions_input["issues"] == issues
+    assert questions_input["context"] == source
+    assert questions_input["max_questions"] == MAX_QUESTIONS
+    _assert_projection(
+        output,
+        presentation,
+        {"brief_text": source, "brief": brief, "issues": issues, "questions": questions},
+        "en",
+        _NOT_READY["en"],
+    )
+
+
 @pytest.mark.parametrize(
     "brief_text",
     [
