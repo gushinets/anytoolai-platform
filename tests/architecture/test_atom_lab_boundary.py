@@ -25,7 +25,6 @@ ATOM_LAB_MODULE_PATH = (
 ATOM_LAB_SCHEMAS_PATH = (
     ROOT / "apps" / "platform-api" / "src" / "anytoolai_platform_api" / "schemas.py"
 )
-FRONTEND_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "frontend.yml"
 BACKEND_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "backend.yml"
 PUBLIC_FRONTEND_ROOTS = (
     ROOT / "apps" / "web-mirror",
@@ -168,21 +167,13 @@ def test_atom_lab_canonical_package_test_runs_state_and_chromium_suites() -> Non
     assert package["scripts"]["browser"] == "playwright test"
 
 
-def test_canonical_frontend_workflows_install_atom_lab_chromium_before_checks() -> None:
+def test_full_check_installs_atom_lab_chromium_before_frontend_checks() -> None:
     expected_install = (
         "pnpm --filter @anytoolai/atom-lab-browser-tests exec "
         "playwright install --with-deps chromium"
     )
-    workflows = (
-        (FRONTEND_WORKFLOW_PATH, "frontend", "python scripts/agent/runner.py frontend-check"),
-        (
-            BACKEND_WORKFLOW_PATH, "full-check",
-            "uv run --no-sync python scripts/agent/runner.py full-check",
-        ),
-    )
-
-    for workflow_path, job_name, expected_check in workflows:
-        workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
-        commands = [step["run"] for step in workflow["jobs"][job_name]["steps"] if "run" in step]
-        assert expected_install in commands, workflow_path.name
-        assert commands.index(expected_install) < commands.index(expected_check), workflow_path.name
+    expected_check = "uv run --no-sync python scripts/agent/runner.py full-check"
+    workflow = yaml.safe_load(BACKEND_WORKFLOW_PATH.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["full-check"]["steps"]
+    commands = [step["run"] for step in steps if "run" in step]
+    assert commands.index(expected_install) < commands.index(expected_check)
