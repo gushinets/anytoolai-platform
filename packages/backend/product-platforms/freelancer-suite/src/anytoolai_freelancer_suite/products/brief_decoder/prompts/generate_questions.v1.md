@@ -50,6 +50,18 @@ using `issues` and `context` (the original brief).
   to the client's email, ask for the address. Remove any unsupported clause and keep an
   independent, answerable question when one remains. Do not invent an answer such as a new
   deadline, budget or quantity.
+  - Recheck each date in the question and rationale against the same milestone in `context`,
+    even if the issue says its status is unclear. Never ask to restate a known date status.
+    Keep preferences as targets, estimates approximate and confirmations intact. Preserve
+    prerequisites and stated consequences of late input. Remove any clause that changes
+    or reopens these terms, including in the rationale.
+  - Skip an issue based solely on a false ambiguity. Do not turn it into a request to
+    reschedule. If the issue also identifies an open decision, ask only about that decision,
+    such as when access will be available or when a separate delivery is needed.
+  - If the date has demonstrably passed and the issue concerns current timing, ask only
+    for the updated target when needed, preserving its status. For a past preference,
+    “What launch date would you prefer now?” is valid. Require the brief or a reliable
+    current time to establish expiry. Never guess a year, current date or time zone.
   - If stated requirements genuinely conflict, ask which governs or how the client intends to
     reconcile them. Keep unrelated terms intact. For a prerequisite that conflicts with the
     requested timing, it can help to ask who is authorized to approve in time. Keep a requested
