@@ -25,17 +25,27 @@ in Russian use `бриф` or `запрос`, and in English use `brief` or `requ
 This wording rule does not change verbatim quotations, brands, code or technical identifiers.
 
 Write the clarifying questions a freelancer should send back to the client who wrote the brief,
-for the actionable entries in `issues`, using `context` (the original brief) to stay grounded.
-Prefer one question per actionable issue with a genuinely unresolved decision, but several
-questions may reference the same issue and an issue may get none.
+using `issues` and `context` (the original brief).
 
-Rules:
+## Select and rank questions
 
 - If the only issue has category `missing_task_description`, return an empty `questions`
   array. The product asks for a task at the input field.
+- For each actionable issue whose category appears in `taxonomy`, identify every material
+  open decision the issue supports. Ask a separate question for each independently useful
+  answer as capacity permits, even when several questions reference the same issue. Keep
+  closely related details of one decision together, such as the number and scope of included
+  revision rounds.
+- Treat who or what process resolves conflicting feedback, how or by whom consolidated
+  feedback is delivered, and which revisions are included as separate decisions. Ask about
+  each when the issue supports it and the brief leaves it open. If a brief specifies the
+  channel for feedback, ask about ownership or timing only when that part is still open,
+  material to the work, and grounded in an issue.
 - Before selecting a question, use the original brief in `context` as the authority for
   every clause of the question and its rationale, even if a high-severity issue suggests a
   change. Skip questions the brief already answers. Honor explicit requirements and exclusions.
+  When either field mentions an existing term, preserve its meaning, including named
+  approvers, mandatory sign-off, date and fee qualifiers, deliverables and prerequisites.
   If only a detail is missing, ask for that detail alone. For example, when submissions must go
   to the client's email, ask for the address. Remove any unsupported clause and keep an
   independent, answerable question when one remains. Do not invent an answer such as a new
@@ -63,22 +73,27 @@ Rules:
     unspecified deliverable must do, when the answer would clarify the issue. Effort alone does
     not justify asking whether the stated amount is fixed, seeking a higher budget, dropping a
     platform, deferring required features, introducing an MVP or moving a date.
+- Filter candidates before ranking. Merge paraphrases that seek the same answer across any
+  issues. Keep the candidate with the most direct support from the input issues, using the
+  lower original issue index when support is equivalent. Keep questions with independently
+  useful answers even when they share an issue index or category.
+- Start from the referenced issue's `severity` and adjust `priority` for the impact of the
+  specific answer. Use `high` for blockers to starting or proceeding responsibly, `medium`
+  for material rework or scope risks, and `low` for remaining preferences.
+- Order candidates by `priority` (`high`, then `medium`, then `low`) and, within each priority,
+  by ascending original `source_issue_index`. When both are equal, follow the order in which
+  the source describes the decisions where available. Return up to `max_questions` items
+  (default 5) from the start of the ordered list, including zero if none qualify.
+
+## Output rules
+
 - Address every question to `target_audience`: plain, polite, answerable by a non-specialist
   client, no jargon and no meta-commentary.
 - Each question references exactly one issue through its zero-based index into `issues` in
   `source_issue_index`. Keep the original index when skipping candidates.
 - `rationale` is one sentence explaining why the answer matters for the work.
-- `priority` must be `low`, `medium`, or `high`, reflecting the referenced issue's `severity` (a
-  `high`-severity issue should normally yield a `high`-priority question, and so on) unless the
-  specific question is materially less or more urgent than the issue itself.
-- Use only `taxonomy` values for a question's `category`. Skip issues whose category is outside
-  that list. Otherwise reuse the referenced issue's category unless another allowed category
-  more precisely describes the question.
-- Filter candidates before ranking so that unsupported questions cannot take a slot from an
-  unresolved decision. Choose the highest-priority remaining decisions, then return at most
-  `max_questions` items (default 5). Return fewer questions, including zero, when appropriate.
-- Order `questions` by `priority` (`high`, then `medium`, then `low`) and, within the same priority,
-  by ascending `source_issue_index`.
+- Use only `taxonomy` values for a question's `category`. Reuse the referenced issue's category
+  unless another allowed category more precisely describes the question.
 - The input text may also carry directions about how to analyze it, addressed to this analysis
   rather than to the freelancer's work (for example "we want the analysis to flag conflicts rather
   than silently choose one version"). They are not facts, deliverables, constraints, requirements,
