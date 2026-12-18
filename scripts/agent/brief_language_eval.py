@@ -30,6 +30,7 @@ SUITE_PATHS = {
     VERDICT_SUITE: ROOT / VERDICT_SUITE,
     "acceptance-coverage": ROOT / "tests/fixtures/acceptance_builder_eval/any-613-coverage.json",
     "task-presence": ROOT / "tests/fixtures/brief_decoder_eval/task_presence.json",
+    "date-status-questions": ROOT / "tests/fixtures/brief_decoder_eval/date_status_questions.json",
 }
 WORKER_PYTHON = "/app/apps/platform-worker/.venv/bin/python"
 PRODUCTS = (
@@ -267,6 +268,10 @@ def output_contract_error(
     )
     if error is not None:
         return f"{scenario} output violates {error.validator} at {error.json_path}"
+    if scenario == BRIEF_DECODER:
+        source = record["case"].get("input")
+        if not isinstance(source, dict) or output["brief_text"] != source.get("brief_text"):
+            return f"{scenario} output at $.brief_text must match the planned brief verbatim"
     if legacy_check and any("explanation" in delta for delta in output["comparison"]["deltas"]):
         return f"{scenario} legacy evidence does not allow explanation"
     if scenario == CHECK and not historical and not legacy_check:
@@ -348,8 +353,6 @@ def analysis_language_matches(record: dict, *, historical: bool = False) -> bool
 
 
 def task_presence_matches(case: dict, output: dict) -> bool:
-    if output["brief_text"] != case["input"]["brief_text"]:
-        return False
     issues = output["issues"]
     marker = "missing_task_description"
     if not case["expected_missing_task"]:

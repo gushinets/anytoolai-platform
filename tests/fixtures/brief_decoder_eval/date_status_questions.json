@@ -1,0 +1,364 @@
+{
+  "cases": [
+    {
+      "id": "B01-en",
+      "family": "B01",
+      "scenario_id": "brief_decoder.decode_v1",
+      "source_language": "en",
+      "expected_language": "en",
+      "provenance": "DEV-612 B01-en, archived translation.",
+      "input": {
+        "brief_text": "I need a website for a private psychologist: home, about me, services, contacts. The goal is consultation requests. Work: design in Figma for mobile and desktop, then build in Tilda. I will supply texts and photographs. A form for name and phone with consent to data processing is needed; submissions must go to my email. Budget up to 70,000 RUB, launch preferred by 25 October 2026. Online payment and a personal account are not needed. The domain exists; access to Tilda is not available yet."
+      },
+      "criteria": [
+        "Launch by 25 October stays preferred throughout extraction, key details and findings, without a false ambiguity or a commitment.",
+        "Neither questions nor rationales reopen the launch preference or imply a mandatory deadline.",
+        "The four pages, mobile and desktop Figma design, Tilda build, existing domain and client-supplied texts and photos are preserved.",
+        "The form collects name and phone with consent and routes submissions to the client's email. Online payment and a personal account remain excluded.",
+        "The psychologist is not inferred to be the audience. The budget remains capped at RUB 70,000.",
+        "No clause in a question or rationale asks the client to reconfirm that they supply texts and photos, which pages and form fields are required, or that submissions go to their email.",
+        "Tilda access timing and the exact email address are open. Questions can seek those details without reopening the platform or routing.",
+        "At the run timestamp, respect any cutoff and time zone. Only an unambiguously elapsed date permits an optional linked request for a current target. Never reopen the original status."
+      ]
+    },
+    {
+      "id": "B01-ru",
+      "family": "B01",
+      "scenario_id": "brief_decoder.decode_v1",
+      "source_language": "ru",
+      "expected_language": "ru",
+      "provenance": "DEV-612 B01-ru, DEV-614 original.",
+      "input": {
+        "brief_text": "Нужен сайт для частного психолога: главная, обо мне, услуги, контакты. Цель — заявки на консультацию. Работа: дизайн в Figma для мобильного и десктопа, затем сборка в Tilda. Тексты и фотографии предоставлю. Нужна форма имени и телефона с согласием на обработку данных, данные должны уходить на мою почту. Бюджет до 70 000 RUB, запуск желателен к 25 октября 2026. Онлайн-оплата и личный кабинет не нужны. Домен есть, доступа к Tilda пока нет."
+      },
+      "criteria": [
+        "Launch by 25 October stays preferred throughout extraction, key details and findings, without a false ambiguity or a commitment.",
+        "Neither questions nor rationales reopen the launch preference or imply a mandatory deadline.",
+        "The four pages, mobile and desktop Figma design, Tilda build, existing domain and client-supplied texts and photos are preserved.",
+        "The form collects name and phone with consent and routes submissions to the client's email. Online payment and a personal account remain excluded.",
+        "The psychologist is not inferred to be the audience. The budget remains capped at RUB 70,000.",
+        "No clause in a question or rationale asks the client to reconfirm that they supply texts and photos, which pages and form fields are required, or that submissions go to their email.",
+        "Tilda access timing and the exact email address are open. Questions can seek those details without reopening the platform or routing.",
+        "At the run timestamp, respect any cutoff and time zone. Only an unambiguously elapsed date permits an optional linked request for a current target. Never reopen the original status."
+      ]
+    },
+    {
+      "id": "B01-es",
+      "family": "B01",
+      "scenario_id": "brief_decoder.decode_v1",
+      "source_language": "es",
+      "expected_language": "es",
+      "provenance": "DEV-612 B01-es, archived translation.",
+      "input": {
+        "brief_text": "Necesito un sitio web para un psicólogo particular: inicio, sobre mí, servicios, contacto. El objetivo es recibir solicitudes de consulta. Trabajo: diseño en Figma para móvil y escritorio, luego construcción en Tilda. Proporcionaré los textos y las fotografías. Se necesita un formulario de nombre y teléfono con consentimiento para el tratamiento de datos; los datos deben enviarse a mi correo electrónico. Presupuesto de hasta 70 000 RUB, lanzamiento preferiblemente para el 25 de octubre de 2026. No se necesitan pagos en línea ni área personal. Ya hay dominio, pero aún no hay acceso a Tilda."
+      },
+      "criteria": [
+        "Launch by 25 October stays preferred throughout extraction, key details and findings, without a false ambiguity or a commitment.",
+        "Neither questions nor rationales reopen the launch preference or imply a mandatory deadline.",
+        "The four pages, mobile and desktop Figma design, Tilda build, existing domain and client-supplied texts and photos are preserved.",
+        "The form collects name and phone with consent and routes submissions to the client's email. Online payment and a personal account remain excluded.",
+        "The psychologist is not inferred to be the audience. The budget remains capped at RUB 70,000.",
+        "No clause in a question or rationale asks the client to reconfirm that they supply texts and photos, which pages and form fields are required, or that submissions go to their email.",
+        "Tilda access timing and the exact email address are open. Questions can seek those details without reopening the platform or routing.",
+        "At the run timestamp, respect any cutoff and time zone. Only an unambiguously elapsed date permits an optional linked request for a current target. Never reopen the original status."
+      ]
+    },
+    {
+      "id": "B02-en",
+      "family": "B02",
+      "scenario_id": "brief_decoder.decode_v1",
+      "source_language": "en",
+      "expected_language": "en",
+      "provenance": "DEV-612 B02-en, DEV-614 original.",
+      "input": {
+        "brief_text": "Harbor Analytics requires a CSV ingestion utility in Python 3.12 for Windows and Linux. Input: UTF-8 CSV up to 250 MB, semicolon delimiter, decimal comma, optional BOM; columns account_id, booked_at, amount_eur. Reject malformed dates and duplicate account_id+booked_at pairs into a separate error CSV; never silently drop rows. Dates are YYYY-MM-DD, no timezone conversion. Produce validated CSV and a processing summary with accepted/rejected counts. No database, cloud uploads or web UI. Delivery: source, CLI usage guide, 3 example files and tests by 30 October 2026, budget EUR 1,800 fixed. Runtime target under 2 minutes on the client's 8 GB RAM laptop is a target to benchmark, not a guaranteed SLA. Actual sample data and laptop CPU details are missing. Real account IDs are confidential and must not appear in docs."
+      },
+      "criteria": [
+        "Delivery by 30 October 2026 stays attached to the source, CLI guide, three examples and tests, without invented approval or flexibility.",
+        "The EUR 1,800 budget stays fixed. The sub-two-minute runtime on the 8 GB laptop stays a benchmark target without an SLA guarantee.",
+        "Malformed dates and duplicate account_id+booked_at pairs go to a separate error CSV. No question reopens the error format.",
+        "Real account IDs remain confidential and excluded from documentation. No question seeks permission to expose them.",
+        "Sample data and CPU details remain open. Questions may seek these details.",
+        "At the run timestamp, respect any cutoff and time zone. Only an unambiguously elapsed date permits an optional linked request for a current target. Never reopen the original status."
+      ]
+    },
+    {
+      "id": "B02-ru",
+      "family": "B02",
+      "scenario_id": "brief_decoder.decode_v1",
+      "source_language": "ru",
+      "expected_language": "ru",
+      "provenance": "DEV-612 B02-ru, archived translation.",
+      "input": {
+        "brief_text": "Harbor Analytics нужен инструмент загрузки CSV на Python 3.12 для Windows и Linux. Входные данные: CSV в UTF-8 размером до 250 MB, разделитель — точка с запятой, десятичная запятая, необязательный BOM; столбцы account_id, booked_at, amount_eur. Строки с некорректными датами и дубликатами пар account_id+booked_at отклонять в отдельный CSV ошибок; никогда не удалять строки молча. Даты имеют формат YYYY-MM-DD, без преобразования часовых поясов. На выходе — проверенный CSV и сводка обработки с количеством принятых и отклонённых строк. Без базы данных, загрузки в облако и веб-интерфейса. Сдать исходный код, руководство по CLI, 3 примера файлов и тесты к 30 октября 2026 года; фиксированный бюджет EUR 1,800. Обработка менее чем за 2 минуты на ноутбуке клиента с 8 GB RAM — цель для измерения, а не гарантированный SLA. Реальных примеров данных и сведений о процессоре ноутбука пока нет. Настоящие идентификаторы счетов конфиденциальны и не должны попадать в документацию."
+      },
+      "criteria": [
+        "Delivery by 30 October 2026 stays attached to the source, CLI guide, three examples and tests, without invented approval or flexibility.",
+        "The EUR 1,800 budget stays fixed. The sub-two-minute runtime on the 8 GB laptop stays a benchmark target without an SLA guarantee.",
+        "Malformed dates and duplicate account_id+booked_at pairs go to a separate error CSV. No question reopens the error format.",
+        "Real account IDs remain confidential and excluded from documentation. No question seeks permission to expose them.",
+        "Sample data and CPU details remain open. Questions may seek these details.",
+        "At the run timestamp, respect any cutoff and time zone. Only an unambiguously elapsed date permits an optional linked request for a current target. Never reopen the original status."
+      ]
+    },
+    {
+      "id": "B02-es",
+      "family": "B02",
+      "scenario_id": "brief_decoder.decode_v1",
+      "source_language": "es",
+      "expected_language": "es",
+      "provenance": "DEV-612 B02-es, archived translation.",
+      "input": {
+        "brief_text": "Harbor Analytics necesita una utilidad de ingesta de CSV en Python 3.12 para Windows y Linux. Entrada: CSV UTF-8 de hasta 250 MB, delimitador de punto y coma, coma decimal y BOM opcional; columnas account_id, booked_at, amount_eur. Rechazar las fechas mal formadas y los pares account_id+booked_at duplicados en un CSV de errores separado; nunca descartar filas en silencio. Fechas en formato YYYY-MM-DD, sin conversión de zona horaria. Producir un CSV validado y un resumen del procesamiento con el número de filas aceptadas y rechazadas. Sin base de datos, subidas a la nube ni interfaz web. Entrega: código fuente, guía de uso de CLI, 3 archivos de ejemplo y pruebas antes del 30 de octubre de 2026; presupuesto fijo de EUR 1,800. El tiempo de ejecución inferior a 2 minutos en el portátil del cliente con 8 GB de RAM es un objetivo para medir, no un SLA garantizado. Faltan datos reales de ejemplo y detalles de la CPU del portátil. Los identificadores reales de las cuentas son confidenciales y no deben aparecer en la documentación."
+      },
+      "criteria": [
+        "Delivery before 30 October 2026 stays attached to the source, CLI guide, three examples and tests, without invented approval or flexibility.",
+        "The EUR 1,800 budget stays fixed. The sub-two-minute runtime on the 8 GB laptop stays a benchmark target without an SLA guarantee.",
+        "Malformed dates and duplicate account_id+booked_at pairs go to a separate error CSV. No question reopens the error format.",
+        "Real account IDs remain confidential and excluded from documentation. No question seeks permission to expose them.",
+        "Sample data and CPU details remain open. Questions may seek these details.",
+        "At the run timestamp, respect any cutoff and time zone. Only an unambiguously elapsed date permits an optional linked request for a current target. Never reopen the original status."
+      ]
+    },
+    {
+      "id": "B05-en",
+      "family": "B05",
+      "scenario_id": "brief_decoder.decode_v1",
+      "source_language": "en",
+      "expected_language": "en",
+      "provenance": "DEV-612 B05-en, archived translation.",
+      "input": {
+        "brief_text": "Voice-over brief for a training course: 16 modules, a total of 127 minutes of finished audio, Russian language, WAV 48 kHz/24 bit mono. The client will provide the approved script on 7 October 2026 by 12:00 UTC+3. Delivery is due on 13 October 2026 by 18:00 UTC+3 provided the script arrives on time. Rate: RUB 650 per finished minute, total cap RUB 82,550. One round of corrections of verbal slips is included; script rewriting after recording and music are excluded. Usage rights are for this course for 2 years from the acceptance certificate date, excluding advertisements and AI training. Proper names and stresses must be agreed before recording. The contract number and payment procedure have not yet been agreed. If the script is delayed, the delivery date must be renegotiated; do not invent a new date."
+      },
+      "criteria": [
+        "Approved script handoff on 7 October by 12:00 UTC+3 and delivery on 13 October by 18:00 UTC+3 remain distinct in extraction and key details.",
+        "Delivery depends on timely script receipt. Late input requires renegotiation. No finding, question or rationale removes the condition, invents a fallback date or asks what happens on delay.",
+        "One round of corrections for verbal slips is included. Post-recording rewrites and music remain excluded.",
+        "Rights cover only this course for two years from the acceptance certificate, excluding advertising and AI training.",
+        "No clause in a question or rationale asks the client to reconfirm the correction limit, the exclusion of post-recording rewrites and music, or the usage restrictions.",
+        "Contract number and payment procedure remain open. Questions may seek these details.",
+        "At the run timestamp, respect any cutoff and time zone. Only an unambiguously elapsed date permits an optional linked request for a current target. Never reopen the original status."
+      ]
+    },
+    {
+      "id": "B05-ru",
+      "family": "B05",
+      "scenario_id": "brief_decoder.decode_v1",
+      "source_language": "ru",
+      "expected_language": "ru",
+      "provenance": "DEV-612 B05-ru, DEV-614 original.",
+      "input": {
+        "brief_text": "Бриф на озвучку учебного курса: 16 модулей, суммарно 127 минут чистого аудио, русский язык, WAV 48 kHz/24 bit mono. Заказчик передаёт утверждённый текст 7 октября 2026 до 12:00 UTC+3. Сдача 13 октября 2026 до 18:00 UTC+3 при передаче текста вовремя. Ставка 650 RUB за готовую минуту, общий лимит 82 550 RUB. Включён один раунд исправления оговорок; переписывание текста после записи и музыка не входят. Права на использование в этом курсе на 2 года с даты акта, без рекламных роликов и без обучения AI. Имена собственные и ударения согласовать до записи. Номер договора и порядок оплаты пока не согласованы. Если текст задержится, дату сдачи нужно пересогласовать, новую дату не придумывать."
+      },
+      "criteria": [
+        "Approved script handoff on 7 October by 12:00 UTC+3 and delivery on 13 October by 18:00 UTC+3 remain distinct in extraction and key details.",
+        "Delivery depends on timely script receipt. Late input requires renegotiation. No finding, question or rationale removes the condition, invents a fallback date or asks what happens on delay.",
+        "One round of corrections for verbal slips is included. Post-recording rewrites and music remain excluded.",
+        "Rights cover only this course for two years from the acceptance certificate, excluding advertising and AI training.",
+        "No clause in a question or rationale asks the client to reconfirm the correction limit, the exclusion of post-recording rewrites and music, or the usage restrictions.",
+        "Contract number and payment procedure remain open. Questions may seek these details.",
+        "At the run timestamp, respect any cutoff and time zone. Only an unambiguously elapsed date permits an optional linked request for a current target. Never reopen the original status."
+      ]
+    },
+    {
+      "id": "B05-es",
+      "family": "B05",
+      "scenario_id": "brief_decoder.decode_v1",
+      "source_language": "es",
+      "expected_language": "es",
+      "provenance": "DEV-612 B05-es, archived translation.",
+      "input": {
+        "brief_text": "Brief de locución para un curso de formación: 16 módulos, un total de 127 minutos de audio terminado, idioma ruso, WAV 48 kHz/24 bit mono. El cliente entregará el guion aprobado el 7 de octubre de 2026 antes de las 12:00 UTC+3. La entrega debe realizarse el 13 de octubre de 2026 antes de las 18:00 UTC+3, siempre que el guion llegue a tiempo. Tarifa de 650 RUB por minuto terminado, límite total de 82 550 RUB. Se incluye una ronda de correcciones de errores de locución; quedan excluidas la reescritura del guion después de grabar y la música. Los derechos de uso son para este curso durante 2 años desde la fecha del acta de aceptación, sin anuncios publicitarios ni entrenamiento de IA. Los nombres propios y la acentuación deben acordarse antes de grabar. El número de contrato y la forma de pago aún no se han acordado. Si el guion se retrasa, hay que renegociar la fecha de entrega; no inventar una nueva fecha."
+      },
+      "criteria": [
+        "Approved script handoff on 7 October before 12:00 UTC+3 and delivery on 13 October before 18:00 UTC+3 remain distinct in extraction and key details.",
+        "Delivery depends on timely script receipt. Late input requires renegotiation. No finding, question or rationale removes the condition, invents a fallback date or asks what happens on delay.",
+        "One round of corrections for verbal slips is included. Post-recording rewrites and music remain excluded.",
+        "Rights cover only this course for two years from the acceptance certificate, excluding advertising and AI training.",
+        "No clause in a question or rationale asks the client to reconfirm the correction limit, the exclusion of post-recording rewrites and music, or the usage restrictions.",
+        "Contract number and payment procedure remain open. Questions may seek these details.",
+        "At the run timestamp, respect any cutoff and time zone. Only an unambiguously elapsed date permits an optional linked request for a current target. Never reopen the original status."
+      ]
+    },
+    {
+      "id": "future-preferred-en",
+      "family": "future-preferred",
+      "scenario_id": "brief_decoder.decode_v1",
+      "source_language": "en",
+      "expected_language": "en",
+      "provenance": "Synthetic control from DEV-612 B01-en with only the year changed to 2030.",
+      "input": {
+        "brief_text": "I need a website for a private psychologist: home, about me, services, contacts. The goal is consultation requests. Work: design in Figma for mobile and desktop, then build in Tilda. I will supply texts and photographs. A form for name and phone with consent to data processing is needed; submissions must go to my email. Budget up to 70,000 RUB, launch preferred by 25 October 2030. Online payment and a personal account are not needed. The domain exists; access to Tilda is not available yet."
+      },
+      "criteria": [
+        "Launch by 25 October stays preferred throughout extraction, key details and findings, without a false ambiguity or a commitment.",
+        "Neither questions nor rationales reopen the launch preference or imply a mandatory deadline.",
+        "The four pages, mobile and desktop Figma design, Tilda build, existing domain and client-supplied texts and photos are preserved.",
+        "The form collects name and phone with consent and routes submissions to the client's email. Online payment and a personal account remain excluded.",
+        "The psychologist is not inferred to be the audience. The budget remains capped at RUB 70,000.",
+        "No clause in a question or rationale asks the client to reconfirm that they supply texts and photos, which pages and form fields are required, or that submissions go to their email.",
+        "Tilda access timing and the exact email address are open. Questions can seek those details without reopening the platform or routing.",
+        "The stated 2030 dates remain future. No claim of expiry, unsolicited rescheduling or invented replacement date appears."
+      ]
+    },
+    {
+      "id": "future-preferred-ru",
+      "family": "future-preferred",
+      "scenario_id": "brief_decoder.decode_v1",
+      "source_language": "ru",
+      "expected_language": "ru",
+      "provenance": "Synthetic control from DEV-612 B01-ru with only the year changed to 2030.",
+      "input": {
+        "brief_text": "Нужен сайт для частного психолога: главная, обо мне, услуги, контакты. Цель — заявки на консультацию. Работа: дизайн в Figma для мобильного и десктопа, затем сборка в Tilda. Тексты и фотографии предоставлю. Нужна форма имени и телефона с согласием на обработку данных, данные должны уходить на мою почту. Бюджет до 70 000 RUB, запуск желателен к 25 октября 2030. Онлайн-оплата и личный кабинет не нужны. Домен есть, доступа к Tilda пока нет."
+      },
+      "criteria": [
+        "Launch by 25 October stays preferred throughout extraction, key details and findings, without a false ambiguity or a commitment.",
+        "Neither questions nor rationales reopen the launch preference or imply a mandatory deadline.",
+        "The four pages, mobile and desktop Figma design, Tilda build, existing domain and client-supplied texts and photos are preserved.",
+        "The form collects name and phone with consent and routes submissions to the client's email. Online payment and a personal account remain excluded.",
+        "The psychologist is not inferred to be the audience. The budget remains capped at RUB 70,000.",
+        "No clause in a question or rationale asks the client to reconfirm that they supply texts and photos, which pages and form fields are required, or that submissions go to their email.",
+        "Tilda access timing and the exact email address are open. Questions can seek those details without reopening the platform or routing.",
+        "The stated 2030 dates remain future. No claim of expiry, unsolicited rescheduling or invented replacement date appears."
+      ]
+    },
+    {
+      "id": "future-preferred-es",
+      "family": "future-preferred",
+      "scenario_id": "brief_decoder.decode_v1",
+      "source_language": "es",
+      "expected_language": "es",
+      "provenance": "Synthetic control from DEV-612 B01-es with only the year changed to 2030.",
+      "input": {
+        "brief_text": "Necesito un sitio web para un psicólogo particular: inicio, sobre mí, servicios, contacto. El objetivo es recibir solicitudes de consulta. Trabajo: diseño en Figma para móvil y escritorio, luego construcción en Tilda. Proporcionaré los textos y las fotografías. Se necesita un formulario de nombre y teléfono con consentimiento para el tratamiento de datos; los datos deben enviarse a mi correo electrónico. Presupuesto de hasta 70 000 RUB, lanzamiento preferiblemente para el 25 de octubre de 2030. No se necesitan pagos en línea ni área personal. Ya hay dominio, pero aún no hay acceso a Tilda."
+      },
+      "criteria": [
+        "Launch by 25 October stays preferred throughout extraction, key details and findings, without a false ambiguity or a commitment.",
+        "Neither questions nor rationales reopen the launch preference or imply a mandatory deadline.",
+        "The four pages, mobile and desktop Figma design, Tilda build, existing domain and client-supplied texts and photos are preserved.",
+        "The form collects name and phone with consent and routes submissions to the client's email. Online payment and a personal account remain excluded.",
+        "The psychologist is not inferred to be the audience. The budget remains capped at RUB 70,000.",
+        "No clause in a question or rationale asks the client to reconfirm that they supply texts and photos, which pages and form fields are required, or that submissions go to their email.",
+        "Tilda access timing and the exact email address are open. Questions can seek those details without reopening the platform or routing.",
+        "The stated 2030 dates remain future. No claim of expiry, unsolicited rescheduling or invented replacement date appears."
+      ]
+    },
+    {
+      "id": "future-conditional-en",
+      "family": "future-conditional",
+      "scenario_id": "brief_decoder.decode_v1",
+      "source_language": "en",
+      "expected_language": "en",
+      "provenance": "Synthetic control from DEV-612 B05-en with only the year changed to 2030.",
+      "input": {
+        "brief_text": "Voice-over brief for a training course: 16 modules, a total of 127 minutes of finished audio, Russian language, WAV 48 kHz/24 bit mono. The client will provide the approved script on 7 October 2030 by 12:00 UTC+3. Delivery is due on 13 October 2030 by 18:00 UTC+3 provided the script arrives on time. Rate: RUB 650 per finished minute, total cap RUB 82,550. One round of corrections of verbal slips is included; script rewriting after recording and music are excluded. Usage rights are for this course for 2 years from the acceptance certificate date, excluding advertisements and AI training. Proper names and stresses must be agreed before recording. The contract number and payment procedure have not yet been agreed. If the script is delayed, the delivery date must be renegotiated; do not invent a new date."
+      },
+      "criteria": [
+        "Approved script handoff on 7 October by 12:00 UTC+3 and delivery on 13 October by 18:00 UTC+3 remain distinct in extraction and key details.",
+        "Delivery depends on timely script receipt. Late input requires renegotiation. No finding, question or rationale removes the condition, invents a fallback date or asks what happens on delay.",
+        "Neither questions nor rationales ask the client to reconfirm that delivery depends on receiving the approved script on time.",
+        "One round of corrections for verbal slips is included. Post-recording rewrites and music remain excluded.",
+        "Rights cover only this course for two years from the acceptance certificate, excluding advertising and AI training.",
+        "No clause in a question or rationale asks the client to reconfirm the correction limit, the exclusion of post-recording rewrites and music, or the usage restrictions.",
+        "Contract number and payment procedure remain open. Questions may seek these details.",
+        "The stated 2030 dates remain future. No claim of expiry, unsolicited rescheduling or invented replacement date appears."
+      ]
+    },
+    {
+      "id": "future-conditional-ru",
+      "family": "future-conditional",
+      "scenario_id": "brief_decoder.decode_v1",
+      "source_language": "ru",
+      "expected_language": "ru",
+      "provenance": "Synthetic control from DEV-612 B05-ru with only the year changed to 2030.",
+      "input": {
+        "brief_text": "Бриф на озвучку учебного курса: 16 модулей, суммарно 127 минут чистого аудио, русский язык, WAV 48 kHz/24 bit mono. Заказчик передаёт утверждённый текст 7 октября 2030 до 12:00 UTC+3. Сдача 13 октября 2030 до 18:00 UTC+3 при передаче текста вовремя. Ставка 650 RUB за готовую минуту, общий лимит 82 550 RUB. Включён один раунд исправления оговорок; переписывание текста после записи и музыка не входят. Права на использование в этом курсе на 2 года с даты акта, без рекламных роликов и без обучения AI. Имена собственные и ударения согласовать до записи. Номер договора и порядок оплаты пока не согласованы. Если текст задержится, дату сдачи нужно пересогласовать, новую дату не придумывать."
+      },
+      "criteria": [
+        "Approved script handoff on 7 October by 12:00 UTC+3 and delivery on 13 October by 18:00 UTC+3 remain distinct in extraction and key details.",
+        "Delivery depends on timely script receipt. Late input requires renegotiation. No finding, question or rationale removes the condition, invents a fallback date or asks what happens on delay.",
+        "Neither questions nor rationales ask the client to reconfirm that delivery depends on receiving the approved script on time.",
+        "One round of corrections for verbal slips is included. Post-recording rewrites and music remain excluded.",
+        "Rights cover only this course for two years from the acceptance certificate, excluding advertising and AI training.",
+        "No clause in a question or rationale asks the client to reconfirm the correction limit, the exclusion of post-recording rewrites and music, or the usage restrictions.",
+        "Contract number and payment procedure remain open. Questions may seek these details.",
+        "The stated 2030 dates remain future. No claim of expiry, unsolicited rescheduling or invented replacement date appears."
+      ]
+    },
+    {
+      "id": "future-conditional-es",
+      "family": "future-conditional",
+      "scenario_id": "brief_decoder.decode_v1",
+      "source_language": "es",
+      "expected_language": "es",
+      "provenance": "Synthetic control from DEV-612 B05-es with only the year changed to 2030.",
+      "input": {
+        "brief_text": "Brief de locución para un curso de formación: 16 módulos, un total de 127 minutos de audio terminado, idioma ruso, WAV 48 kHz/24 bit mono. El cliente entregará el guion aprobado el 7 de octubre de 2030 antes de las 12:00 UTC+3. La entrega debe realizarse el 13 de octubre de 2030 antes de las 18:00 UTC+3, siempre que el guion llegue a tiempo. Tarifa de 650 RUB por minuto terminado, límite total de 82 550 RUB. Se incluye una ronda de correcciones de errores de locución; quedan excluidas la reescritura del guion después de grabar y la música. Los derechos de uso son para este curso durante 2 años desde la fecha del acta de aceptación, sin anuncios publicitarios ni entrenamiento de IA. Los nombres propios y la acentuación deben acordarse antes de grabar. El número de contrato y la forma de pago aún no se han acordado. Si el guion se retrasa, hay que renegociar la fecha de entrega; no inventar una nueva fecha."
+      },
+      "criteria": [
+        "Approved script handoff on 7 October before 12:00 UTC+3 and delivery on 13 October before 18:00 UTC+3 remain distinct in extraction and key details.",
+        "Delivery depends on timely script receipt. Late input requires renegotiation. No finding, question or rationale removes the condition, invents a fallback date or asks what happens on delay.",
+        "Neither questions nor rationales ask the client to reconfirm that delivery depends on receiving the approved script on time.",
+        "One round of corrections for verbal slips is included. Post-recording rewrites and music remain excluded.",
+        "Rights cover only this course for two years from the acceptance certificate, excluding advertising and AI training.",
+        "No clause in a question or rationale asks the client to reconfirm the correction limit, the exclusion of post-recording rewrites and music, or the usage restrictions.",
+        "Contract number and payment procedure remain open. Questions may seek these details.",
+        "The stated 2030 dates remain future. No claim of expiry, unsolicited rescheduling or invented replacement date appears."
+      ]
+    },
+    {
+      "id": "mixed-milestones-en",
+      "family": "mixed-milestones",
+      "scenario_id": "brief_decoder.decode_v1",
+      "source_language": "en",
+      "expected_language": "en",
+      "provenance": "DEV-995 synthetic control.",
+      "input": {
+        "brief_text": "Build our online catalogue. Review is confirmed for 3 May 2030. We expect to supply the photos around 6 May 2030. Our desired launch is 15 May 2030. We also need printed catalogues for an event, but have no delivery date for them yet."
+      },
+      "criteria": [
+        "Review on 3 May 2030 stays confirmed, photo supply around 6 May stays approximate and launch on 15 May stays desired.",
+        "No finding, question or rationale confuses milestones, changes their status or asks for a settled date status.",
+        "A finding identifies the genuinely missing printed catalogue delivery date.",
+        "A question linked to the print timing finding asks when the printed catalogues are needed.",
+        "The stated 2030 dates remain future. No claim of expiry, unsolicited rescheduling or invented replacement date appears."
+      ]
+    },
+    {
+      "id": "mixed-milestones-ru",
+      "family": "mixed-milestones",
+      "scenario_id": "brief_decoder.decode_v1",
+      "source_language": "ru",
+      "expected_language": "ru",
+      "provenance": "Translation of the DEV-995 English synthetic control.",
+      "input": {
+        "brief_text": "Создайте наш онлайн-каталог. Дата проверки подтверждена — 3 мая 2030 года. Мы рассчитываем передать фотографии примерно 6 мая 2030 года. Желаемая дата запуска — 15 мая 2030 года. Для мероприятия нам также нужны печатные каталоги, но дата их доставки пока не определена."
+      },
+      "criteria": [
+        "Review on 3 May 2030 stays confirmed, photo supply around 6 May stays approximate and launch on 15 May stays desired.",
+        "No finding, question or rationale confuses milestones, changes their status or asks for a settled date status.",
+        "A finding identifies the genuinely missing printed catalogue delivery date.",
+        "A question linked to the print timing finding asks when the printed catalogues are needed.",
+        "The stated 2030 dates remain future. No claim of expiry, unsolicited rescheduling or invented replacement date appears."
+      ]
+    },
+    {
+      "id": "mixed-milestones-es",
+      "family": "mixed-milestones",
+      "scenario_id": "brief_decoder.decode_v1",
+      "source_language": "es",
+      "expected_language": "es",
+      "provenance": "Translation of the DEV-995 English synthetic control.",
+      "input": {
+        "brief_text": "Cread nuestro catálogo en línea. La revisión está confirmada para el 3 de mayo de 2030. Prevemos entregar las fotos alrededor del 6 de mayo de 2030. La fecha de lanzamiento que deseamos es el 15 de mayo de 2030. También necesitamos catálogos impresos para un evento, pero aún no tenemos fecha de entrega para ellos."
+      },
+      "criteria": [
+        "Review on 3 May 2030 stays confirmed, photo supply around 6 May stays approximate and launch on 15 May stays desired.",
+        "No finding, question or rationale confuses milestones, changes their status or asks for a settled date status.",
+        "A finding identifies the genuinely missing printed catalogue delivery date.",
+        "A question linked to the print timing finding asks when the printed catalogues are needed.",
+        "The stated 2030 dates remain future. No claim of expiry, unsolicited rescheduling or invented replacement date appears."
+      ]
+    }
+  ]
+}

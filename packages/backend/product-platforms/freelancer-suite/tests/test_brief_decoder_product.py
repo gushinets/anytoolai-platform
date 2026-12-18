@@ -690,6 +690,30 @@ def test_feasibility_prompts_preserve_stated_constraints(prompt_ref: str, rule: 
     assert rule in _registered_prompt(prompt_ref)
 
 
+@pytest.mark.parametrize(
+    ("prompt_ref", "rule"),
+    [
+        ("brief_decoder.detect_issues.v1", "each date against its own milestone in `source_text`"),
+        ("brief_decoder.detect_issues.v1", "Preferred or desired dates are targets"),
+        ("brief_decoder.detect_issues.v1", "Keep each conditional deadline with its prerequisite"),
+        ("brief_decoder.detect_issues.v1", "A past preference remains a preference."),
+        (
+            "brief_decoder.generate_questions.v1",
+            "question and rationale against the same milestone in `context`",
+        ),
+        ("brief_decoder.generate_questions.v1", "Never ask to restate a known date status."),
+        ("brief_decoder.generate_questions.v1", "Skip an issue based solely on a false ambiguity."),
+        (
+            "brief_decoder.generate_questions.v1",
+            "If the date has demonstrably passed and the issue concerns current timing, "
+            "ask only for the updated target",
+        ),
+    ],
+)
+def test_date_prompts_preserve_milestone_status(prompt_ref: str, rule: str) -> None:
+    assert rule in _registered_prompt(prompt_ref)
+
+
 def test_summary_prompt_names_gaps_in_words_not_field_keys() -> None:
     """ANY-615: requesting missing fields by name made the model copy raw keys to the reader."""
     prompt = (PRODUCT_DIR / "prompts" / "generate_summary.v1.md").read_text(encoding="utf-8")
