@@ -127,9 +127,10 @@ The required GitHub status checks for `main` are:
 - `baseline (windows-latest)`
 - `compose-smoke-prod`
 
-`baseline (ubuntu-latest)` is covered by `full-check`; `compose-smoke-dev` is covered more deeply
-by `atoms-proof`; the separate `frontend` and `docs` workflows are covered by `full-check` and are
-not duplicate required checks. `live-canary` remains an optional credentialed scheduled check.
+Linux `full-check` runs `doctor`, the baseline (including documentation validation and
+generated-file checks) and frontend checks. Windows runs `doctor` and the baseline separately.
+`compose-smoke-dev` complements the deeper `atoms-proof` check. `live-canary` remains an
+optional credentialed scheduled check.
 
 CI makes `full-check` fail when the reusable Trivy dependency scan fails. Its blocking threshold
 is High/Critical, including dev dependencies; lower-severity and Dockerfile findings remain in

@@ -5,6 +5,12 @@ on:
       command:
         required: true
         type: string
+# github.workflow identifies the caller, so different products never cancel each other.
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name == 'pull_request' &&
+    github.run_attempt == '1' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:

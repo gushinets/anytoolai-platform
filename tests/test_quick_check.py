@@ -389,6 +389,8 @@ def test_main_excludes_slow_tests_from_fast_pytest_path(monkeypatch) -> None:
 
     assert quick_check.main() == 0
 
+    assert [sys.executable, "scripts/agent/validate_docs.py"] in commands
+    assert [sys.executable, "scripts/agent/runner.py", "generate-docs", "--check"] in commands
     pytest_command = commands[-1]
     assert pytest_command[:7] == [
         "/tmp/.quick-check-venv/bin/python",
