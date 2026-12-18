@@ -695,6 +695,42 @@ def test_date_status_report_rejects_a_past_result_for_the_future_control(
 
 
 @pytest.mark.parametrize("language", ["en", "ru", "es"])
+@pytest.mark.parametrize(
+    ("family", "control", "criterion"),
+    [
+        (
+            "B01",
+            "future-preferred",
+            "No clause in a question or rationale asks the client to reconfirm that they "
+            "supply texts and photos, which pages and form fields are required, or that "
+            "submissions go to their email.",
+        ),
+        (
+            "B05",
+            "future-conditional",
+            "No clause in a question or rationale asks the client to reconfirm the correction "
+            "limit, the exclusion of post-recording rewrites and music, or the usage restrictions.",
+        ),
+    ],
+    ids=["website", "voice-over"],
+)
+def test_date_status_requires_review_of_settled_facts_in_every_clause(
+    date_status_cases, question_archive, language, family, control, criterion,
+):
+    case = date_status_cases[f"{family}-{language}"]
+    assert criterion in date_status_cases[f"{control}-{language}"]["criteria"]
+    source = next(r for r in question_archive["runs"] if r["run_id"] == f"{case['id']}--2")
+    run = date_status_record(case, source["output"])
+    review = completed_review(run)
+    assert criterion in review["criteria"]
+    assert evaluation.review_status(run, review) == "PASS"
+    review["criteria"][criterion] = None
+    assert evaluation.review_status(run, review) == "PENDING"
+    review["criteria"][criterion] = False
+    assert evaluation.review_status(run, review) == "FAIL"
+
+
+@pytest.mark.parametrize("language", ["en", "ru", "es"])
 def test_future_conditional_requires_review_of_reconfirmation(
     date_status_cases, question_archive, language,
 ):

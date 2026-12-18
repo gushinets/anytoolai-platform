@@ -52,6 +52,13 @@ unused summary prompt, schemas, validators, workflow, provider settings, API or 
 - [x] Test the report and review decisions, check historical compatibility and verify
   that all 18 inputs remain unchanged.
 
+### Review round 2
+
+- [x] Require reviewers to check each clause for requests to reconfirm settled
+  facts in B01, B05 and both future controls across English, Russian and Spanish.
+- [x] Verify that questions about access and contract details remain eligible
+  and that a rejected clause fails the review. Preserve all original inputs.
+
 ## Live acceptance in the parent task
 
 The owner confirmed that the parent task covers live acceptance. DEV-995 supplies
@@ -140,3 +147,10 @@ Post-change template SHA-256 in the checkout
   and affirmative reviews. All six matching pairs passed and all six year
   mismatches failed on `brief_text` across English, Russian and Spanish.
   This verifies the evaluator. Live acceptance stays with the parent task.
+- 2026-12-18 — Review round 2. Six paired tests failed on the missing criteria
+  before the change. All 1,649 focused tests passed afterward. An offline
+  check of all 12 affected cases retained questions about Tilda access and
+  contract details. For compound questions with a redundant second clause,
+  leaving the new decision open yielded PENDING and marking it false yielded
+  FAIL. Reviewers assess the meaning of each clause. All 18 input texts and
+  the six unrelated cases matched the previous commit.
