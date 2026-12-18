@@ -15,7 +15,7 @@
 Keep every date tied to its milestone, status and prerequisites throughout the analysis.
 A preferred launch remains a preference. Preserve independent questions such as when
 access will be available. Change only the two registered product prompts, evaluation
-suite registration, multilingual examples and focused tests. No changes to A01, the
+tool, multilingual examples and focused tests. No changes to A01, the
 unused summary prompt, schemas, validators, workflow, provider settings, API or UI.
 
 ## Baseline
@@ -42,6 +42,15 @@ unused summary prompt, schemas, validators, workflow, provider settings, API or 
 - [x] Demonstrate failing prompt tests on the original templates.
 - [x] Update A04 and A05 independently and check projected results.
 - [x] Run config, quick, focused product/API/evaluation, docs, generated docs and full checks.
+
+### Review round 1
+
+- [x] Reproduce a positive report for a 2026 result assigned to a 2030 case.
+  Check the original brief in the shared Brief Decoder evidence validation path.
+- [x] Require a separate review decision on reconfirming the script prerequisite
+  and preserve strict Spanish cutoffs in the scoring criteria.
+- [x] Test the report and review decisions, check historical compatibility and verify
+  that all 18 inputs remain unchanged.
 
 ## Live acceptance in the parent task
 
@@ -120,3 +129,14 @@ Post-change template SHA-256 in the checkout
   successful end-to-end `full-check` invocation. The live stack was stopped.
   The original evidence SHA-256 remained
   `8dee2100e5a09edacfe1252f3d33d3e05b0ca0d115926bb9d8289e0b0a7133d6`.
+- 2026-12-18 — Review round 1. Seven regression cases reproduced the three
+  findings before the fix. Collection and reporting now check the verbatim
+  brief for both supported Brief Decoder versions. The positive review test
+  uses the matching B01 result and artifact. All 18 inputs stayed unchanged.
+  Future conditional cases require a decision on reconfirmation in all three
+  languages. Spanish B02, B05 and the conditional control retain strict cutoffs.
+- 2026-12-18 — 1,720 focused evaluator, product and API tests passed. A separate
+  offline CLI check used archived B01 and B05 outputs with synthetic ledgers
+  and affirmative reviews. All six matching pairs passed and all six year
+  mismatches failed on `brief_text` across English, Russian and Spanish.
+  This verifies the evaluator. Live acceptance stays with the parent task.

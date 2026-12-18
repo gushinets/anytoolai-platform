@@ -636,11 +636,15 @@ def date_status_cases():
     return {case["id"]: case for case in cases}
 
 
-def test_date_status_archived_inputs_and_year_only_controls(date_status_cases):
-    texts = {key: case["input"]["brief_text"] for key, case in date_status_cases.items()}
+@pytest.fixture(scope="module")
+def question_archive():
     archive = ROOT / "docs/exec-plans/active/dev-612-brief-decoder-questions.evidence.json"
-    originals = json.loads(archive.read_text(encoding="utf-8"))["cases"]
-    archived = {case["id"]: case["input"]["brief_text"] for case in originals}
+    return json.loads(archive.read_text(encoding="utf-8"))
+
+
+def test_date_status_archived_inputs_and_year_only_controls(date_status_cases, question_archive):
+    texts = {key: case["input"]["brief_text"] for key, case in date_status_cases.items()}
+    archived = {case["id"]: case["input"]["brief_text"] for case in question_archive["cases"]}
     assert hashlib.sha256(texts["B01-en"].encode()).hexdigest() == (
         "95e84ea68fc2526f3a2f7741be3b0f8c7c96a54030a78c8d060f97f05ef9ac2f"
     )
@@ -652,9 +656,18 @@ def test_date_status_archived_inputs_and_year_only_controls(date_status_cases):
         assert texts[f"future-conditional-{lang}"] == texts[f"B05-{lang}"].replace("2026", "2030")
 
 
-def test_date_status_review_requires_a_decision_on_the_launch_preference(date_status_cases):
-    run = projected_brief_decoder_record()
-    run["case"] = date_status_cases["B01-ru"]
+def date_status_record(case, output):
+    run = projected_brief_decoder_record(language=case["expected_language"])
+    run.update(case=case, output=output)
+    run["ledger"]["artifacts"][0]["content_json"] = output
+    return run
+
+
+def test_date_status_review_requires_a_decision_on_the_launch_preference(
+    date_status_cases, question_archive,
+):
+    source = next(r for r in question_archive["runs"] if r["run_id"] == "B01-ru--1")
+    run = date_status_record(date_status_cases["B01-ru"], source["output"])
     criterion = next(item for item in run["case"]["criteria"] if "launch preference" in item)
     review = completed_review(run)
     assert evaluation.review_status(run, review) == "PASS"
@@ -662,6 +675,57 @@ def test_date_status_review_requires_a_decision_on_the_launch_preference(date_st
     assert evaluation.review_status(run, review) == "FAIL"
     review["criteria"][criterion] = None
     assert evaluation.review_status(run, review) == "PENDING"
+
+
+def test_date_status_report_rejects_a_past_result_for_the_future_control(
+    date_status_cases, question_archive, monkeypatch, tmp_path, capsys,
+):
+    source = next(r for r in question_archive["runs"] if r["run_id"] == "B01-en--2")
+    valid = date_status_record(date_status_cases["B01-en"], source["output"])
+    mismatch = date_status_record(date_status_cases["future-preferred-en"], source["output"])
+    valid_key, mismatch_key = write_report_inputs(tmp_path, valid, mismatch)
+    monkeypatch.setattr(sys, "argv", cli_args("report", tmp_path))
+
+    assert evaluation.main() == 1
+    passed, failed = capsys.readouterr().out.splitlines()
+    assert passed == f"{valid_key}: PASS"
+    assert failed.startswith(f"{mismatch_key}: FAIL")
+    assert "brief_text" in failed
+    assert evaluation.review_status(mismatch, completed_review(mismatch)) == "FAIL"
+
+
+@pytest.mark.parametrize("language", ["en", "ru", "es"])
+def test_future_conditional_requires_review_of_reconfirmation(
+    date_status_cases, question_archive, language,
+):
+    case = date_status_cases[f"future-conditional-{language}"]
+    source = next(r for r in question_archive["runs"] if r["run_id"] == f"B05-{language}--2")
+    # Mirror the control's year change in the brief, extracted facts and projected text.
+    output = json.loads(json.dumps(source["output"]).replace("2026", "2030"))
+    run = date_status_record(case, output)
+    criterion = (
+        "Neither questions nor rationales ask the client to reconfirm that delivery "
+        "depends on receiving the approved script on time."
+    )
+    review = completed_review(run)
+    assert criterion in review["criteria"]
+    assert evaluation.review_status(run, review) == "PASS"
+    review["criteria"][criterion] = False
+    assert evaluation.review_status(run, review) == "FAIL"
+
+
+@pytest.mark.parametrize(
+    ("case_id", "cutoffs"),
+    [
+        ("B02-es", ("before 30 October 2026",)),
+        ("B05-es", ("before 12:00 UTC+3", "before 18:00 UTC+3")),
+        ("future-conditional-es", ("before 12:00 UTC+3", "before 18:00 UTC+3")),
+    ],
+)
+def test_date_status_spanish_cutoffs_are_exclusive(date_status_cases, case_id, cutoffs):
+    criteria = " ".join(date_status_cases[case_id]["criteria"])
+    for cutoff in cutoffs:
+        assert cutoff in criteria
 
 
 def test_task_presence_suite_selection(monkeypatch, tmp_path, brief_collector):
@@ -895,6 +959,13 @@ def test_archived_v2_brief_decoder_keeps_its_document_step():
     run["ledger"]["actions"].pop()
     run["ledger"]["calls"].pop()
     assert evaluation.review_status(run, completed_review(run)) == "PENDING"
+
+
+@pytest.mark.parametrize("source", [None, {}, {"brief_text": "Different brief"}])
+def test_brief_decoder_requires_matching_input_even_for_legacy_results(source):
+    run = brief_decoder_record()
+    run["case"] = {**run["case"], "input": source}
+    assert evaluation.review_status(run, completed_review(run)) == "FAIL"
 
 
 def write_report_inputs(out, *runs, historical=False):

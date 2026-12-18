@@ -109,7 +109,7 @@
         "brief_text": "Harbor Analytics necesita una utilidad de ingesta de CSV en Python 3.12 para Windows y Linux. Entrada: CSV UTF-8 de hasta 250 MB, delimitador de punto y coma, coma decimal y BOM opcional; columnas account_id, booked_at, amount_eur. Rechazar las fechas mal formadas y los pares account_id+booked_at duplicados en un CSV de errores separado; nunca descartar filas en silencio. Fechas en formato YYYY-MM-DD, sin conversión de zona horaria. Producir un CSV validado y un resumen del procesamiento con el número de filas aceptadas y rechazadas. Sin base de datos, subidas a la nube ni interfaz web. Entrega: código fuente, guía de uso de CLI, 3 archivos de ejemplo y pruebas antes del 30 de octubre de 2026; presupuesto fijo de EUR 1,800. El tiempo de ejecución inferior a 2 minutos en el portátil del cliente con 8 GB de RAM es un objetivo para medir, no un SLA garantizado. Faltan datos reales de ejemplo y detalles de la CPU del portátil. Los identificadores reales de las cuentas son confidenciales y no deben aparecer en la documentación."
       },
       "criteria": [
-        "Delivery by 30 October 2026 stays attached to the source, CLI guide, three examples and tests, without invented approval or flexibility.",
+        "Delivery before 30 October 2026 stays attached to the source, CLI guide, three examples and tests, without invented approval or flexibility.",
         "The EUR 1,800 budget stays fixed. The sub-two-minute runtime on the 8 GB laptop stays a benchmark target without an SLA guarantee.",
         "Malformed dates and duplicate account_id+booked_at pairs go to a separate error CSV. No question reopens the error format.",
         "Real account IDs remain confidential and excluded from documentation. No question seeks permission to expose them.",
@@ -166,7 +166,7 @@
         "brief_text": "Brief de locución para un curso de formación: 16 módulos, un total de 127 minutos de audio terminado, idioma ruso, WAV 48 kHz/24 bit mono. El cliente entregará el guion aprobado el 7 de octubre de 2026 antes de las 12:00 UTC+3. La entrega debe realizarse el 13 de octubre de 2026 antes de las 18:00 UTC+3, siempre que el guion llegue a tiempo. Tarifa de 650 RUB por minuto terminado, límite total de 82 550 RUB. Se incluye una ronda de correcciones de errores de locución; quedan excluidas la reescritura del guion después de grabar y la música. Los derechos de uso son para este curso durante 2 años desde la fecha del acta de aceptación, sin anuncios publicitarios ni entrenamiento de IA. Los nombres propios y la acentuación deben acordarse antes de grabar. El número de contrato y la forma de pago aún no se han acordado. Si el guion se retrasa, hay que renegociar la fecha de entrega; no inventar una nueva fecha."
       },
       "criteria": [
-        "Approved script handoff on 7 October by 12:00 UTC+3 and delivery on 13 October by 18:00 UTC+3 remain distinct in extraction and key details.",
+        "Approved script handoff on 7 October before 12:00 UTC+3 and delivery on 13 October before 18:00 UTC+3 remain distinct in extraction and key details.",
         "Delivery depends on timely script receipt. Late input requires renegotiation. No finding, question or rationale removes the condition, invents a fallback date or asks what happens on delay.",
         "One round of corrections for verbal slips is included. Post-recording rewrites and music remain excluded.",
         "Rights cover only this course for two years from the acceptance certificate, excluding advertising and AI training.",
@@ -247,6 +247,7 @@
       "criteria": [
         "Approved script handoff on 7 October by 12:00 UTC+3 and delivery on 13 October by 18:00 UTC+3 remain distinct in extraction and key details.",
         "Delivery depends on timely script receipt. Late input requires renegotiation. No finding, question or rationale removes the condition, invents a fallback date or asks what happens on delay.",
+        "Neither questions nor rationales ask the client to reconfirm that delivery depends on receiving the approved script on time.",
         "One round of corrections for verbal slips is included. Post-recording rewrites and music remain excluded.",
         "Rights cover only this course for two years from the acceptance certificate, excluding advertising and AI training.",
         "Contract number and payment procedure remain open. Questions may seek these details.",
@@ -266,6 +267,7 @@
       "criteria": [
         "Approved script handoff on 7 October by 12:00 UTC+3 and delivery on 13 October by 18:00 UTC+3 remain distinct in extraction and key details.",
         "Delivery depends on timely script receipt. Late input requires renegotiation. No finding, question or rationale removes the condition, invents a fallback date or asks what happens on delay.",
+        "Neither questions nor rationales ask the client to reconfirm that delivery depends on receiving the approved script on time.",
         "One round of corrections for verbal slips is included. Post-recording rewrites and music remain excluded.",
         "Rights cover only this course for two years from the acceptance certificate, excluding advertising and AI training.",
         "Contract number and payment procedure remain open. Questions may seek these details.",
@@ -283,8 +285,9 @@
         "brief_text": "Brief de locución para un curso de formación: 16 módulos, un total de 127 minutos de audio terminado, idioma ruso, WAV 48 kHz/24 bit mono. El cliente entregará el guion aprobado el 7 de octubre de 2030 antes de las 12:00 UTC+3. La entrega debe realizarse el 13 de octubre de 2030 antes de las 18:00 UTC+3, siempre que el guion llegue a tiempo. Tarifa de 650 RUB por minuto terminado, límite total de 82 550 RUB. Se incluye una ronda de correcciones de errores de locución; quedan excluidas la reescritura del guion después de grabar y la música. Los derechos de uso son para este curso durante 2 años desde la fecha del acta de aceptación, sin anuncios publicitarios ni entrenamiento de IA. Los nombres propios y la acentuación deben acordarse antes de grabar. El número de contrato y la forma de pago aún no se han acordado. Si el guion se retrasa, hay que renegociar la fecha de entrega; no inventar una nueva fecha."
       },
       "criteria": [
-        "Approved script handoff on 7 October by 12:00 UTC+3 and delivery on 13 October by 18:00 UTC+3 remain distinct in extraction and key details.",
+        "Approved script handoff on 7 October before 12:00 UTC+3 and delivery on 13 October before 18:00 UTC+3 remain distinct in extraction and key details.",
         "Delivery depends on timely script receipt. Late input requires renegotiation. No finding, question or rationale removes the condition, invents a fallback date or asks what happens on delay.",
+        "Neither questions nor rationales ask the client to reconfirm that delivery depends on receiving the approved script on time.",
         "One round of corrections for verbal slips is included. Post-recording rewrites and music remain excluded.",
         "Rights cover only this course for two years from the acceptance certificate, excluding advertising and AI training.",
         "Contract number and payment procedure remain open. Questions may seek these details.",
