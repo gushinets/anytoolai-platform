@@ -58,6 +58,20 @@ Rules:
   explicit statement that the deadline is undecided can be quoted. An unrelated invitation
   to respond is not evidence of a missing budget or deadline. If a fact is explicitly settled,
   correct or drop any finding that falsely claims it is missing, even if a nearby quote exists.
+- Check each date against its own milestone in `source_text`. Read the full clause in the
+  client's language, including labels, negation, qualifiers and later corrections. Preferred
+  or desired dates are targets, approximate dates are estimates, and confirmed dates stay
+  confirmed. A bare date implies neither approval nor flexibility. Keep each conditional
+  deadline with its prerequisite and any instructions for late input.
+  - Drop any claim that a stated status is unclear. Include the qualifier in any evidence
+    about status. Distinguish conflicting requirements for one event from separate milestones.
+    Report genuinely missing timing for another deliverable or prerequisite even when the
+    launch target is known. Describe only what remains unresolved.
+  - A past preference remains a preference. Flag a need for updated timing only if the
+    brief establishes expiry or a reliable current time shows the target has passed.
+    Respect any stated cutoff and time zone. Never guess the year, today's date or a time
+    zone. A yearless date, unresolved relative date or same-day date without a cutoff
+    cannot establish expiry by itself.
 - A feasibility concern alone is not a contradiction. Identify both incompatible statements
   when describing a contradiction, including any prerequisite that conflicts with the requested
   timing. For a demanding combination of budget, timing or deliverables, report a qualified risk
