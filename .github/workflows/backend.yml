@@ -5,7 +5,10 @@ on:
     branches:
       - main
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  # A retry checks the original commit and must not displace a pending PR head.
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name == 'pull_request' &&
+    github.run_attempt == '1' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read

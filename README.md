@@ -34,7 +34,9 @@ It strips caller-provided `PYTHONPATH`, so no manual `PYTHONPATH` setup is requi
 The backend workflow runs on pull requests and pushes to `main`. Windows runs the baseline
 directly. Linux runs it inside `full-check`, including documentation validation and the
 generated-file check, then runs the frontend suite. Both jobs run `doctor` first.
-New PR runs supersede older runs of the same backend or browser smoke workflow on that PR.
+New PR commits supersede earlier first attempts of the same backend or browser smoke workflow
+on that PR. Retries run separately, including their Trivy scans, so retrying an older commit
+cannot cancel checks on the latest commit.
 These workflows use a separate group per run for pushes to `main`, manual runs and scheduled runs.
 The reusable Trivy scan has its own concurrency policy. A later push to `main` can still cancel
 an earlier scan for the same workflow and ref.

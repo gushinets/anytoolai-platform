@@ -536,20 +536,55 @@ def test_backend_keeps_both_platforms_and_runs_the_linux_baseline_once() -> None
     assert windows["name"] == "baseline (windows-latest)"
     assert windows["runs-on"] == "windows-latest"
     assert jobs["full-check"]["runs-on"] == "ubuntu-latest"
+    all_commands = "\n".join(
+        step["run"] for job in jobs.values() for step in job.get("steps", []) if "run" in step
+    )
     prefix = "uv run --no-sync python scripts/agent/runner.py "
     for job, check in ((windows, "quick-check"), (jobs["full-check"], "full-check")):
         commands = [step["run"] for step in job["steps"] if "run" in step]
         assert commands.index(prefix + "doctor") < commands.index(prefix + check)
+        assert all_commands.count("scripts/agent/runner.py " + check) == 1
     assert not (directory / "frontend.yml").exists()
     assert not (directory / "docs.yml").exists()
 
 
-@pytest.mark.parametrize("filename", ["backend.yml", "product-smoke.yml", "client-handoff-smoke.yml"])
-def test_ci_cancels_only_older_runs_of_the_same_workflow_and_pr(filename) -> None:
+def test_full_check_fails_if_the_reusable_trivy_scan_does_not_succeed() -> None:
+    path = Path(__file__).resolve().parents[1] / ".github/workflows/backend.yml"
+    jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+    assert jobs["trivy"]["uses"] == "./.github/workflows/trivy.yml"
+    full_check = jobs["full-check"]
+    assert full_check["needs"] == "trivy"
+    assert full_check["if"] == "${{ !cancelled() }}"
+    assert not full_check.get("continue-on-error")
+    assert any(
+        step.get("if") == "${{ needs.trivy.result != 'success' }}"
+        and step.get("run") == "exit 1"
+        and not step.get("continue-on-error")
+        for step in full_check["steps"]
+    )
+
+
+@pytest.mark.parametrize(
+    "filename", ["backend.yml", "product-smoke.yml", "client-handoff-smoke.yml"]
+)
+def test_ci_groups_only_first_attempts_of_the_same_workflow_and_pr(filename) -> None:
     path = Path(__file__).resolve().parents[1] / ".github/workflows" / filename
     policy = yaml.safe_load(path.read_text(encoding="utf-8"))["concurrency"]
-    assert policy["group"] == "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}"
+    assert policy["group"] == (
+        "${{ github.workflow }}-${{ github.event_name == 'pull_request' && "
+        "github.run_attempt == '1' && github.ref || github.run_id }}"
+    )
     assert policy["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
+
+
+def test_trivy_leaves_pr_cancellation_to_the_caller_and_groups_other_scans_by_ref() -> None:
+    path = Path(__file__).resolve().parents[1] / ".github/workflows/trivy.yml"
+    policy = yaml.safe_load(path.read_text(encoding="utf-8"))["concurrency"]
+    assert policy["group"] == (
+        "trivy-${{ github.workflow }}-${{ github.event_name == 'pull_request' && "
+        "github.run_id || github.ref }}"
+    )
+    assert policy["cancel-in-progress"] is True
 
 
 def test_required_backend_workflow_runs_canonical_postgresql_check() -> None:

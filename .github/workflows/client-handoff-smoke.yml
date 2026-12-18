@@ -18,7 +18,9 @@ on:
     # Weekly baseline run against main, independent of any particular PR's paths.
     - cron: "0 7 * * 1"
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name == 'pull_request' &&
+    github.run_attempt == '1' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
