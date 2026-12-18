@@ -2,8 +2,17 @@
 
 Run from a clean checkout of the commit under review. Record the SHA and tool versions.
 Use the pnpm version in the root packageManager field (10.34.1 at 4f1c3a71).
-If the system pnpm differs, use Corepack for these commands and ensure the runner
-also finds the pinned pnpm on PATH.
+If the system pnpm differs, Corepack can select the pinned version for shell commands.
+
+On Windows, a Corepack `pnpm.cmd` shim can work in PowerShell while the Python
+runner fails to launch `pnpm`. Put the matching native `pnpm.exe` on PATH before
+the shims. For Windows x64, the executable is in `@pnpm/win-x64` at the same
+version as the root pin. Verify that Python prints the pinned version from the
+repository root before continuing.
+
+```powershell
+python -c "import subprocess; subprocess.run(['pnpm', '--version'], check=True)"
+```
 
 ## Trace every resolution
 
