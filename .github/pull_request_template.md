@@ -1,17 +1,17 @@
 <!--
-Required PR title format: ANY-<number> - <summary>
-Example: ANY-338 - Propagate Core closed enums through OpenAPI and CE-kit boundaries
-Pattern: ^ANY-[1-9][0-9]* - \S.*$
+Required PR title format: DEV-<number> - <summary> or ANY-<number> - <summary>
+Example: DEV-1043 - Accept DEV and ANY issue keys in PR metadata
+Pattern: ^(?:DEV|ANY)-[1-9][0-9]* - \S.*$
 
-Existing open PRs are not rewritten. Older titles must be updated before the PR's next edit,
-synchronize, or reopen event after the validation workflow is merged.
+Existing ANY titles remain valid when the issue URL matches.
+The same rules apply to automated and manual PRs.
 -->
 
 ## Linear issue
 
-<!-- Full Linear issue URL is required. Do not invent a ticket number. -->
+<!-- Replace the placeholder with exactly one full Linear URL. Match the title's prefix and number. Do not invent a ticket number. -->
 
-https://linear.app/paveldik/issue/ANY-000/replace-with-real-issue
+https://linear.app/paveldik/issue/DEV-000/replace-with-real-issue
 
 ## Summary
 
