@@ -35,7 +35,9 @@ The backend workflow runs on pull requests and pushes to `main`. Windows runs th
 directly. Linux runs it inside `full-check`, including documentation validation and the
 generated-file check, then runs the frontend suite. Both jobs run `doctor` first.
 New PR runs supersede older runs of the same backend or browser smoke workflow on that PR.
-Pushes to `main`, manual runs and scheduled runs remain independent.
+These workflows use a separate group per run for pushes to `main`, manual runs and scheduled runs.
+The reusable Trivy scan has its own concurrency policy. A later push to `main` can still cancel
+an earlier scan for the same workflow and ref.
 
 `atoms-proof` and `live-canary` (see `docs/product-specs/mvp-a-platform-kernel.md`) also require
 `.quick-check-venv` and launch their subprocess with its python, not the caller's own interpreter.
