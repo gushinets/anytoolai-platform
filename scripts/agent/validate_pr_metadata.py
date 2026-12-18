@@ -6,10 +6,10 @@ import re
 import sys
 
 LINEAR_ISSUE_KEY = r"(?:DEV|ANY)-[1-9][0-9]*"
-PR_INLINE_PATTERN = re.compile(r"<!--|(?<!`)(`+)(?!`)[^`]+\1(?!`)")
+PR_INLINE_PATTERN = re.compile(r"<!--|`+")
 TITLE_PATTERN = re.compile(rf"^({LINEAR_ISSUE_KEY}) - \S.*$")
 LINEAR_SECTION_PATTERN = re.compile(
-    r"^ {0,3}## Linear issue[ \t]*(?:\n|\Z)(?P<content>.*?)(?=^ {0,3}#{1,2}(?:[ \t]|$)|\Z)",
+    r"^ {0,3}## Linear issue[ \t]*(?:\n|\Z)(?P<content>.*?)(?=(?:^ {0,3}#{1,2}(?:[ \t]|$))|\Z)",
     re.MULTILINE | re.DOTALL,
 )
 FENCE_PATTERN = re.compile(r" {0,3}(`{3,}+|~{3,}+)(.*)")
@@ -20,6 +20,21 @@ LINEAR_URL_PATTERN = re.compile(
 
 class MetadataError(ValueError):
     pass
+
+
+def _next_pr_marker(line: str, start: int) -> tuple[int, int, bool]:
+    """Return the next comment opener or code span, or the end of the line."""
+    for marker in PR_INLINE_PATTERN.finditer(line, start):
+        if marker[0] == "<!--":
+            return marker.start(), marker.end(), True
+        # Compare whole backtick runs once. A partial closing run leaves the text visible.
+        close = line.find("`", marker.end())
+        if close == -1:
+            continue
+        end = close + len(marker[0])
+        if line.startswith(marker[0], close) and not line.startswith("`", end):
+            return marker.start(), end, False
+    return len(line), len(line), False
 
 
 def _visible_pr_text(line: str, in_comment: bool) -> tuple[str, bool]:
@@ -34,13 +49,9 @@ def _visible_pr_text(line: str, in_comment: bool) -> tuple[str, bool]:
             start = end + 3
             in_comment = False
         else:
-            marker = PR_INLINE_PATTERN.search(line, start)
-            if not marker:
-                visible.append(line[start:])
-                break
-            visible.append(line[start : marker.start()])
-            start = marker.end()
-            in_comment = marker[0] == "<!--"
+            before, end, in_comment = _next_pr_marker(line, start)
+            visible.append(line[start:before])
+            start = end
     return " ".join(visible), in_comment
 
 
