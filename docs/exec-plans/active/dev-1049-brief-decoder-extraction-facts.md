@@ -155,3 +155,33 @@ and `artifact_01797615490577373046_0000000659_adf34919400d4549baa3da27e068edf1` 
 
 The final focused suite passed 1,333 tests. Config, architecture, documentation and whitespace
 checks passed for the follow-up.
+
+## Promised-photo review follow-up
+
+- Require the future supply of photos and leave their approval unspecified in A01, the canonical
+  brief and Key details for both budget families in Russian, English and Spanish.
+- Collect three new attempts per case against the final A01 prompt and verify the budget controls
+  and material statuses from the correlated artifacts.
+
+The review follow-up tightened 18 criteria across the six budget cases. The source inputs
+match the previous versions. Fixture SHA-256 is `ef99878d07c50a435971472df30d916583d29213de67e460200d3d6bde6908ea`.
+
+All 18 live attempts passed the revised rubric on the previously verified final worker
+image with Luna at observed medium effort. Each attempt kept the outlines approved and
+the photos promised with approval unspecified. Raw A01, the canonical brief and Key details
+agreed. All nine pending-budget runs kept the approval status and left the amount unspecified.
+All nine unstated-budget runs left the budget absent.
+
+| Family | RU | EN | ES |
+| --- | ---: | ---: | ---: |
+| Pending budget | 3/3 | 3/3 | 3/3 |
+| Unstated budget | 3/3 | 3/3 | 3/3 |
+
+For the same English unstated-budget input, earlier A01 artifact
+`artifact_01797611419611564692_0000000675_d06946b1cc34495cb48f7d7bc283dfcf`
+added approval to the photos. Fresh A01 artifact
+`artifact_01797620261144559907_0000001418_1500171905a8420caa384c84500a1b38`
+kept their approval unspecified.
+
+The focused suite passed 1,333 tests. Config validation, documentation validation and the
+whitespace check passed. The A04 prerequisite blocker remains with DEV-1050.
