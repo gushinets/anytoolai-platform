@@ -10,7 +10,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: trivy-${{ github.workflow }}-${{ github.ref }}
+  # The caller cancels superseded PR runs. Older workflow revisions retry scans by ref.
+  group: >-
+    trivy-${{ github.workflow }}-${{ github.event_name == 'pull_request' &&
+    github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
