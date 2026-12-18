@@ -4,15 +4,15 @@ on:
   push:
     branches:
       - main
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
   baseline:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    name: baseline (windows-latest)
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -56,6 +56,7 @@ jobs:
         with:
           node-version-file: .nvmrc
       - run: uv sync --locked --group dev --config-file infra/python/uv-build.toml
+      - run: uv run --no-sync python scripts/agent/runner.py doctor
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @anytoolai/atom-lab-browser-tests exec playwright install --with-deps chromium
       - run: uv run --no-sync python scripts/agent/runner.py full-check

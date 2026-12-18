@@ -88,7 +88,7 @@ def fake_pnpm_list_run(project_paths: list[Path]):
     """Stubs `subprocess.run(["pnpm", "list", "-r", "--depth", "-1", "--json"], ...)`.
 
     `baseline`'s CI job (where this test module's pytest run actually happens, via
-    `quick-check`) has no `pnpm` on PATH -- only `frontend`/`full-check`/`client-handoff-smoke` do
+    `quick-check`) has no `pnpm` on PATH -- unlike `full-check` and `client-handoff-smoke`
     -- so `_pnpm_workspace_member_dirs()` must never shell out to a real `pnpm` from a test.
     """
 
@@ -105,8 +105,9 @@ def test_full_check_uses_uv_for_freelancer_suite_install(monkeypatch) -> None:
     quick_check_python = "/tmp/.quick-check-venv/bin/python"
     commands: list[tuple[list[str], dict[str, str] | None]] = []
 
-    monkeypatch.setattr(runner, "quick_check", lambda: 0)
-    monkeypatch.setattr(runner, "frontend_check", lambda: 0)
+    checks = []
+    monkeypatch.setattr(runner, "quick_check", lambda: checks.append("quick") or 0)
+    monkeypatch.setattr(runner, "frontend_check", lambda: checks.append("frontend") or 0)
     monkeypatch.setattr(runner, "quick_check_python", lambda: quick_check_python)
     monkeypatch.setattr(
         runner,
@@ -134,6 +135,7 @@ def test_full_check_uses_uv_for_freelancer_suite_install(monkeypatch) -> None:
     exit_code = runner.full_check()
 
     assert exit_code == 0
+    assert checks == ["quick", "frontend"]
     assert commands[0][0] == [
         "/usr/local/bin/uv",
         "pip",
@@ -525,6 +527,29 @@ def test_postgresql_check_fails_without_maintenance_database_url(monkeypatch, ca
 
     assert runner.postgresql_check() == 2
     assert runner.POSTGRESQL_TEST_DATABASE_URL_ENV in capsys.readouterr().err
+
+
+def test_backend_keeps_both_platforms_and_runs_the_linux_baseline_once() -> None:
+    directory = Path(__file__).resolve().parents[1] / ".github/workflows"
+    jobs = yaml.safe_load((directory / "backend.yml").read_text(encoding="utf-8"))["jobs"]
+    windows = jobs["baseline"]
+    assert windows["name"] == "baseline (windows-latest)"
+    assert windows["runs-on"] == "windows-latest"
+    assert jobs["full-check"]["runs-on"] == "ubuntu-latest"
+    prefix = "uv run --no-sync python scripts/agent/runner.py "
+    for job, check in ((windows, "quick-check"), (jobs["full-check"], "full-check")):
+        commands = [step["run"] for step in job["steps"] if "run" in step]
+        assert commands.index(prefix + "doctor") < commands.index(prefix + check)
+    assert not (directory / "frontend.yml").exists()
+    assert not (directory / "docs.yml").exists()
+
+
+@pytest.mark.parametrize("filename", ["backend.yml", "product-smoke.yml", "client-handoff-smoke.yml"])
+def test_ci_cancels_only_older_runs_of_the_same_workflow_and_pr(filename) -> None:
+    path = Path(__file__).resolve().parents[1] / ".github/workflows" / filename
+    policy = yaml.safe_load(path.read_text(encoding="utf-8"))["concurrency"]
+    assert policy["group"] == "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}"
+    assert policy["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
 
 
 def test_required_backend_workflow_runs_canonical_postgresql_check() -> None:
@@ -5141,7 +5166,6 @@ def test_automated_python_installs_check_locks_and_use_shared_build_config():
     runner = load_runner_module()
     for relative in (
         ".github/workflows/backend.yml",
-        ".github/workflows/docs.yml",
         ".github/actions/compose-stack-check/action.yml",
         "infra/docker/platform-api.Dockerfile",
         "infra/docker/platform-worker.Dockerfile",

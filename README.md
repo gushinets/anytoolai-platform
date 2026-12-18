@@ -31,7 +31,11 @@ It intentionally excludes frontend checks and any test DB provisioning.
 The script self-manages `.quick-check-venv` so it does not need to install packages into a system Python.
 It always re-execs into `.quick-check-venv`, even if you started from another active virtualenv.
 It strips caller-provided `PYTHONPATH`, so no manual `PYTHONPATH` setup is required.
-GitHub Actions runs this same baseline command on both Linux and Windows, and the backend workflow is required on pull requests plus pushes to `main`.
+The backend workflow runs on pull requests and pushes to `main`. Windows runs the baseline
+directly. Linux runs it inside `full-check`, including documentation validation and the
+generated-file check, then runs the frontend suite. Both jobs run `doctor` first.
+New PR runs supersede older runs of the same backend or browser smoke workflow on that PR.
+Pushes to `main`, manual runs and scheduled runs remain independent.
 
 `atoms-proof` and `live-canary` (see `docs/product-specs/mvp-a-platform-kernel.md`) also require
 `.quick-check-venv` and launch their subprocess with its python, not the caller's own interpreter.
