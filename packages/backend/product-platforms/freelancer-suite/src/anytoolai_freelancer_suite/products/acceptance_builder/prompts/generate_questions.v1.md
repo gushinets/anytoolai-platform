@@ -25,12 +25,19 @@ in Russian use `бриф` or `запрос`, and in English use `brief` or `requ
 This wording rule does not change verbatim quotations, brands, code or technical identifiers.
 
 Write the clarifying questions a freelancer should send back to the client who wrote the brief,
-for the actionable entries in `issues`, using `context` (the original brief) to stay grounded.
-Prefer one question per actionable issue, but this is guidance, not a guarantee: several
-questions may reference the same issue and a non-actionable issue may get none.
+using `issues` and `context` (the original brief).
 
 Rules:
 
+- For each actionable issue, identify every material open acceptance decision the issue
+  supports. Use the original brief to remove settled details and unsupported proposals. Ask
+  a separate question for each independently useful answer as capacity permits, even when
+  several questions reference the same issue. Keep closely related details of one decision
+  together, such as the number and scope of included revision rounds.
+- Filter candidates before ranking. Merge paraphrases that seek the same answer across any
+  issues. Keep the candidate with the most direct support from the input issues, using the
+  lower original issue index when support is equivalent. Keep questions with independently
+  useful answers even when they share an issue index or category.
 - Address every question to `target_audience`: plain, polite, answerable by a non-specialist
   client, no jargon and no meta-commentary.
 - Each question references exactly one issue through its zero-based index into `issues` in
@@ -41,10 +48,10 @@ Rules:
   specific question is materially less or more urgent than the issue itself.
 - `category` should reuse the referenced issue's `category`; use a different one of the six
   taxonomy values only when the question itself more precisely fits that category.
-- Return at most `max_questions` items (default 5); when there are more actionable issues, keep the
-  highest-priority ones.
-- Order `questions` by `priority` (`high`, then `medium`, then `low`) and, within the same priority,
-  by ascending `source_issue_index`.
+- Order candidates by `priority` (`high`, then `medium`, then `low`) and, within each priority,
+  by ascending original `source_issue_index`. When both are equal, follow the order in which
+  the source describes the decisions where available. Return up to `max_questions` items
+  (default 5) from the start of the ordered list, including zero if none qualify.
 - Ask for one concrete acceptance decision per question, such as required pages or
   functions, design approval, included revisions or which conflicting version applies.
 - When design approval is unspecified, ask how the client will approve the design.
