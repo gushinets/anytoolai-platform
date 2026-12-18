@@ -484,6 +484,120 @@ def test_happy_path_projects_the_three_step_result(
     }
 
 
+@pytest.mark.parametrize(
+    "family", ["pending-budget", "unstated-budget", "settled-inputs", "pending-access"],
+)
+def test_extracted_budget_and_client_conditions_reach_key_details(
+    app: Any, request_platform_api, session_factory: SessionFactory, tmp_path: Path, family: str,
+) -> None:
+    fixture_path = REPO_ROOT / "tests/fixtures/brief_decoder_eval/extraction_facts.json"
+    cases = json.loads(fixture_path.read_text(encoding="utf-8"))["cases"]
+    (case,) = (case for case in cases if case["id"] == f"{family}-en")
+    source = case["input"]["brief_text"]
+    values: dict[str, Any] = {"deliverables": ["Six articles about the clinic for the website."]}
+    if family in {"pending-budget", "unstated-budget"}:
+        values["constraints"] = [
+            "The client will provide the approved outlines.",
+            "The client will provide the photos.",
+            "Publish only after medical sign-off.",
+        ]
+        if family == "pending-budget":
+            evidence = "The budget awaits approval."
+            values["budget"] = evidence
+            category = "budget_risk"
+            description = "The budget is still awaiting approval."
+            question = "When will the budget be approved?"
+        else:
+            evidence = "We will explain communication and revision arrangements as we go."
+            category = "missing_information"
+            description = "The communication and revision arrangements are still open."
+            question = "How will feedback and revisions be coordinated?"
+    else:
+        values.update(
+            project_goal="Explain the clinic's services.",
+            target_audience="First-time clinic patients.",
+            deliverables=["Six 600-word articles."],
+            deadline="Drafting starts on 3 March 2027. Delivery by 31 March 2027.",
+            budget="The fixed fee is EUR 1,800, payable within 14 days of delivery.",
+            constraints=[
+                "The client has uploaded the approved outlines.",
+                "The client has uploaded the photos.",
+                "The client has uploaded the style guide.",
+                "Deliver the articles in the publishing workspace.",
+                "Both the medical director and marketing lead must review every article.",
+                "Additional rounds, new topics, and rewrites are excluded.",
+            ],
+        )
+        if family == "settled-inputs":
+            values["constraints"].append("The client has granted the freelancer workspace access.")
+            evidence = (
+                "The response window for consolidated feedback after each draft "
+                "is the only decision still open"
+            )
+            category = "missing_information"
+            description = "The consolidated feedback window is still open."
+            question = "Within how many days of each draft will consolidated feedback be due?"
+        else:
+            evidence = "We still need to grant you access to the workspace before drafting starts."
+            values["constraints"].extend([
+                evidence,
+                "Consolidated feedback is due within two business days after each draft.",
+            ])
+            category = "timeline_risk"
+            description = "The client still needs to grant workspace access before drafting starts."
+            question = "When will you grant workspace access?"
+
+    brief = {
+        "values": values,
+        "missing_fields": [
+            field for field in _brief_fixture(EXTRACT + ".no_issues")["values"] if field not in values
+        ],
+        "confidence": dict.fromkeys(values, 0.9),
+    }
+    issues = [{
+        "category": category, "description": description, "evidence": evidence, "severity": "high",
+    }]
+    questions = [{
+        "question": question, "rationale": description, "priority": "high",
+        "category": category, "source_issue_index": 0,
+    }]
+    responses = (
+        {
+            **brief,
+            "values": {**values, "analysis_language": "en"},
+            "confidence": {**brief["confidence"], "analysis_language": 1},
+        },
+        {"issues": issues},
+        {"questions": questions},
+    )
+    for action, response in zip(STEP_ORDER, responses, strict=True):
+        (tmp_path / f"{action}.json").write_text(
+            json.dumps({"response_json": response}), encoding="utf-8",
+        )
+
+    adapter = RecordingProviderAdapter(tmp_path)
+    _, output, presentation = _run_to_result(
+        app, request_platform_api, session_factory, source, adapter,
+    )
+    assert adapter.input_payload(0)["source_text"] == source
+    assert adapter.input_payload(2)["issues"] == issues
+    _assert_projection(
+        output,
+        presentation,
+        {"brief_text": source, "brief": brief, "issues": issues, "questions": questions},
+        "en", _NOT_READY["en"],
+    )
+    sections = _sections(output)
+    assert tuple(sections) == ("overview", "key-details", "gaps", "next-steps")
+    detail_lines = sections["key-details"].splitlines()
+    assert [line for line in detail_lines if line.startswith("Budget:")] == (
+        [f"Budget: {values['budget']}"] if "budget" in values else []
+    )
+    assert detail_lines[detail_lines.index("Constraints:") + 1:] == [
+        f"- {condition}" for condition in values["constraints"]
+    ]
+
+
 def test_evidence_guard_rejects_changed_quote_case() -> None:
     issues = _fixture(DETECT)["issues"]
     assert_issue_evidence(issues, BRIEF_TEXT)
