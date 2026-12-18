@@ -30,6 +30,7 @@ SUITE_PATHS = {
     VERDICT_SUITE: ROOT / VERDICT_SUITE,
     "acceptance-coverage": ROOT / "tests/fixtures/acceptance_builder_eval/any-613-coverage.json",
     "task-presence": ROOT / "tests/fixtures/brief_decoder_eval/task_presence.json",
+    "date-status-questions": ROOT / "tests/fixtures/brief_decoder_eval/date_status_questions.json",
 }
 WORKER_PYTHON = "/app/apps/platform-worker/.venv/bin/python"
 PRODUCTS = (

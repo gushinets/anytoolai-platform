@@ -1,5 +1,6 @@
 """Canonical language review cannot pass from a successful generation alone."""
 
+import hashlib
 import importlib
 import json
 import sys
@@ -585,11 +586,8 @@ def test_verdict_suite_covers_the_ticket_in_three_languages():
         )
 
 
-def test_task_presence_suite_selection(monkeypatch, tmp_path):
-    out = tmp_path / "results"
-    args = cli_args("run", out) + ["--suite", "task-presence"]
-    args[args.index("--scenario") + 1] = "brief_decoder.decode_v1"
-    monkeypatch.setattr(sys, "argv", args)
+@pytest.fixture
+def brief_collector(monkeypatch):
     monkeypatch.setattr(evaluation, "_docker", Mock(return_value="{}"))
     monkeypatch.setattr(evaluation, "_git_state", lambda: {})
     collector = Mock(
@@ -600,9 +598,80 @@ def test_task_presence_suite_selection(monkeypatch, tmp_path):
         }
     )
     monkeypatch.setattr(evaluation, "collect", collector)
+    return collector
+
+
+@pytest.mark.parametrize("family", [None, "B01"])
+def test_date_status_suite_selection(monkeypatch, tmp_path, family, brief_collector):
+    out = tmp_path / "results"
+    args = cli_args("run", out) + ["--suite", "date-status-questions", "--continue-on-error"]
+    args[args.index("--scenario") + 1] = evaluation.BRIEF_DECODER
+    args[args.index("--repeats") + 1] = "3"
+    if family:
+        args += ["--family", family]
+    monkeypatch.setattr(sys, "argv", args)
 
     assert evaluation.main() == 0
-    cases = [call.args[1] for call in collector.call_args_list]
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    families = {family} if family else {
+        "B01", "B02", "B05", "future-preferred", "future-conditional", "mixed-milestones",
+    }
+    languages = {"en", "ru", "es"}
+    expected = {f"{name}-{lang}" for name in families for lang in languages}
+    assert {case["id"] for case in manifest["cases"]} == expected
+    assert len(manifest["cases"]) == len(expected)
+    assert set(manifest["runs"]) == {f"{key}--{n}" for key in expected for n in range(1, 4)}
+    assert len(manifest["runs"]) == brief_collector.call_count == (9 if family else 54)
+    for case in manifest["cases"]:
+        assert case["source_language"] == case["expected_language"]
+        assert case["id"] == f"{case['family']}-{case['source_language']}"
+        assert set(case["input"]) == {"brief_text"}
+        assert case["provenance"] and case["criteria"]
+
+
+@pytest.fixture
+def date_status_cases():
+    suite = evaluation.SUITE_PATHS["date-status-questions"]
+    cases = json.loads(suite.read_text(encoding="utf-8"))["cases"]
+    return {case["id"]: case for case in cases}
+
+
+def test_date_status_archived_inputs_and_year_only_controls(date_status_cases):
+    texts = {key: case["input"]["brief_text"] for key, case in date_status_cases.items()}
+    archive = ROOT / "docs/exec-plans/active/dev-612-brief-decoder-questions.evidence.json"
+    originals = json.loads(archive.read_text(encoding="utf-8"))["cases"]
+    archived = {case["id"]: case["input"]["brief_text"] for case in originals}
+    assert hashlib.sha256(texts["B01-en"].encode()).hexdigest() == (
+        "95e84ea68fc2526f3a2f7741be3b0f8c7c96a54030a78c8d060f97f05ef9ac2f"
+    )
+    for lang in ("en", "ru", "es"):
+        for family in ("B01", "B02", "B05"):
+            key = f"{family}-{lang}"
+            assert texts[key] == archived[key]
+        assert texts[f"future-preferred-{lang}"] == texts[f"B01-{lang}"].replace("2026", "2030")
+        assert texts[f"future-conditional-{lang}"] == texts[f"B05-{lang}"].replace("2026", "2030")
+
+
+def test_date_status_review_requires_a_decision_on_the_launch_preference(date_status_cases):
+    run = projected_brief_decoder_record()
+    run["case"] = date_status_cases["B01-ru"]
+    criterion = next(item for item in run["case"]["criteria"] if "launch preference" in item)
+    review = completed_review(run)
+    assert evaluation.review_status(run, review) == "PASS"
+    review["criteria"][criterion] = False
+    assert evaluation.review_status(run, review) == "FAIL"
+    review["criteria"][criterion] = None
+    assert evaluation.review_status(run, review) == "PENDING"
+
+
+def test_task_presence_suite_selection(monkeypatch, tmp_path, brief_collector):
+    out = tmp_path / "results"
+    args = cli_args("run", out) + ["--suite", "task-presence"]
+    args[args.index("--scenario") + 1] = "brief_decoder.decode_v1"
+    monkeypatch.setattr(sys, "argv", args)
+
+    assert evaluation.main() == 0
+    cases = [call.args[1] for call in brief_collector.call_args_list]
     by_id = {case["id"]: case for case in cases}
     languages = ("ru", "en", "es")
     controls = ("WRITE", "EDIT", "VAGUE", "DELIVERABLE")
