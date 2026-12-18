@@ -46,7 +46,13 @@ unavailable. A clean dependency scan cannot establish past exploitation or rule 
 
 ## Collect evidence on the same commit
 
+After the frozen install, install Chromium for the [Atom Lab browser tests](../../tests/e2e/atom-lab-browser/README.md).
+Both frontend-check and full-check run this suite. On Linux hosts that also need
+system libraries, use `playwright install --with-deps chromium` in the command
+below, as CI does.
+
 ```sh
+pnpm --filter @anytoolai/atom-lab-browser-tests exec playwright install chromium
 pnpm --filter @anytoolai/kernel-demo-ce build
 pnpm --filter @anytoolai/web-mirror --filter @anytoolai/shared-ui --filter @anytoolai/ce-kit test
 python scripts/agent/runner.py frontend-check
