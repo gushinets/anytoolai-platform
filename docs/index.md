@@ -119,5 +119,6 @@ This directory is the system of record for agents. Keep it current. If a decisio
 
 ## Maintenance
 
+- [Verify Vite development tooling](references/vite-verification.md)
 - `quality-score.md`
 - `tech-debt-tracker.md`
