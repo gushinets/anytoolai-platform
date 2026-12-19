@@ -5,14 +5,15 @@ import os
 import re
 import sys
 
-TITLE_PATTERN = re.compile(r"^(ANY-[1-9][0-9]*) - \S.*$")
+ISSUE_KEY = r"(?:DEV|ANY)-[1-9][0-9]*"
+TITLE_PATTERN = re.compile(rf"^({ISSUE_KEY}) - \S.*$")
 LINEAR_SECTION_PATTERN = re.compile(
     r"^## Linear issue[ \t]*\r?\n(?P<content>.*?)(?=^## |\Z)",
     re.MULTILINE | re.DOTALL,
 )
 FENCE_PATTERN = re.compile(r"^ {0,3}(?P<marker>`{3,}+|~{3,}+)(?P<rest>[^\r\n]*)$")
 LINEAR_URL_PATTERN = re.compile(
-    r"https://linear\.app/paveldik/issue/(ANY-[1-9][0-9]*)(?=/|[\s<]|$)"
+    rf"https://linear\.app/paveldik/issue/({ISSUE_KEY})(?=/|[\s<]|$)"
     r"(?:/[^\s<]*)?"
 )
 
@@ -56,7 +57,9 @@ def _without_fenced_code_blocks(markdown: str) -> str:
 def validate_pr_metadata(title: str, body: str) -> None:
     title_match = TITLE_PATTERN.fullmatch(title)
     if title_match is None:
-        raise MetadataError('Invalid PR title. Required format: "ANY-<number> - <summary>"')
+        raise MetadataError(
+            'Invalid PR title. Use "DEV-<number> - <summary>" or legacy "ANY-<number> - <summary>".'
+        )
 
     sections = list(LINEAR_SECTION_PATTERN.finditer(_without_fenced_code_blocks(body)))
     if len(sections) != 1:

@@ -32,10 +32,11 @@ Something changed.
 """
 
 
-def test_accepts_matching_title_and_linear_url(validator) -> None:
+@pytest.mark.parametrize("issue_id", ["ANY-338", "DEV-338"])
+def test_accepts_matching_title_and_linear_url(validator, issue_id: str) -> None:
     validator.validate_pr_metadata(
-        "ANY-338 - Propagate Core closed enums",
-        pr_body(),
+        f"{issue_id} - Propagate Core closed enums",
+        pr_body(issue_id),
     )
 
 
@@ -44,6 +45,9 @@ def test_accepts_matching_title_and_linear_url(validator) -> None:
     [
         "ANY-338: Propagate Core closed enums",
         "ANY-0 - Something",
+        "DEV-0 - Something",
+        "DEV-012 - Something",
+        "OTHER-338 - Something",
         "ANY-338 -",
     ],
 )
@@ -59,15 +63,17 @@ def test_rejects_missing_linear_url(validator) -> None:
         validator.validate_pr_metadata("ANY-338 - Something", body)
 
 
-def test_rejects_different_ticket_ids(validator) -> None:
+@pytest.mark.parametrize("url_id", ["ANY-337", "DEV-338"])
+def test_rejects_different_ticket_ids(validator, url_id: str) -> None:
     with pytest.raises(validator.MetadataError, match="does not match"):
-        validator.validate_pr_metadata("ANY-338 - Something", pr_body("ANY-337"))
+        validator.validate_pr_metadata("ANY-338 - Something", pr_body(url_id))
 
 
-def test_rejects_multiple_urls_in_linear_section(validator) -> None:
+@pytest.mark.parametrize("second_id", ["ANY-339", "DEV-339"])
+def test_rejects_multiple_urls_in_linear_section(validator, second_id: str) -> None:
     body = pr_body().replace(
         "\n\n## Summary",
-        "\nhttps://linear.app/paveldik/issue/ANY-339/other\n\n## Summary",
+        f"\nhttps://linear.app/paveldik/issue/{second_id}/other\n\n## Summary",
     )
 
     with pytest.raises(validator.MetadataError, match="exactly one full Linear issue URL"):
