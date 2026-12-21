@@ -8,6 +8,7 @@ import sys
 LINEAR_ISSUE_KEY = r"(?:DEV|ANY)-[1-9][0-9]*"
 PR_INLINE_PATTERN = re.compile(r"<!--|`+")
 PR_QUOTE = re.compile(r" {0,3}>[ \t]?")
+PR_LIST_ITEM = re.compile(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)])(?: {1,4}(?! )|[ \t])")
 PR_LINK_TITLE = r"""(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?[ \t]*"""
 PR_DEFINITION = re.compile(
     r" {0,3}\[([^\[\]\n]{1,999})\]:[ \t]*(<[^<>\n]+>|[^\s<>]+)" + PR_LINK_TITLE
@@ -48,7 +49,7 @@ def _next_pr_marker(line: str, start: int) -> tuple[int, int, bool]:
 
 
 def _visible_pr_text(line: str, in_comment: bool, in_paragraph: bool) -> tuple[str, bool]:
-    """Skip HTML comments and single-line code spans without joining adjacent URLs."""
+    """Mask comments and paired code spans without joining adjacent URLs."""
     # An indented code block cannot interrupt a paragraph.
     if not (in_comment or in_paragraph) and re.match(r" {4}| {0,3}\t", line):
         return "", False
@@ -65,8 +66,8 @@ def _visible_pr_text(line: str, in_comment: bool, in_paragraph: bool) -> tuple[s
             before, end, in_comment = _next_pr_marker(line, start)
             visible.append(line[start:before])
             if end > before and not in_comment:
-                # An inline code span still forms a paragraph, even on its own.
-                visible.append("`")
+                # A completed span forms a paragraph but cannot open another span.
+                visible.append("\ufffc")
             start = end
     return " ".join(visible), in_comment
 
@@ -78,6 +79,20 @@ def _pr_quote_content(line: str, limit: int | None) -> tuple[int, str]:
         depth += 1
         start = marker.end()
     return depth, line[start:]
+
+
+def _pr_block_content(
+    line: str, quote_depth: int, indent: int, literal: bool
+) -> tuple[int, int, str]:
+    """Measure code indentation relative to the enclosing list item."""
+    depth, line = _pr_quote_content(line, quote_depth if literal else None)
+    if depth != quote_depth or (line.strip() and not line.startswith(" " * indent)):
+        indent = 0
+        literal = False
+    if not literal and (item := PR_LIST_ITEM.match(line, indent)):
+        # Keep the outer margin for later siblings of a nested item.
+        return depth, indent or item.end(), line[item.end() :]
+    return depth, indent, line[indent:]
 
 
 def _pr_fence(line: str, fence: str) -> str:
@@ -116,10 +131,12 @@ def _pr_definition(
     return "", extra
 
 
-def _pr_rendered_line(raw: str, visible: str, depth: int) -> str:
-    # Quoted headings must not delimit top-level PR sections.
-    prefix = "> " if depth else ""
+def _pr_rendered_line(raw: str, visible: str, nested: bool) -> str:
+    # Headings inside quotes or lists must not delimit top-level PR sections.
     ending = "\n" if raw.endswith("\n") else ""
+    if not visible.strip():
+        return ending
+    prefix = "> " if nested else ""
     return prefix + visible + ending
 
 
@@ -128,7 +145,7 @@ def _visible_pr_markdown(markdown: str) -> tuple[str, dict[str, str]]:
     references: dict[str, str] = {}
     rendered_lines: list[str] = []
     fence = ""
-    quote_depth = 0
+    quote_depth = list_indent = 0
     in_comment = in_paragraph = False
     lines = markdown.splitlines(keepends=True)
     lines.append("")  # Look ahead once for a reference destination on the next line.
@@ -136,11 +153,11 @@ def _visible_pr_markdown(markdown: str) -> tuple[str, dict[str, str]]:
     while index < len(lines) - 1:
         raw = lines[index]
         index += 1
-        limit = quote_depth if fence or in_comment else None
-        depth, line = _pr_quote_content(raw.rstrip("\r\n"), limit)
-        if depth != quote_depth:
-            # Leaving a quote also ends any unterminated code block in it.
-            quote_depth = depth
+        depth, indent, line = _pr_block_content(
+            raw.rstrip("\r\n"), quote_depth, list_indent, bool(fence) or in_comment
+        )
+        if (depth, indent) != (quote_depth, list_indent):
+            quote_depth, list_indent = depth, indent
             fence = ""
             in_comment = in_paragraph = False
 
@@ -154,7 +171,7 @@ def _visible_pr_markdown(markdown: str) -> tuple[str, dict[str, str]]:
             visible, extra = _pr_definition(visible, lines[index], depth, references)
             index += extra
         in_paragraph = bool(visible.strip()) and not re.match(r" {0,3}#{1,6}(?:[ \t]|$)", visible)
-        rendered_lines.append(_pr_rendered_line(raw, visible, depth))
+        rendered_lines.append(_pr_rendered_line(raw, visible, bool(depth or indent)))
     return "".join(rendered_lines), references
 
 
@@ -173,6 +190,11 @@ def _pr_linear_urls(section: str, references: dict[str, str]) -> list[str]:
             urls.append(target.strip("<>"))
         return " "
 
+    # Remaining backtick pairs may span soft line breaks within a paragraph.
+    if "`" in section:
+        section = "\n\n".join(
+            _visible_pr_text(part, False, True)[0] for part in section.split("\n\n")
+        )
     plain = PR_LINK.sub(collect, section)
     urls.extend(re.findall(r"https?://[^\s<>)]+", plain))
     return [url for url in urls if re.match(r"https?://linear\.app(?:/|:|$)", url, re.IGNORECASE)]
