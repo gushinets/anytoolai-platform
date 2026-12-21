@@ -9,7 +9,8 @@ The same rules apply to automated and manual PRs.
 
 ## Linear issue
 
-<!-- Replace the placeholder with exactly one full Linear URL. Match the title's prefix and number. Do not invent a ticket number. -->
+<!-- Replace the placeholder with one real Linear URL on its own line.
+Use URL, <URL> or [label](URL). Match the title's prefix and number. -->
 
 https://linear.app/paveldik/issue/DEV-000/replace-with-real-issue
 

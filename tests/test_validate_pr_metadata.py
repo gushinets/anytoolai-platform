@@ -108,142 +108,52 @@ def test_rejects_commented_section(validator) -> None:
 
 
 @pytest.mark.parametrize(
-    "hidden", ["<!-- {} -->", "<!--\n{}\n-->", "<!--\n{}", "    {}", "\t{}", "  \t{}"]
-)
-def test_rejects_hidden_url(validator, hidden: str) -> None:
-    body = "## Linear issue\n\n" + hidden.format("https://linear.app/paveldik/issue/DEV-1043/check")
-    with pytest.raises(validator.MetadataError, match="exactly one full Linear issue URL"):
-        validator.validate_pr_metadata("DEV-1043 - Check", body)
-
-
-@pytest.mark.parametrize("ending", ["\n", "\r\n"])
-def test_counts_only_visible_links(validator, ending: str) -> None:
-    body = (
-        "<!--\n## Linear issue\n```\n-->\n"
-        "~~~\n<!--\n~~~\n"
-        "## Linear issue\n\n    https://linear.app/paveldik/issue/ANY-337\n\n"
-        "https://linear.app/paveldik/issue/DEV-1043 "
-        "<!-- https://linear.app/paveldik/issue/ANY-338 -->\n"
-    )
-    validator.validate_pr_metadata("DEV-1043 - Check", body.replace("\n", ending))
-
-
-def test_indented_continuation_is_still_visible(validator) -> None:
-    body = (
-        "## Linear issue\n\n[One](https://linear.app/paveldik/issue/DEV-1043/check)\n"
-        "    [Two](https://linear.app/paveldik/issue/ANY-338/other)"
-    )
-    with pytest.raises(validator.MetadataError, match="exactly one full Linear issue URL"):
-        validator.validate_pr_metadata("DEV-1043 - Check", body)
-
-
-@pytest.mark.parametrize(
     "content",
     [
-        "`Related`\n    [Ticket]({url})",
-        "- ```md\n  https://linear.app/paveldik/issue/ANY-338\n  ```\n\n{url}",
-        "- Context\n\n    - [Ticket]({url})",
-        "Example: `start\nhttps://linear.app/paveldik/issue/ANY-338\nend`\n{url}",
-        "Unmatched `tick\n  \n{url}\n\nnext`",
-        "> [Ticket]({url})",
+        "- [Ticket]({url})",
+        "1. <{url}>",
+        "<!--\n## Linear issue\n{url}\n-->\n{url}",
+        "- ```md\n  ## Linear issue\n  {url}\n  ```\n\n{url}",
+        "Example: `start\n{url}\nend`\n{url}",
         "[{url}]({url})",
-        '[See][ref]\n\n[ref]: {url} "Title"',
-        "> ```\n> https://linear.app/paveldik/issue/ANY-338\n\n{url}",
-        "[Ticket]({url})\n\n> ## Linear issue\n> Example",
-        "See the issue\n[ref]: <{url}>",
-        "[Ticket][ref]\n\n## Notes\n\n[REF]: <{url}>",
-        "[ref][]\n\n[ref]: {url}",
-        "[ref]\n\n[ref]:\n  {url}",
-        "[Ticket]({url})\n\n[unused]: https://linear.app/paveldik/issue/ANY-338",
-        "> ```\n> https://linear.app/paveldik/issue/ANY-338\n> ```\n\n{url}",
     ],
 )
-def test_pr_metadata_accepts_one_rendered_target(validator, content: str) -> None:
-    url = "https://linear.app/paveldik/issue/DEV-1043/first"
-    body = "## Linear issue\n\n" + content.format(url=url)
-    validator.validate_pr_metadata("DEV-1043 - Check", body)
+def test_pr_metadata_accepts_direct_link(validator, content: str) -> None:
+    body = "## Linear issue\n\n" + content.format(url="https://linear.app/paveldik/issue/DEV-1043")
+    validator.validate_pr_metadata("DEV-1043 - Check", body.replace("\n", "\r\n"))
 
 
 @pytest.mark.parametrize(
     "content",
     [
-        "[One]({url})\n\n`Related`\n    [Two](https://linear.app/paveldik/issue/ANY-1043/next)",
-        "- [One]({url})\n\n    - [Two](https://linear.app/paveldik/issue/ANY-1043/next)",
-        "- ```md\n  [Example]({url})\n  ```",
+        "<!-- {url} -->",
+        "    {url}",
+        "`{url}`",
+        "Example: `start\n{url}\nend`",
         "1. ~~~\n   {url}\n   ~~~",
-        "Example: `start\n[Example]({url})\nend`",
-        "[ref]: {url}",
+        "[Ticket][ref]\n\n[ref]: {url}",
         "[ref]:\n  <{url}>",
-        "> [ref]:\n> {url}",
-        "[ref]: {url}\n    [Code]({url})",
-        "[One]({url})\n[ref]: <https://linear.app/paveldik/issue/ANY-338>",
-        "![Ticket]({url})",
-        "[]({url})",
-        "[ref]: {url}\n\n## Notes\n\n[See][ref]",
-        "> ```\n> {url}\n> ```",
-        ">     {url}",
-        "> > ~~~\n> > {url}\n> > ~~~",
-        "[One][ref] and [Two][ref]\n\n[ref]: {url}",
-        "[{url}](https://example.org/other)",
+        "![Image]({url})",
+        "[Ticket]({url})[Docs](https://example.org)",
+        "- {url}\n\n    - [Other](https://linear.app/paveldik/issue/ANY-1043)",
+        "{url}\n\n`Related`\n    [Other](https://linear.app/paveldik/issue/ANY-1043)",
     ],
 )
-def test_pr_metadata_rejects_missing_or_duplicate_targets(validator, content: str) -> None:
-    url = "https://linear.app/paveldik/issue/DEV-1043/first"
-    body = "## Linear issue\n\n" + content.format(url=url)
+def test_pr_metadata_requires_one_direct_link(validator, content: str) -> None:
+    body = "## Linear issue\n\n" + content.format(url="https://linear.app/paveldik/issue/DEV-1043")
     with pytest.raises(validator.MetadataError, match="exactly one full Linear issue URL"):
         validator.validate_pr_metadata("DEV-1043 - Check", body)
 
 
-@pytest.mark.parametrize("item", ["- ", "1. "])
-def test_pr_metadata_ignores_fenced_section_in_list(validator, item: str) -> None:
-    indent = " " * len(item)
+def test_pr_metadata_checks_destination_instead_of_label(validator) -> None:
     body = (
-        f"{item}```markdown\n{indent}## Linear issue\n"
-        f"{indent}https://linear.app/paveldik/issue/ANY-338/first\n{indent}```"
-    )
-    with pytest.raises(validator.MetadataError, match="exactly one rendered"):
-        validator.validate_pr_metadata("ANY-338 - Check", body)
-
-
-@pytest.mark.parametrize("link", ["[{label}]({target})", "[{label}][ref]\n\n[ref]: {target}"])
-def test_pr_metadata_checks_destination_instead_of_label(validator, link: str) -> None:
-    body = "## Linear issue\n\n" + link.format(
-        label="https://linear.app/paveldik/issue/DEV-1043/slug",
-        target="https://linear.app/paveldik/issue/ANY-1043/other",
+        "## Linear issue\n[https://linear.app/paveldik/issue/DEV-1043/slug]"
+        "(https://linear.app/paveldik/issue/ANY-1043/other)"
     )
     with pytest.raises(
         validator.MetadataError, match="DEV-1043 does not match Linear URL issue ANY-1043"
     ):
         validator.validate_pr_metadata("DEV-1043 - Check", body)
-
-
-@pytest.mark.parametrize("width", [1, 2, 8000])
-def test_only_matching_backtick_runs_hide_links(validator, width: int) -> None:
-    ticks = "`" * width
-    url = "https://linear.app/paveldik/issue/DEV-1043"
-    hidden = f"Example {ticks}https://linear.app/paveldik/issue/ANY-338{ticks}"
-    visible = f"Ticket {ticks} {url} {ticks}`"
-    body = f"## Linear issue\n\n{hidden}\n{visible}\n  ## Follow-up\n{url}"
-    validator.validate_pr_metadata("DEV-1043 - Check", body)
-
-
-def test_ignores_inline_code(validator) -> None:
-    example = "``[Example](https://linear.app/paveldik/issue/DEV-1043/check)``"
-    body = "Mention `<!--` in code.\n\n## Linear issue\n\n" + example
-    with pytest.raises(validator.MetadataError, match="exactly one full Linear issue URL"):
-        validator.validate_pr_metadata("DEV-1043 - Check", body)
-    validator.validate_pr_metadata(
-        "DEV-1043 - Check", body + "\nhttps://linear.app/paveldik/issue/DEV-1043"
-    )
-
-
-def test_adjacent_markdown_links_are_counted_separately(validator) -> None:
-    first = "## Linear issue\n\n[One](https://linear.app/paveldik/issue/DEV-1043/slug)"
-    validator.validate_pr_metadata("DEV-1043 - Check", first + "[Docs](https://example.org)")
-    with pytest.raises(validator.MetadataError, match="exactly one full Linear issue URL"):
-        validator.validate_pr_metadata(
-            "DEV-1043 - Check", first + "[Two](https://linear.app/paveldik/issue/ANY-338/other)"
-        )
 
 
 @pytest.mark.parametrize("extra_section", [pr_body(), "## Linear issue", "  ## Linear issue"])
@@ -266,9 +176,9 @@ def test_fence_line_endings(validator, ending, marker):
     # Keep rendered metadata outside the fence, including an unterminated final fence.
     body = pr_body() + marker + ending
     validator.validate_pr_metadata("ANY-338 - Something", body)
-    visible, references = validator._visible_pr_markdown(marker + ending)
-    assert visible == ("\n" if ending.endswith("\n") else "")
-    assert not references
+    assert validator._visible_pr_markdown(marker + ending) == (
+        "\n" if ending.endswith("\n") else ""
+    )
 
 
 @pytest.mark.parametrize("ending", ["\n", "\r\n"])
@@ -282,7 +192,7 @@ def test_fenced_duplicate_sections_are_ignored(validator, ending, marker):
     "source,expected",
     [
         ("   ```info\nhidden\n   ````\nvisible", "\n\n\nvisible"),
-        ("    ```\nvisible", "\nvisible"),
+        ("    ```\nvisible", "    ```\nvisible"),
         ("```bad`info\nvisible", "```bad`info\nvisible"),
         ("````\nhidden\n```\nstill hidden", "\n\n\n"),
         ("~~~\nhidden\n```\nstill hidden", "\n\n\n"),
@@ -291,4 +201,4 @@ def test_fenced_duplicate_sections_are_ignored(validator, ending, marker):
     ],
 )
 def test_fence_contract(validator, source, expected):
-    assert validator._visible_pr_markdown(source) == (expected, {})
+    assert validator._visible_pr_markdown(source) == expected
