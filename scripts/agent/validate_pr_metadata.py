@@ -7,14 +7,24 @@ import sys
 
 LINEAR_ISSUE_KEY = r"(?:DEV|ANY)-[1-9][0-9]*"
 PR_INLINE_PATTERN = re.compile(r"<!--|`+")
+PR_QUOTE = re.compile(r" {0,3}>[ \t]?")
+PR_LINK_TITLE = r"""(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?[ \t]*"""
+PR_DEFINITION = re.compile(
+    r" {0,3}\[([^\[\]\n]{1,999})\]:[ \t]*(<[^<>\n]+>|[^\s<>]+)" + PR_LINK_TITLE
+)
+PR_LINK = re.compile(
+    r"(?P<image>!?)\[(?P<label>[^\[\]\n]*)\]"
+    r"(?:\([ \t]*(?P<target><[^<>\n]*>|[^\s<>)]+)" + PR_LINK_TITLE + r"\)"
+    r"|\[(?P<ref>[^\[\]\n]*)\])?"
+)
 TITLE_PATTERN = re.compile(rf"^({LINEAR_ISSUE_KEY}) - \S.*$")
 LINEAR_SECTION_PATTERN = re.compile(
     r"^ {0,3}## Linear issue[ \t]*(?:\n|\Z)(?P<content>.*?)(?=(?:^ {0,3}#{1,2}(?:[ \t]|$))|\Z)",
     re.MULTILINE | re.DOTALL,
 )
-FENCE_PATTERN = re.compile(r" {0,3}(`{3,}+|~{3,}+)(.*)")
+FENCE_PATTERN = re.compile(r" {0,3}(`{3,}|~{3,})")
 LINEAR_URL_PATTERN = re.compile(
-    rf"https://linear\.app/paveldik/issue/({LINEAR_ISSUE_KEY})(?:/[^\s<>]*)?"
+    rf"https://linear\.app/paveldik/issue/({LINEAR_ISSUE_KEY})(?:/[A-Za-z0-9_-]+)?/?"
 )
 
 
@@ -37,8 +47,11 @@ def _next_pr_marker(line: str, start: int) -> tuple[int, int, bool]:
     return len(line), len(line), False
 
 
-def _visible_pr_text(line: str, in_comment: bool) -> tuple[str, bool]:
+def _visible_pr_text(line: str, in_comment: bool, in_paragraph: bool) -> tuple[str, bool]:
     """Skip HTML comments and single-line code spans without joining adjacent URLs."""
+    # An indented code block cannot interrupt a paragraph.
+    if not (in_comment or in_paragraph) and re.match(r" {4}| {0,3}\t", line):
+        return "", False
     visible: list[str] = []
     start = 0
     while start < len(line):
@@ -51,33 +64,118 @@ def _visible_pr_text(line: str, in_comment: bool) -> tuple[str, bool]:
         else:
             before, end, in_comment = _next_pr_marker(line, start)
             visible.append(line[start:before])
+            if end > before and not in_comment:
+                # An inline code span still forms a paragraph, even on its own.
+                visible.append("`")
             start = end
     return " ".join(visible), in_comment
 
 
-def _visible_pr_markdown(markdown: str) -> str:
-    """Ignore code and comments in one pass so neither can open a block inside the other."""
+def _pr_quote_content(line: str, limit: int | None) -> tuple[int, str]:
+    """Inside code or a comment, only consume markers of the enclosing quote."""
+    depth = start = 0
+    while depth != limit and (marker := PR_QUOTE.match(line, start)):
+        depth += 1
+        start = marker.end()
+    return depth, line[start:]
+
+
+def _pr_fence(line: str, fence: str) -> str:
+    marker = FENCE_PATTERN.match(line)
+    if not marker:
+        return fence
+    run = marker[1]
+    rest = line[marker.end() :]
+    if fence:
+        return "" if run.startswith(fence) and not rest.strip() else fence
+    return "" if run[0] == "`" and "`" in rest else run
+
+
+def _pr_reference_key(label: str) -> str:
+    return " ".join(label.split()).casefold()
+
+
+def _pr_definition(
+    line: str, following: str, depth: int, references: dict[str, str]
+) -> tuple[str, int]:
+    """Hide definitions and count any extra line used for a destination."""
+    if not line.lstrip().startswith("["):
+        return line, 0
+    extra = 0
+    candidate = line
+    if line.rstrip().endswith(":") and following:
+        next_depth, destination = _pr_quote_content(following.rstrip("\r\n"), None)
+        if next_depth == depth:
+            candidate += " " + destination.lstrip()
+            extra = 1
+    match = PR_DEFINITION.fullmatch(candidate)
+    if not match:
+        return line, 0
+    # The first definition wins, even when it follows the Linear section.
+    references.setdefault(_pr_reference_key(match[1]), match[2].strip("<>"))
+    return "", extra
+
+
+def _pr_rendered_line(raw: str, visible: str, depth: int) -> str:
+    # Quoted headings must not delimit top-level PR sections.
+    prefix = "> " if depth else ""
+    ending = "\n" if raw.endswith("\n") else ""
+    return prefix + visible + ending
+
+
+def _visible_pr_markdown(markdown: str) -> tuple[str, dict[str, str]]:
+    """Mask code, definitions and comments before locating top-level sections."""
+    references: dict[str, str] = {}
     rendered_lines: list[str] = []
     fence = ""
-    in_comment = False
-    in_paragraph = False
-    for raw in markdown.splitlines(keepends=True):
-        line = raw.rstrip("\r\n")
-        marker = FENCE_PATTERN.fullmatch(line)
+    quote_depth = 0
+    in_comment = in_paragraph = False
+    lines = markdown.splitlines(keepends=True)
+    lines.append("")  # Look ahead once for a reference destination on the next line.
+    index = 0
+    while index < len(lines) - 1:
+        raw = lines[index]
+        index += 1
+        limit = quote_depth if fence or in_comment else None
+        depth, line = _pr_quote_content(raw.rstrip("\r\n"), limit)
+        if depth != quote_depth:
+            # Leaving a quote also ends any unterminated code block in it.
+            quote_depth = depth
+            fence = ""
+            in_comment = in_paragraph = False
+
+        was_fenced = bool(fence)
+        if not in_comment:
+            fence = _pr_fence(line, fence)
         visible = ""
-        if fence:
-            if marker and marker[1].startswith(fence) and not marker[2].strip():
-                fence = ""
-        elif not in_comment and marker and (marker[1][0] != "`" or "`" not in marker[2]):
-            fence = marker[1]
-        # An indented code block cannot interrupt a paragraph.
-        elif in_comment or in_paragraph or not re.match(r" {4}| {0,3}\t", line):
-            visible, in_comment = _visible_pr_text(line, in_comment)
+        if not (was_fenced or fence):
+            visible, in_comment = _visible_pr_text(line, in_comment, in_paragraph)
+        if not in_paragraph:
+            visible, extra = _pr_definition(visible, lines[index], depth, references)
+            index += extra
         in_paragraph = bool(visible.strip()) and not re.match(r" {0,3}#{1,6}(?:[ \t]|$)", visible)
-        rendered_lines.append(visible)
-        if raw.endswith("\n"):
-            rendered_lines.append("\n")
-    return "".join(rendered_lines)
+        rendered_lines.append(_pr_rendered_line(raw, visible, depth))
+    return "".join(rendered_lines), references
+
+
+def _pr_linear_urls(section: str, references: dict[str, str]) -> list[str]:
+    """Count actual destinations at the point of use, without expanding the document."""
+    urls: list[str] = []
+
+    def collect(match: re.Match[str]) -> str:
+        target = match["target"]
+        if target is None:
+            key = _pr_reference_key(match["ref"] or match["label"])
+            target = references.get(key)
+        if target is None:
+            return match[0]
+        if not match["image"] and match["label"].strip():
+            urls.append(target.strip("<>"))
+        return " "
+
+    plain = PR_LINK.sub(collect, section)
+    urls.extend(re.findall(r"https?://[^\s<>)]+", plain))
+    return [url for url in urls if re.match(r"https?://linear\.app(?:/|:|$)", url, re.IGNORECASE)]
 
 
 def validate_pr_metadata(title: str, body: str) -> None:
@@ -88,17 +186,14 @@ def validate_pr_metadata(title: str, body: str) -> None:
             'or "ANY-<number> - <summary>".'
         )
 
-    sections = list(LINEAR_SECTION_PATTERN.finditer(_visible_pr_markdown(body)))
+    visible, references = _visible_pr_markdown(body)
+    sections = list(LINEAR_SECTION_PATTERN.finditer(visible))
     if len(sections) != 1:
         raise MetadataError(
             "The PR body must contain exactly one rendered '## Linear issue' section."
         )
 
-    # A closing Markdown link can be followed immediately by another link.
-    urls = re.findall(r"https?://[^\s<>)]+", sections[0].group("content"))
-    linear_urls = [
-        url for url in urls if re.match(r"https?://linear\.app(?:/|:|$)", url, re.IGNORECASE)
-    ]
+    linear_urls = _pr_linear_urls(sections[0].group("content"), references)
     issue = LINEAR_URL_PATTERN.fullmatch(linear_urls[0]) if len(linear_urls) == 1 else None
     if issue is None:
         raise MetadataError(
