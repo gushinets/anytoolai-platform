@@ -32,11 +32,18 @@ Something changed.
 """
 
 
-def test_accepts_matching_title_and_linear_url(validator) -> None:
+@pytest.mark.parametrize("issue_id", ["ANY-338", "DEV-1043"])
+def test_accepts_matching_title_and_linear_url(validator, issue_id: str) -> None:
     validator.validate_pr_metadata(
-        "ANY-338 - Propagate Core closed enums",
-        pr_body(),
+        f"{issue_id} - Update PR validation",
+        pr_body(issue_id),
     )
+
+
+@pytest.mark.parametrize("wrapper", ["{}", "<{}>", "[Ticket]({})"])
+def test_accepts_full_url_without_slug(validator, wrapper: str) -> None:
+    url = wrapper.format("https://linear.app/paveldik/issue/DEV-1043")
+    validator.validate_pr_metadata("DEV-1043 - Update PR validation", f"## Linear issue\n\n{url}")
 
 
 @pytest.mark.parametrize(
@@ -44,6 +51,9 @@ def test_accepts_matching_title_and_linear_url(validator) -> None:
     [
         "ANY-338: Propagate Core closed enums",
         "ANY-0 - Something",
+        "DEV-0 - Something",
+        "DEV-0338 - Something",
+        "OTHER-338 - Something",
         "ANY-338 -",
     ],
 )
@@ -59,15 +69,19 @@ def test_rejects_missing_linear_url(validator) -> None:
         validator.validate_pr_metadata("ANY-338 - Something", body)
 
 
-def test_rejects_different_ticket_ids(validator) -> None:
+@pytest.mark.parametrize("issue_id", ["ANY-337", "DEV-338"])
+def test_rejects_different_ticket_ids(validator, issue_id: str) -> None:
     with pytest.raises(validator.MetadataError, match="does not match"):
-        validator.validate_pr_metadata("ANY-338 - Something", pr_body("ANY-337"))
+        validator.validate_pr_metadata("ANY-338 - Something", pr_body(issue_id))
 
 
-def test_rejects_multiple_urls_in_linear_section(validator) -> None:
+@pytest.mark.parametrize(
+    "second_path", ["paveldik/issue/ANY-339", "paveldik/issue/DEV-338", "other/issue/DEV-338"]
+)
+def test_rejects_multiple_urls_in_linear_section(validator, second_path: str) -> None:
     body = pr_body().replace(
         "\n\n## Summary",
-        "\nhttps://linear.app/paveldik/issue/ANY-339/other\n\n## Summary",
+        f"\nhttps://linear.app/{second_path}/other\n\n## Summary",
     )
 
     with pytest.raises(validator.MetadataError, match="exactly one full Linear issue URL"):
@@ -88,12 +102,63 @@ https://linear.app/paveldik/issue/ANY-338/not-rendered-metadata
         validator.validate_pr_metadata("ANY-338 - Something", body)
 
 
-def test_rejects_multiple_rendered_linear_sections(validator) -> None:
-    body = pr_body() + """
-## Linear issue
+def test_rejects_commented_section(validator) -> None:
+    with pytest.raises(validator.MetadataError, match="exactly one rendered"):
+        validator.validate_pr_metadata("ANY-338 - Check", "<!--\n" + pr_body() + "-->")
 
-https://linear.app/paveldik/issue/ANY-338/duplicate
-"""
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "- [Ticket]({url})",
+        "1. <{url}>",
+        "<!--\n## Linear issue\n{url}\n-->\n{url}",
+        "- ```md\n  ## Linear issue\n  {url}\n  ```\n\n{url}",
+        "Example: `start\n{url}\nend`\n{url}",
+        "[{url}]({url})",
+    ],
+)
+def test_pr_metadata_accepts_direct_link(validator, content: str) -> None:
+    body = "## Linear issue\n\n" + content.format(url="https://linear.app/paveldik/issue/DEV-1043")
+    validator.validate_pr_metadata("DEV-1043 - Check", body.replace("\n", "\r\n"))
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "<!-- {url} -->",
+        "    {url}",
+        "`{url}`",
+        "Example: `start\n{url}\nend`",
+        "1. ~~~\n   {url}\n   ~~~",
+        "[Ticket][ref]\n\n[ref]: {url}",
+        "[ref]:\n  <{url}>",
+        "![Image]({url})",
+        "[Ticket]({url})[Docs](https://example.org)",
+        "- {url}\n\n    - [Other](https://linear.app/paveldik/issue/ANY-1043)",
+        "{url}\n\n`Related`\n    [Other](https://linear.app/paveldik/issue/ANY-1043)",
+    ],
+)
+def test_pr_metadata_requires_one_direct_link(validator, content: str) -> None:
+    body = "## Linear issue\n\n" + content.format(url="https://linear.app/paveldik/issue/DEV-1043")
+    with pytest.raises(validator.MetadataError, match="exactly one full Linear issue URL"):
+        validator.validate_pr_metadata("DEV-1043 - Check", body)
+
+
+def test_pr_metadata_checks_destination_instead_of_label(validator) -> None:
+    body = (
+        "## Linear issue\n[https://linear.app/paveldik/issue/DEV-1043/slug]"
+        "(https://linear.app/paveldik/issue/ANY-1043/other)"
+    )
+    with pytest.raises(
+        validator.MetadataError, match="DEV-1043 does not match Linear URL issue ANY-1043"
+    ):
+        validator.validate_pr_metadata("DEV-1043 - Check", body)
+
+
+@pytest.mark.parametrize("extra_section", [pr_body(), "## Linear issue", "  ## Linear issue"])
+def test_rejects_multiple_rendered_linear_sections(validator, extra_section: str) -> None:
+    body = pr_body() + extra_section
 
     with pytest.raises(validator.MetadataError, match="exactly one rendered"):
         validator.validate_pr_metadata("ANY-338 - Something", body)
@@ -111,7 +176,7 @@ def test_fence_line_endings(validator, ending, marker):
     # Keep rendered metadata outside the fence, including an unterminated final fence.
     body = pr_body() + marker + ending
     validator.validate_pr_metadata("ANY-338 - Something", body)
-    assert validator._without_fenced_code_blocks(marker + ending) == (
+    assert validator._visible_pr_markdown(marker + ending) == (
         "\n" if ending.endswith("\n") else ""
     )
 
@@ -136,4 +201,4 @@ def test_fenced_duplicate_sections_are_ignored(validator, ending, marker):
     ],
 )
 def test_fence_contract(validator, source, expected):
-    assert validator._without_fenced_code_blocks(source) == expected
+    assert validator._visible_pr_markdown(source) == expected

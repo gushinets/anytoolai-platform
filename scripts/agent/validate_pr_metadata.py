@@ -5,15 +5,16 @@ import os
 import re
 import sys
 
-TITLE_PATTERN = re.compile(r"^(ANY-[1-9][0-9]*) - \S.*$")
+LINEAR_ISSUE_KEY = r"(?:DEV|ANY)-[1-9][0-9]*"
+PR_LINE_PREFIX = re.compile(r"^ {0,3}(?:(?:[-+*]|[0-9]{1,9}[.)]) {1,4})?")
+PR_FENCE = re.compile(r"(?:> ?)?(`{3,}+|~{3,}+)(.*)")
+TITLE_PATTERN = re.compile(rf"^({LINEAR_ISSUE_KEY}) - \S.*$")
 LINEAR_SECTION_PATTERN = re.compile(
-    r"^## Linear issue[ \t]*\r?\n(?P<content>.*?)(?=^## |\Z)",
+    r"^ {0,3}## Linear issue[ \t]*(?:\n|\Z)(?P<content>.*?)(?=(?:^ {0,3}#{1,2}(?:[ \t]|$))|\Z)",
     re.MULTILINE | re.DOTALL,
 )
-FENCE_PATTERN = re.compile(r"^ {0,3}(?P<marker>`{3,}+|~{3,}+)(?P<rest>[^\r\n]*)$")
 LINEAR_URL_PATTERN = re.compile(
-    r"https://linear\.app/paveldik/issue/(ANY-[1-9][0-9]*)(?=/|[\s<]|$)"
-    r"(?:/[^\s<]*)?"
+    rf"https://linear\.app/paveldik/issue/({LINEAR_ISSUE_KEY})(?:/[A-Za-z0-9_-]+)?/?"
 )
 
 
@@ -21,60 +22,89 @@ class MetadataError(ValueError):
     pass
 
 
-def _without_fenced_code_blocks(markdown: str) -> str:
-    rendered_lines: list[str] = []
-    fence_character = ""
-    fence_length = 0
-    for line in markdown.splitlines(keepends=True):
-        fence_match = FENCE_PATTERN.fullmatch(line.removesuffix("\n").removesuffix("\r"))
-        if fence_character:
-            if fence_match is not None:
-                marker = fence_match.group("marker")
-                if (
-                    marker[0] == fence_character
-                    and len(marker) >= fence_length
-                    and not fence_match.group("rest").strip()
-                ):
-                    fence_character = ""
-                    fence_length = 0
-            rendered_lines.append("\n" if line.endswith("\n") else "")
-            continue
+def _without_pr_comments(line: str, in_comment: bool) -> tuple[str, bool]:
+    parts = []
+    while line:
+        text, marker, line = line.partition("-->" if in_comment else "<!--")
+        if not in_comment:
+            parts.append(text)
+        if marker:
+            in_comment = not in_comment
+    return " ".join(parts), in_comment
 
-        if fence_match is not None:
-            marker = fence_match.group("marker")
-            rest = fence_match.group("rest")
-            if marker[0] != "`" or "`" not in rest:
-                fence_character = marker[0]
-                fence_length = len(marker)
-                rendered_lines.append("\n" if line.endswith("\n") else "")
-                continue
 
-        rendered_lines.append(line)
-    return "".join(rendered_lines)
+def _visible_pr_markdown(markdown: str) -> str:
+    """Keep headings and link lines outside comments and fenced examples."""
+    lines = []
+    fence = ""
+    in_comment = False
+    for raw in markdown.splitlines(keepends=True):
+        line = raw.rstrip("\r\n")
+        if not fence:
+            line, in_comment = _without_pr_comments(line, in_comment)
+        marker = PR_FENCE.fullmatch(PR_LINE_PREFIX.sub("", line))
+        if fence:
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                fence = ""
+            line = ""
+        elif marker and (marker[1][0] != "`" or "`" not in marker[2]):
+            fence = marker[1]
+            line = ""
+        lines.append(line + ("\n" if raw.endswith("\n") else ""))
+    return "".join(lines)
+
+
+def _pr_issue_url(section: str) -> str:
+    """Read one standalone URL, autolink or inline link from the template."""
+    # Mask paired backticks, including code that wraps within a paragraph.
+    section = "\n\n".join(
+        re.sub(r"(?<!`)(`++)[^`]++\1(?!`)", " ", part) for part in section.split("\n\n")
+    )
+    if re.search(r"(?m)^[ \t]*\[[^\]\n]+\]:", section):
+        return ""  # Reference definitions are not direct links.
+    lines = [
+        line for line in section.splitlines() if re.search(r"https?://linear\.app\b", line, re.I)
+    ]
+    if len(lines) != 1:
+        return ""
+    value = PR_LINE_PREFIX.sub("", lines[0].rstrip())
+    link = re.fullmatch(r"\[[^\[\]]+\]\(([^()\s]+)\)", value)
+    if link:
+        return link[1]
+    if value.startswith("<") and value.endswith(">"):
+        return value[1:-1]
+    return value
 
 
 def validate_pr_metadata(title: str, body: str) -> None:
     title_match = TITLE_PATTERN.fullmatch(title)
     if title_match is None:
-        raise MetadataError('Invalid PR title. Required format: "ANY-<number> - <summary>"')
+        raise MetadataError(
+            'Invalid PR title. Required format: "DEV-<number> - <summary>" '
+            'or "ANY-<number> - <summary>".'
+        )
 
-    sections = list(LINEAR_SECTION_PATTERN.finditer(_without_fenced_code_blocks(body)))
+    visible = _visible_pr_markdown(body)
+    sections = list(LINEAR_SECTION_PATTERN.finditer(visible))
     if len(sections) != 1:
         raise MetadataError(
             "The PR body must contain exactly one rendered '## Linear issue' section."
         )
 
-    urls = LINEAR_URL_PATTERN.findall(sections[0].group("content"))
-    if len(urls) != 1:
+    issue = LINEAR_URL_PATTERN.fullmatch(_pr_issue_url(sections[0].group("content")))
+    if issue is None:
         raise MetadataError(
             "The PR body must contain exactly one full Linear issue URL in "
-            "the '## Linear issue' section."
+            "the '## Linear issue' section: https://linear.app/paveldik/issue/<key> "
+            "with DEV-<number> or ANY-<number> and an optional /slug. "
+            "Put the direct link on its own line."
         )
 
     title_issue = title_match.group(1)
-    if urls[0] != title_issue:
+    url_issue = issue.group(1)
+    if url_issue != title_issue:
         raise MetadataError(
-            f"PR title issue {title_issue} does not match Linear URL issue {urls[0]}."
+            f"PR title issue {title_issue} does not match Linear URL issue {url_issue}."
         )
 
 
