@@ -243,6 +243,7 @@ def test_failed_attempt_keeps_input_and_error_without_retry(monkeypatch):
     assert run["case"]["input"] == CASES[0]["input"]
     assert run["error"] == "OSError: offline"
     assert run["confirmed_reasoning_effort"] is None
+    assert "terminal_status" not in run
 
 
 def test_suite_has_twelve_families_in_three_languages_and_honest_provenance():
@@ -1495,22 +1496,45 @@ def test_strict_check_report_versions_preserve_old_review_keys(version, monkeypa
         assert f"{key}: PASS" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("suite", ["acceptance-coverage", evaluation.VERDICT_SUITE, evaluation.DEFAULT_SUITE])
+@pytest.mark.parametrize(
+    "suite",
+    [
+        "acceptance-coverage", evaluation.VERDICT_SUITE, evaluation.DEFAULT_SUITE,
+        evaluation.CLARIFICATION_SUITE,
+    ],
+)
 @pytest.mark.parametrize("error_field", ["error", "evidence_error"])
 def test_complete_matrix_keeps_failed_and_later_attempts(
     suite, error_field, monkeypatch, tmp_path, capsys
 ):
-    case = deepcopy(record()["case"])
-    other = {**case, "id": "second-case"}
-    fixture = tmp_path / "cases.json"
-    fixture.write_text(json.dumps({"cases": [case, other]}), encoding="utf-8")
-    monkeypatch.setitem(evaluation.SUITE_PATHS, suite, fixture)
+    clarifications = suite == evaluation.CLARIFICATION_SUITE
+    if clarifications:
+        cases = json.loads(evaluation.SUITE_PATHS[suite].read_text(encoding="utf-8"))["cases"]
+        assert {case["id"] for case in cases} == {
+            f"{family}-{language}"
+            for family in ("open-coordination", "over-cap", "resolved-coordination")
+            for language in ("ru", "en", "es")
+        }
+        repeats = 3
+    else:
+        case = deepcopy(record()["case"])
+        cases = [case, {**case, "id": "second-case"}]
+        fixture = tmp_path / "cases.json"
+        fixture.write_text(json.dumps({"cases": cases}), encoding="utf-8")
+        monkeypatch.setitem(evaluation.SUITE_PATHS, suite, fixture)
+        repeats = 2
     monkeypatch.setattr(evaluation, "_docker", Mock(return_value="{}"))
     monkeypatch.setattr(evaluation, "_git_state", lambda: {})
     run_calls = []
 
     def collect(args, case, attempt, snapshot):
-        run = deepcopy(record())
+        assert args.capture_terminal_status is clarifications
+        run = (
+            projected_brief_decoder_record(language=case["expected_language"])
+            if clarifications else deepcopy(record())
+        )
+        if clarifications:
+            run["output"]["brief_text"] = case["input"]["brief_text"]
         run.update(case=case, attempt=attempt, snapshot=snapshot, evidence_error=None)
         run_calls.append((case["id"], attempt))
         if len(run_calls) == 1:
@@ -1520,14 +1544,19 @@ def test_complete_matrix_keeps_failed_and_later_attempts(
     monkeypatch.setattr(evaluation, "collect", collect)
     out = tmp_path / "results"
     args = cli_args("run", out) + ["--suite", suite]
-    args[args.index("--repeats") + 1] = "2"
+    args[args.index("--repeats") + 1] = str(repeats)
+    if clarifications:
+        args[args.index("--scenario") + 1] = evaluation.BRIEF_DECODER
     if suite == evaluation.DEFAULT_SUITE:
         args.append("--continue-on-error")
     monkeypatch.setattr(sys, "argv", args)
     assert evaluation.main() == 1
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["collection_policy"] == "complete-matrix"
-    assert run_calls == [(case["id"], 1), (other["id"], 1), (case["id"], 2), (other["id"], 2)]
+    planned = [(case["id"], attempt) for attempt in range(1, repeats + 1) for case in cases]
+    assert run_calls == planned
+    assert manifest["runs"] == [f"{case_id}--{attempt}" for case_id, attempt in planned]
+    assert len(manifest["runs"]) == (27 if clarifications else 4)
     for index, key in enumerate(manifest["runs"]):
         saved = json.loads((out / f"{key}.json").read_text(encoding="utf-8"))
         assert saved[error_field] == ("failed attempt" if index == 0 else None)
@@ -1543,3 +1572,44 @@ def test_complete_matrix_keeps_failed_and_later_attempts(
         f"{key}: {'FAIL' if index == 0 else 'PASS'}"
         for index, key in enumerate(manifest["runs"])
     ]
+
+
+@pytest.mark.parametrize(
+    ("status", "fetch_fails", "expected_status", "error"),
+    [
+        ("completed", False, "completed", None),
+        ("completed", True, "completed", "OSError: result offline"),
+        ("failed", False, "failed", "RuntimeError: session ended: failed"),
+        ("cancelled", False, "cancelled", "RuntimeError: session ended: cancelled"),
+        ("expired", False, "expired", "RuntimeError: session ended: expired"),
+        ("running", False, None, "TimeoutError: workflow timed out"),
+        (None, False, None, "OSError: start offline"),
+    ],
+)
+def test_clarification_collection_records_only_observed_terminal_status(
+    monkeypatch, status, fetch_fails, expected_status, error
+):
+    result = projected_brief_decoder_record()
+    args = SimpleNamespace(
+        api_url="http://localhost:8000", timeout=1, project="test", capture_terminal_status=True
+    )
+    start = {"scenario_session_id": "session-1", "job_id": "job-1"}
+    responses = [{"guest_id": "guest-1"}, start if status else OSError("start offline")]
+    if status:
+        responses.append({"status": status, "result_artifact_id": "result-1"})
+    if status == "completed":
+        responses.append(OSError("result offline") if fetch_fails else result)
+    request = Mock(side_effect=responses)
+    monkeypatch.setattr(evaluation, "_request", request)
+    monkeypatch.setattr(evaluation, "_docker", Mock(side_effect=[json.dumps(result["ledger"]), "{}"]))
+    monkeypatch.setattr(evaluation.time, "monotonic", Mock(side_effect=[0, 0, 2, 2]))
+    monkeypatch.setattr(evaluation.time, "sleep", Mock())
+
+    run = evaluation.collect(args, result["case"], 1, {})
+
+    assert request.call_count == len(responses)
+    assert run["terminal_status"] == expected_status
+    assert run["error"] == error
+    assert run["evidence_error"] is None
+    assert run["output"] == (result["output"] if error is None else None)
+    assert run["ledger"] == (result["ledger"] if status else None)
