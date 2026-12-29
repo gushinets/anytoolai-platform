@@ -30,6 +30,62 @@ these contracts. Payload semantics and MVP scope remain owned by the sources abo
 [frontend boundaries](../architecture/frontend-boundaries.md).
 Historical Portal contracts and execution plans do not override accepted sources.
 
+## Public guest quota for product pages (DEV-1089)
+
+For both guest and signed-in pages, have the Portal backend call
+`GET /v1/products/{product_id}/runtime-config` on the configured Kernel API origin.
+The only input is the required string path parameter `product_id`. Send no query,
+body, cookies, user credentials, service token, installation ID or guest ID.
+This read creates no identity, starts no scenario and neither reserves nor consumes quota.
+
+On `200 application/json`, verify that `product_id` matches the request. Read the
+base allowance only from `RuntimeConfigResponse.quota_summary`. The key is required
+even when its value is `null`. A `RuntimeQuotaSummaryResponse` object requires all
+five fields below. Both models reject extra properties. See the
+[Kernel OpenAPI schema](../generated/openapi.json) and [config model](../architecture/config-model.md).
+
+| Field | Meaning |
+| --- | --- |
+| `quota_policy_id` | Opaque string identifying the Kernel guest policy. Product, paid metric and offer IDs are separate. |
+| `unit` | `scenario_run` counts one successful run when Kernel publishes the accessible final result. Admission reserves capacity. Failure or cancellation releases it. Clicks, reads, internal actions and provider retries cost no runs. |
+| `limit_count` | Integer for the full period, independent of usage and reservations. OpenAPI specifies no minimum. |
+| `period` | `lifetime` grants a one-time allowance without scheduled renewal. Kernel also supports fixed UTC windows `calendar_day`, `calendar_week` (ISO, Monday start) and `calendar_month`. This response has no reset timestamp. |
+| `dimension` | `product` shares the allowance across all modes of the product for the same guest. `scenario` groups runs separately by scenario ID. |
+
+### Observed examples
+
+These examples come from the Kernel ASGI route with the repository defaults on
+2026-12-28. All three policies used `scenario_run`, `lifetime` and `product`. Use the serving Kernel's
+response. Never copy these amounts into Portal settings, translations or fallbacks.
+
+| Product ID | Guest policy ID or null summary | Free terms observed |
+| --- | --- | --- |
+| `brief_decoder` | `brief_decoder.guest_quota_v1` | 3 runs |
+| `proposal_ai` | `proposal_ai.guest_quota_v1` | 10 runs |
+| `acceptance_builder` | `acceptance_builder.guest_quota_v1` | 3 runs total across draft and check in any combination |
+| `client_update_writer` | `null` | No guest policy for update, prepaid request or reply draft |
+
+### What Portal displays
+
+- **Valid policy.** Show the same localized amount, unit, renewal rule and grouping
+  to everyone, even with commercial admission disabled, no offer or an LBX outage.
+  The policy says nothing about prices, paid quantities or purchase availability.
+- **Explicit `null`.** Kernel has no configured guest policy to display. Omit the
+  number and counter and preserve the guest path. Never infer zero, exhaustion,
+  unlimited use, required payment or guaranteed admission.
+- **Unavailable information.** An unknown product or one excluded by the deployment
+  allowlist returns `404` with `error.code = product_not_found`. Treat that, a mismatched
+  product, missing or malformed fields and unsupported values as unavailable information.
+  Do not substitute `null` or a number.
+  Keep descriptions, examples and independently confirmed paid terms. On timeout or
+  temporary failure, offer a retry and use a fresh valid response after recovery.
+
+Kernel owns [admission and accounting](../architecture/quota-model.md) per guest and
+policy within the tenant and region. Signing in grants no extra runs. Do not promise
+an allowance per account or device, or continuity across browsers. For public terms, never create
+a guest, fetch personal `/quota` or `/paid-usage`, consult the capability manifest or
+LBX, or calculate a balance in Portal. Static examples must never start a scenario.
+
 ## Current local implementation
 
 Implementation and local PR corrections are complete through 2026-11-16 in the
