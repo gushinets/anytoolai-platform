@@ -12,5 +12,8 @@ overrides:
   "next>postcss": "^8.5.23"
   # CVE-2026-137199 in the ESLint development dependency chain.
   "eslint>cross-spawn": "7.1.1"
-  # CVE-2026-140009 (ws < 8.23.0); jsdom@25.0.1 allows ^8.18.0.
+  # CVE-2026-140009 (ws < 8.23.0).
   "ws@^8.0.0": "^8.23.0"
+  # DEV-1101: linkedom still requests htmlparser2 10, which requires vulnerable domutils 3.
+  # Drop when linkedom uses htmlparser2 >= 11 and both paths resolve domutils >= 4.1.0.
+  "linkedom@0.18.15>htmlparser2": "11.0.0"
