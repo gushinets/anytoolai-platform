@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from http import HTTPStatus
 from typing import Any
 
 import httpx
 import pytest
-from anytoolai_platform_api.dependencies import get_session_factory
+from anytoolai_platform_api.dependencies import get_config_registry, get_session_factory
 from anytoolai_platform_api.main import create_app
 from anytoolai_platform_api.settings import Settings
+from anytoolai_platform_core.config.registry import ConfigRegistry
+from fastapi import FastAPI
 
 EXPECTED_QUOTA_LIMIT = 3
 CHROME_EXTENSION_ID_LENGTH = 32
@@ -20,6 +23,33 @@ FORBIDDEN_RESPONSE_TOKENS = (
     "model",
     "_file_path",
     "secret",
+    "guest_id",
+    "user_id",
+    "installation_id",
+    "usage",
+    "paid_usage",
+    "used_count",
+    "successful_used_count",
+    "legacy_used_count",
+    "successful_used",
+    "reservation_id",
+    "reserved",
+    "reserved_count",
+    "available",
+    "available_count",
+    "remaining",
+    "remaining_count",
+    "balance",
+    "exhausted",
+    "resets_at",
+    "read_at",
+    "commercial_admission_enabled",
+    "usage_metrics",
+    "paid_metric_key",
+    "metric_key",
+    "allowance_id",
+    "offer_id",
+    "price",
 )
 
 
@@ -124,6 +154,97 @@ def test_runtime_config_returns_frontend_safe_metadata() -> None:
     response_keys = _collect_response_keys(data)
     for forbidden_token in FORBIDDEN_RESPONSE_TOKENS:
         assert forbidden_token not in response_keys
+
+
+async def _read_public_runtime_config(app: FastAPI, product_id: str) -> dict[str, Any]:
+    app.dependency_overrides[get_session_factory] = lambda: pytest.fail(
+        "public runtime config must not access storage"
+    )
+    path = f"/v1/products/{product_id}/runtime-config"
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        first = await client.get(path)
+        second = await client.get(path)
+
+    for response in (first, second):
+        assert response.status_code == HTTPStatus.OK
+        assert response.headers["content-type"].split(";")[0] == "application/json"
+        assert "set-cookie" not in response.headers
+    data = first.json()
+    assert second.json() == data
+    assert data["product_id"] == product_id
+    assert not _collect_response_keys(data).intersection(FORBIDDEN_RESPONSE_TOKENS)
+    return data
+
+
+@pytest.mark.parametrize(
+    ("product_id", "scenario_ids", "limit_count"),
+    [
+        pytest.param("brief_decoder", ["brief_decoder.decode_v1"], 3, id="brief_decoder"),
+        pytest.param("proposal_ai", ["proposal_ai.generate_v1"], 10, id="proposal_ai"),
+        pytest.param(
+            "acceptance_builder",
+            ["acceptance_builder.draft_v1", "acceptance_builder.check_v1"],
+            3,
+            id="acceptance_builder",
+        ),
+        pytest.param(
+            "client_update_writer",
+            [
+                "client_update_writer.update_v1",
+                "client_update_writer.prepaid_request_v1",
+                "client_update_writer.reply_draft_v1",
+            ],
+            None,
+            id="client_update_writer",
+        ),
+    ],
+)
+def test_public_guest_quota_matches_product_policy_regardless_of_commercial_admission(
+    product_id: str, scenario_ids: list[str], limit_count: int | None
+) -> None:
+    app = create_app(database_url="")
+    registry: ConfigRegistry = app.state.runtime.config_registry
+    product = registry.get_product(product_id)
+    assert product is not None
+
+    data = asyncio.run(_read_public_runtime_config(app, product_id))
+    assert data["scenario_ids"] == scenario_ids
+    assert [scenario["scenario_id"] for scenario in data["scenarios"]] == scenario_ids
+    summary = data["quota_summary"]
+    if limit_count is None:
+        assert product.quota_policy_ref is None
+        assert summary is None
+    else:
+        assert product.quota_policy_ref == f"{product_id}.guest_quota_v1"
+        policy = registry.get_quota_policy(product.quota_policy_ref)
+        assert policy is not None
+        assert summary == {
+            "quota_policy_id": product.quota_policy_ref,
+            "unit": "scenario_run",
+            "limit_count": limit_count,
+            "period": "lifetime",
+            "dimension": "product",
+        }
+        assert isinstance(summary["limit_count"], int)
+        assert summary == {
+            "quota_policy_id": policy.quota_policy_id,
+            "unit": policy.unit.value,
+            "limit_count": policy.limit_count,
+            "period": policy.period.value,
+            "dimension": policy.dimension.value,
+        }
+
+    toggled_product = replace(
+        product, commercial_admission_enabled=not product.commercial_admission_enabled
+    )
+    toggled_registry = replace(
+        registry, products={**registry.products, product_id: toggled_product}
+    )
+    toggled_app = create_app(database_url="")
+    toggled_app.dependency_overrides[get_config_registry] = lambda: toggled_registry
+    toggled = asyncio.run(_read_public_runtime_config(toggled_app, product_id))
+    assert toggled["quota_summary"] == summary
 
 
 def test_unknown_runtime_config_product_returns_safe_404() -> None:
@@ -266,8 +387,38 @@ def test_runtime_config_allows_chrome_extension_cors_origin() -> None:
 
 
 def test_openapi_contains_runtime_config_endpoint() -> None:
-    app = create_app()
-    operation = app.openapi()["paths"]["/v1/products/{product_id}/runtime-config"]["get"]
+    schema = create_app(database_url="").openapi()
+    path = schema["paths"]["/v1/products/{product_id}/runtime-config"]
+    operation = path["get"]
+    assert not operation.get("security", schema.get("security"))
+    assert "requestBody" not in operation
+    (parameter,) = [*path.get("parameters", []), *operation.get("parameters", [])]
+    assert parameter["name"] == "product_id"
+    assert parameter["in"] == "path"
+    assert parameter["required"] is True
+    assert parameter["schema"]["type"] == "string"
 
-    assert operation["responses"]["200"]["content"]["application/json"]["example"]["product_id"] == "kernel_demo"
-    assert operation["responses"]["404"]["content"]["application/json"]["example"]["error"]["code"] == "product_not_found"
+    success = operation["responses"]["200"]["content"]["application/json"]
+    missing = operation["responses"]["404"]["content"]["application/json"]
+    assert success["example"]["product_id"] == "kernel_demo"
+    assert missing["example"]["error"]["code"] == "product_not_found"
+    assert success["schema"]["$ref"] == "#/components/schemas/RuntimeConfigResponse"
+
+    models = schema["components"]["schemas"]
+    config = models["RuntimeConfigResponse"]
+    assert "quota_summary" in config["required"]
+    assert config["properties"]["quota_summary"]["anyOf"] == [
+        {"$ref": "#/components/schemas/RuntimeQuotaSummaryResponse"},
+        {"type": "null"},
+    ]
+    quota = models["RuntimeQuotaSummaryResponse"]
+    assert set(quota["required"]) == {
+        "quota_policy_id",
+        "unit",
+        "limit_count",
+        "period",
+        "dimension",
+    }
+    assert quota["properties"]["limit_count"]["type"] == "integer"
+    assert config["additionalProperties"] is False
+    assert quota["additionalProperties"] is False
