@@ -16,7 +16,7 @@ export function DataProcessingNotice() {
       {url ? (
         <span className={styles.linkWrap}>
           <a className={styles.link} href={url} target="_blank" rel="noopener noreferrer">
-            <span>{th("dataNotice.policyLink")}</span>
+            <span>{th("dataNotice.policyLink")}</span>{" "}
             <span className={styles.srOnly}>{th("dataNotice.opensInNewTab")}</span>
           </a>
         </span>
