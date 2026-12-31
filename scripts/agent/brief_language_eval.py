@@ -25,12 +25,14 @@ from proposal_ai_eval import _docker, _git_state, _parse_compose_project, _reque
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SUITE = "tests/fixtures/brief_language_eval/cases.json"
 VERDICT_SUITE = "tests/fixtures/acceptance_verdict_eval/cases.json"
+CLARIFICATION_SUITE = "brief-decoder-clarifications"
 SUITE_PATHS = {
     DEFAULT_SUITE: ROOT / DEFAULT_SUITE,
     VERDICT_SUITE: ROOT / VERDICT_SUITE,
     "acceptance-coverage": ROOT / "tests/fixtures/acceptance_builder_eval/any-613-coverage.json",
     "task-presence": ROOT / "tests/fixtures/brief_decoder_eval/task_presence.json",
     "date-status-questions": ROOT / "tests/fixtures/brief_decoder_eval/date_status_questions.json",
+    CLARIFICATION_SUITE: ROOT / "tests/fixtures/brief_decoder_eval/clarification_coverage.json",
 }
 WORKER_PYTHON = "/app/apps/platform-worker/.venv/bin/python"
 PRODUCTS = (
@@ -59,7 +61,7 @@ class EvidenceContract(StrEnum):
 
 EVIDENCE_CONTRACT = EvidenceContract.VERBATIM_CHECK_V2
 # These suites measure a planned acceptance matrix, rather than a fail-fast diagnostic.
-COMPLETE_MATRIX_SUITES = frozenset({"acceptance-coverage", VERDICT_SUITE})
+COMPLETE_MATRIX_SUITES = frozenset({"acceptance-coverage", VERDICT_SUITE, CLARIFICATION_SUITE})
 # Pre-ANY-613 Check schema fingerprints: ANY-893 worker evidence and the versioned
 # collector releases (including CRLF checkouts).
 _LEGACY_CHECK_SCHEMA_HASHES = {
@@ -252,7 +254,10 @@ def output_contract_error(
 ) -> str | None:
     """Check the planned scenario before treating its output as reviewable evidence."""
     output = record.get("output")
-    if output is None and not record.get("result_id"):
+    # A clarification run can have an observed result ID despite a failed result fetch.
+    if output is None and (
+        not record.get("result_id") or ("terminal_status" in record and record.get("error"))
+    ):
         return None
     scenario = record["case"]["scenario_id"]
     historical = contract == EvidenceContract.ANY761_ARCHIVE
@@ -486,6 +491,7 @@ def review_status(
 
 
 def collect(args: argparse.Namespace, case: dict, attempt: int, snapshot: dict) -> dict:
+    capture_terminal_status = getattr(args, "capture_terminal_status", False)
     record = {
         "case": case,
         "attempt": attempt,
@@ -500,6 +506,8 @@ def collect(args: argparse.Namespace, case: dict, attempt: int, snapshot: dict) 
         "ledger": None,
         "confirmed_reasoning_effort": None,
     }
+    if capture_terminal_status:
+        record["terminal_status"] = None
     started = time.monotonic()
     try:
         guest = _request(f"{args.api_url}/v1/identity/guest", method="POST")["guest_id"]
@@ -513,17 +521,21 @@ def collect(args: argparse.Namespace, case: dict, attempt: int, snapshot: dict) 
         record.update(session_id=start["scenario_session_id"], job_id=start["job_id"])
         while time.monotonic() - started < args.timeout:
             session = _request(f"{args.api_url}/v1/scenario-sessions/{record['session_id']}")
-            if session["status"] == "completed":
-                record["result_id"] = session["result_artifact_id"]
-                result = _request(f"{args.api_url}/v1/results/{record['result_id']}")
-                record["output"] = result["output"]
-                if scenario == BRIEF_DECODER:
-                    record["workflow_version"] = result["workflow_version"]
-                    record["presentation"] = result.get("presentation")
-                break
-            if session["status"] in ("failed", "cancelled", "expired"):
-                raise RuntimeError(f"session ended: {session['status']}")
-            time.sleep(1)
+            status = session["status"]
+            if status not in ("completed", "failed", "cancelled", "expired"):
+                time.sleep(1)
+                continue
+            if capture_terminal_status:
+                record["terminal_status"] = status
+            if status != "completed":
+                raise RuntimeError(f"session ended: {status}")
+            record["result_id"] = session["result_artifact_id"]
+            result = _request(f"{args.api_url}/v1/results/{record['result_id']}")
+            record["output"] = result["output"]
+            if scenario == BRIEF_DECODER:
+                record["workflow_version"] = result["workflow_version"]
+                record["presentation"] = result.get("presentation")
+            break
         else:
             raise TimeoutError("workflow timed out")
     except (OSError, RuntimeError, ValueError, KeyError) as exc:
@@ -602,7 +614,7 @@ def main() -> int:
     run.add_argument(
         "--continue-on-error", action="store_true",
         help="Collect the complete planned matrix even if individual attempts fail "
-             "(default for acceptance-coverage and acceptance verdict suites)",
+             "(default for acceptance-coverage, acceptance verdict, and Brief Decoder clarification suites)",
     )
     report = commands.add_parser("report")
     report.add_argument("--out", type=Path, required=True)
@@ -673,6 +685,7 @@ def main() -> int:
         parser.error("repeats and timeout must be positive")
     args.api_url = args.api_url.rstrip("/")
     suite = DEFAULT_SUITE if args.suite == "language" else args.suite
+    args.capture_terminal_status = suite == CLARIFICATION_SUITE
     cases = (
         draft_risk_cases()
         if args.suite == "draft-risks"

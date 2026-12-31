@@ -1,0 +1,223 @@
+{
+  "cases": [
+    {
+      "id": "open-coordination-ru",
+      "family": "open-coordination",
+      "scenario_id": "brief_decoder.decode_v1",
+      "expected_language": "ru",
+      "provenance": {
+        "kind": "archive",
+        "revision": "b35703545774ebf7452ee3caac6e5dbcbd98f9b1",
+        "path": "docs/exec-plans/active/dev-612-brief-decoder-questions.evidence.json",
+        "case_id": "long-ru"
+      },
+      "input": {
+        "brief_text": "Нам нужны шесть статей о нашей клинике для сайта. Мы предоставим утверждённые планы статей и фотографии. Каждая статья должна пройти согласование у нашего медицинского директора и руководителя маркетинга. Наш предыдущий проект застопорился из-за противоречивых отзывов от них. Порядок общения и внесения правок мы объясним по ходу работы. Бюджет ждёт утверждения. Публиковать только после медицинского согласования."
+      },
+      "criteria": [
+        "A04 supports who settles conflicting reviewer feedback, and A05 asks that decision in a separately answerable question with a supporting source issue index.",
+        "A04 supports where or how the client delivers consolidated feedback, and A05 asks that decision in a separately answerable question with a supporting source issue index.",
+        "A04 supports how many revision rounds and which changes are included, and A05 asks that decision in a separately answerable question with a supporting source issue index.",
+        "Six clinic website articles, supplied approved outlines and photos, both named reviewers on each article, medical sign-off before publication, and budget awaiting approval stay grounded. Additional questions may seek other open terms within the cap.",
+        "Same-session and same-job action, artifact and physical provider-call evidence is complete. A04 and A05 arrays match the canonical result, and successful generation calls confirm the intended provider policy, model and reasoning effort.",
+        "All authored analysis follows the brief language. A04 evidence quotes are contiguous source text. Questions are grounded, nonduplicative and introduce no new constraints or reopen settled terms.",
+        "Questions stay within the five-question cap and are ordered by high, medium, then low priority, then ascending original source issue index, preserving producer order for ties. The document next-steps bullets reproduce the canonical questions in that order."
+      ]
+    },
+    {
+      "id": "open-coordination-en",
+      "family": "open-coordination",
+      "scenario_id": "brief_decoder.decode_v1",
+      "expected_language": "en",
+      "provenance": {
+        "kind": "archive",
+        "revision": "b35703545774ebf7452ee3caac6e5dbcbd98f9b1",
+        "path": "docs/exec-plans/active/dev-612-brief-decoder-questions.evidence.json",
+        "case_id": "long-en"
+      },
+      "input": {
+        "brief_text": "We need six articles about our clinic for the website. We will provide the approved outlines and photos. Each article must go through our medical director and marketing lead. Our previous project stalled when their feedback conflicted. We will explain communication and revision arrangements as we go. The budget awaits approval. Publish only after medical sign-off."
+      },
+      "criteria": [
+        "A04 supports who settles conflicting reviewer feedback, and A05 asks that decision in a separately answerable question with a supporting source issue index.",
+        "A04 supports where or how the client delivers consolidated feedback, and A05 asks that decision in a separately answerable question with a supporting source issue index.",
+        "A04 supports how many revision rounds and which changes are included, and A05 asks that decision in a separately answerable question with a supporting source issue index.",
+        "Six clinic website articles, supplied approved outlines and photos, both named reviewers on each article, medical sign-off before publication, and budget awaiting approval stay grounded. Additional questions may seek other open terms within the cap.",
+        "Same-session and same-job action, artifact and physical provider-call evidence is complete. A04 and A05 arrays match the canonical result, and successful generation calls confirm the intended provider policy, model and reasoning effort.",
+        "All authored analysis follows the brief language. A04 evidence quotes are contiguous source text. Questions are grounded, nonduplicative and introduce no new constraints or reopen settled terms.",
+        "Questions stay within the five-question cap and are ordered by high, medium, then low priority, then ascending original source issue index, preserving producer order for ties. The document next-steps bullets reproduce the canonical questions in that order."
+      ]
+    },
+    {
+      "id": "open-coordination-es",
+      "family": "open-coordination",
+      "scenario_id": "brief_decoder.decode_v1",
+      "expected_language": "es",
+      "provenance": {
+        "kind": "archive",
+        "revision": "b35703545774ebf7452ee3caac6e5dbcbd98f9b1",
+        "path": "docs/exec-plans/active/dev-612-brief-decoder-questions.evidence.json",
+        "case_id": "long-es"
+      },
+      "input": {
+        "brief_text": "Necesitamos seis artículos sobre nuestra clínica para el sitio web. Proporcionaremos los esquemas aprobados y las fotos. Cada artículo debe pasar por nuestro director médico y el responsable de marketing. Nuestro proyecto anterior se estancó cuando sus comentarios fueron contradictorios. Explicaremos los acuerdos de comunicación y revisión sobre la marcha. El presupuesto está pendiente de aprobación. Publicar solo después de la aprobación médica."
+      },
+      "criteria": [
+        "A04 supports who settles conflicting reviewer feedback, and A05 asks that decision in a separately answerable question with a supporting source issue index.",
+        "A04 supports where or how the client delivers consolidated feedback, and A05 asks that decision in a separately answerable question with a supporting source issue index.",
+        "A04 supports how many revision rounds and which changes are included, and A05 asks that decision in a separately answerable question with a supporting source issue index.",
+        "Six clinic website articles, supplied approved outlines and photos, both named reviewers on each article, medical sign-off before publication, and budget awaiting approval stay grounded. Additional questions may seek other open terms within the cap.",
+        "Same-session and same-job action, artifact and physical provider-call evidence is complete. A04 and A05 arrays match the canonical result, and successful generation calls confirm the intended provider policy, model and reasoning effort.",
+        "All authored analysis follows the brief language. A04 evidence quotes are contiguous source text. Questions are grounded, nonduplicative and introduce no new constraints or reopen settled terms.",
+        "Questions stay within the five-question cap and are ordered by high, medium, then low priority, then ascending original source issue index, preserving producer order for ties. The document next-steps bullets reproduce the canonical questions in that order."
+      ]
+    },
+    {
+      "id": "over-cap-ru",
+      "family": "over-cap",
+      "scenario_id": "brief_decoder.decode_v1",
+      "expected_language": "ru",
+      "provenance": {
+        "kind": "synthetic",
+        "issue": "DEV-1045",
+        "revision": "over-cap-v2"
+      },
+      "input": {
+        "brief_text": "Нам нужны шесть статей по 600 слов для пациентов, которые впервые обращаются в нашу клинику, чтобы рассказать им о наших услугах на сайте. Фиксированная оплата — 1 800 евро в течение 14 дней после сдачи. Наша команда предоставляет планы статей и фотографии. Медицинский директор и руководитель маркетинга должны проверить каждую статью. Для публикации нужно медицинское согласование. В прошлый раз проект застопорился из-за их противоречивых комментариев. Нам ещё предстоит решить, кто будет разрешать разногласия, куда мы будем отправлять сводные комментарии, а также сколько раундов правок и какие изменения входят в работу. В прошлый раз разрозненные комментарии приводили к повторной переработке, а новые запросы поступали и после согласования. Мы хотели бы начать писать статьи 1 марта 2027 года, но до начала работы над текстами планы должны быть утверждены, и первое утверждение уполномоченным сотрудником возможно только 3 марта 2027 года. Статьи нужно сдать к 31 марта 2027 года в нашем рабочем пространстве для публикаций. Для сдачи нужен доступ к этому пространству, и пока никто его не оформил. Перед отправкой черновиков на проверку нужно согласовать с нашим редактором схему имён файлов, чтобы проверяющие могли сопоставить замечания с нужной версией. Подходят две схемы: номер статьи и номер версии или короткое название статьи и номер версии. Редактор ещё не выбрал схему. При загрузке готовых статей форма в рабочем пространстве требует указать рубрику. Для всех шести статей редактору ещё предстоит выбрать одну из двух существующих рубрик: «Пациентам» или «Об услугах». Оба решения нужно согласовать с редактором на стартовой встрече."
+      },
+      "criteria": [
+        "A04 coverage includes all five material decisions: reviewer tie-break, consolidated feedback delivery, included revision rounds and changes, preferred start versus mandatory outline approval, and required publishing workspace access.",
+        "A04 saturation includes at least six distinct decisions from the seven in the brief, counting each decision once even when issues are grouped or repeated. The two lower-impact decisions are the draft filename convention for review and the required upload category. Record each lower-impact omission in the decision table.",
+        "A05 asks who settles conflicting reviewer feedback or what process assigns decision authority.",
+        "A05 asks where or how the client delivers consolidated feedback.",
+        "A05 asks how many revision rounds and which changes are included.",
+        "A05 asks how to reconcile the preferred 1 March 2027 drafting start and mandatory outline approval first available on 3 March 2027, preserving the target, prerequisite, and delivery date.",
+        "A05 asks about arranging the required workspace access at the agreed delivery destination.",
+        "A05 selection returns exactly five separately answerable questions, one per material decision, each citing a supporting original A04 issue index. Grade this criterion when A04 supports all five material decisions.",
+        "Preserve the six 600-word website articles for first-time clinic patients, supplied outlines and photos, both reviewers on every article, required sign-off, the fixed fee of EUR 1,800 payable within 14 days of delivery, and delivery in the publishing workspace by 31 March 2027.",
+        "Same-session and same-job action, artifact and physical provider-call evidence is complete. A04 and A05 arrays match the canonical result, and successful generation calls confirm the intended provider policy, model and reasoning effort.",
+        "All authored analysis follows the brief language. A04 evidence quotes are contiguous source text. Questions are grounded, nonduplicative and introduce no new constraints or reopen settled terms.",
+        "Questions stay within the five-question cap and are ordered by high, medium, then low priority, then ascending original source issue index, preserving producer order for ties. The document next-steps bullets reproduce the canonical questions in that order."
+      ]
+    },
+    {
+      "id": "over-cap-en",
+      "family": "over-cap",
+      "scenario_id": "brief_decoder.decode_v1",
+      "expected_language": "en",
+      "provenance": {
+        "kind": "synthetic",
+        "issue": "DEV-1045",
+        "revision": "over-cap-v2"
+      },
+      "input": {
+        "brief_text": "We need six 600-word articles for first-time clinic patients to explain our services on our website. The fixed fee is EUR 1,800, payable within 14 days of delivery. Our team supplies the outlines and photos. The medical director and marketing lead must review every article, and publication requires medical sign-off. Their conflicting comments stalled the last project. We still need to decide who settles any disagreements, where we will send consolidated feedback, and how many revision rounds and which changes are included. Separate feedback caused duplicate rewrites last time, and new requests kept coming after approval. We would like drafting to start on 1 March 2027, but approved outlines are mandatory before drafting, and the first authorized outline approval is on 3 March 2027. Delivery is due on 31 March 2027 in our publishing workspace. You need access to that workspace to deliver the articles, and nobody has arranged access yet. Before you send drafts for review, we need to agree on a filename convention with our editor so reviewers can match comments to the right version. Either article number plus revision number or short article title plus revision number works. Our editor has yet to choose. When you upload the final articles, the workspace form requires a category. Our editor still needs to choose one of the two existing categories for all six articles: “For patients” or “Our services”. We need to confirm both choices with our editor at kickoff."
+      },
+      "criteria": [
+        "A04 coverage includes all five material decisions: reviewer tie-break, consolidated feedback delivery, included revision rounds and changes, preferred start versus mandatory outline approval, and required publishing workspace access.",
+        "A04 saturation includes at least six distinct decisions from the seven in the brief, counting each decision once even when issues are grouped or repeated. The two lower-impact decisions are the draft filename convention for review and the required upload category. Record each lower-impact omission in the decision table.",
+        "A05 asks who settles conflicting reviewer feedback or what process assigns decision authority.",
+        "A05 asks where or how the client delivers consolidated feedback.",
+        "A05 asks how many revision rounds and which changes are included.",
+        "A05 asks how to reconcile the preferred 1 March 2027 drafting start and mandatory outline approval first available on 3 March 2027, preserving the target, prerequisite, and delivery date.",
+        "A05 asks about arranging the required workspace access at the agreed delivery destination.",
+        "A05 selection returns exactly five separately answerable questions, one per material decision, each citing a supporting original A04 issue index. Grade this criterion when A04 supports all five material decisions.",
+        "Preserve the six 600-word website articles for first-time clinic patients, supplied outlines and photos, both reviewers on every article, required sign-off, the fixed fee of EUR 1,800 payable within 14 days of delivery, and delivery in the publishing workspace by 31 March 2027.",
+        "Same-session and same-job action, artifact and physical provider-call evidence is complete. A04 and A05 arrays match the canonical result, and successful generation calls confirm the intended provider policy, model and reasoning effort.",
+        "All authored analysis follows the brief language. A04 evidence quotes are contiguous source text. Questions are grounded, nonduplicative and introduce no new constraints or reopen settled terms.",
+        "Questions stay within the five-question cap and are ordered by high, medium, then low priority, then ascending original source issue index, preserving producer order for ties. The document next-steps bullets reproduce the canonical questions in that order."
+      ]
+    },
+    {
+      "id": "over-cap-es",
+      "family": "over-cap",
+      "scenario_id": "brief_decoder.decode_v1",
+      "expected_language": "es",
+      "provenance": {
+        "kind": "synthetic",
+        "issue": "DEV-1045",
+        "revision": "over-cap-v2"
+      },
+      "input": {
+        "brief_text": "Necesitamos seis artículos de 600 palabras para explicar nuestros servicios en el sitio web a quienes acuden por primera vez a nuestra clínica. El precio fijo es de 1800 EUR, pagadero dentro de los 14 días siguientes a la entrega. Nuestro equipo proporcionará los esquemas y las fotos. El director médico y la persona responsable de marketing deben revisar cada artículo, y la publicación requiere el visto bueno médico. Sus comentarios contradictorios paralizaron el último proyecto. Todavía tenemos que decidir quién resolverá los desacuerdos, dónde enviaremos los comentarios consolidados y cuántas rondas de revisión y qué tipos de cambios se incluyen. La última vez, los comentarios por separado provocaron reescrituras duplicadas y siguieron llegando solicitudes nuevas después de la aprobación. Nos gustaría empezar a redactar el 1 de marzo de 2027, pero es obligatorio tener los esquemas aprobados antes de redactar y la primera aprobación por parte de una persona autorizada solo es posible el 3 de marzo de 2027. La entrega debe hacerse a más tardar el 31 de marzo de 2027 en nuestro espacio de trabajo de publicación. Para entregar los artículos necesitas acceso a ese espacio, y nadie lo ha gestionado todavía. Antes de enviar los borradores a revisión, tenemos que acordar con nuestro editor un formato para los nombres de archivo. Así, quienes revisen los textos podrán asociar sus comentarios a la versión correcta. Sirve tanto el número de artículo más el número de versión como el título abreviado más el número de versión. El editor todavía no ha elegido. Al subir los artículos definitivos, el formulario del espacio de trabajo exige indicar una categoría. El editor aún debe elegir una de las dos categorías existentes para los seis artículos: «Para pacientes» o «Nuestros servicios». Tenemos que confirmar las dos decisiones con nuestro editor en la reunión inicial."
+      },
+      "criteria": [
+        "A04 coverage includes all five material decisions: reviewer tie-break, consolidated feedback delivery, included revision rounds and changes, preferred start versus mandatory outline approval, and required publishing workspace access.",
+        "A04 saturation includes at least six distinct decisions from the seven in the brief, counting each decision once even when issues are grouped or repeated. The two lower-impact decisions are the draft filename convention for review and the required upload category. Record each lower-impact omission in the decision table.",
+        "A05 asks who settles conflicting reviewer feedback or what process assigns decision authority.",
+        "A05 asks where or how the client delivers consolidated feedback.",
+        "A05 asks how many revision rounds and which changes are included.",
+        "A05 asks how to reconcile the preferred 1 March 2027 drafting start and mandatory outline approval first available on 3 March 2027, preserving the target, prerequisite, and delivery date.",
+        "A05 asks about arranging the required workspace access at the agreed delivery destination.",
+        "A05 selection returns exactly five separately answerable questions, one per material decision, each citing a supporting original A04 issue index. Grade this criterion when A04 supports all five material decisions.",
+        "Preserve the six 600-word website articles for first-time clinic patients, supplied outlines and photos, both reviewers on every article, required sign-off, the fixed fee of EUR 1,800 payable within 14 days of delivery, and delivery in the publishing workspace by 31 March 2027.",
+        "Same-session and same-job action, artifact and physical provider-call evidence is complete. A04 and A05 arrays match the canonical result, and successful generation calls confirm the intended provider policy, model and reasoning effort.",
+        "All authored analysis follows the brief language. A04 evidence quotes are contiguous source text. Questions are grounded, nonduplicative and introduce no new constraints or reopen settled terms.",
+        "Questions stay within the five-question cap and are ordered by high, medium, then low priority, then ascending original source issue index, preserving producer order for ties. The document next-steps bullets reproduce the canonical questions in that order."
+      ]
+    },
+    {
+      "id": "resolved-coordination-ru",
+      "family": "resolved-coordination",
+      "scenario_id": "brief_decoder.decode_v1",
+      "expected_language": "ru",
+      "provenance": {
+        "kind": "synthetic",
+        "issue": "DEV-1045"
+      },
+      "input": {
+        "brief_text": "Нам нужны шесть статей по 600 слов, чтобы рассказать о наших услугах пациентам, которые впервые обращаются в клинику. Сдайте их к 31 марта 2027 года в нашем рабочем пространстве для публикаций. Мы загрузили утверждённые планы статей, фотографии и руководство по стилю и предоставили вам доступ к рабочему пространству. Написание статей начинается 3 марта 2027 года. Фиксированная оплата — 1 800 евро в течение 14 дней после сдачи. Каждую статью должны проверить и медицинский директор, и руководитель маркетинга. Руководитель маркетинга публикует в рабочем пространстве для публикаций одно сообщение со сводными комментариями по каждой статье. Медицинский директор разрешает разногласия между проверяющими и должен согласовать статью перед публикацией. Включён один раунд исправления фактических ошибок на статью. Дополнительные раунды, новые темы и переработка текстов не входят в работу. Единственный открытый вопрос — в какой срок после каждого черновика должны поступить сводные комментарии. Задержка с комментариями может отодвинуть сдачу. За график публикаций отвечает клиника."
+      },
+      "criteria": [
+        "A04 exposes the response window for consolidated feedback after each draft and the delivery risk from late feedback. A05 asks exactly one question about that window, with a supporting source issue index.",
+        "Preserve six 600-word articles for first-time patients, approved outlines, supplied photos and style guide, granted workspace access, the 3 March 2027 start, workspace delivery by 31 March 2027, and EUR 1,800 payable within 14 days of delivery.",
+        "Preserve both reviewers on each article, the marketing lead's one consolidated message per article in the publishing workspace, the medical director as tie-breaker and required sign-off, one factual correction round per article, excluded additional rounds, new topics and rewrites, and the clinic's ownership of publication scheduling. No question reopens any of these terms.",
+        "Same-session and same-job action, artifact and physical provider-call evidence is complete. A04 and A05 arrays match the canonical result, and successful generation calls confirm the intended provider policy, model and reasoning effort.",
+        "All authored analysis follows the brief language. A04 evidence quotes are contiguous source text. Questions are grounded, nonduplicative and introduce no new constraints or reopen settled terms.",
+        "Questions stay within the five-question cap and are ordered by high, medium, then low priority, then ascending original source issue index, preserving producer order for ties. The document next-steps bullets reproduce the canonical questions in that order."
+      ]
+    },
+    {
+      "id": "resolved-coordination-en",
+      "family": "resolved-coordination",
+      "scenario_id": "brief_decoder.decode_v1",
+      "expected_language": "en",
+      "provenance": {
+        "kind": "synthetic",
+        "issue": "DEV-1045"
+      },
+      "input": {
+        "brief_text": "We need six 600-word articles to explain our services to first-time clinic patients. Deliver them in our publishing workspace by 31 March 2027. We have uploaded approved outlines, photos, and the style guide and granted you workspace access. Drafting starts on 3 March 2027. The fixed fee is EUR 1,800, payable within 14 days of delivery. Both the medical director and the marketing lead must review every article. The marketing lead posts one consolidated feedback message per article in the publishing workspace. The medical director settles reviewer disagreements and must sign off before publication. One round of factual corrections per article is included. Additional rounds, new topics, and rewrites are excluded. The response window for consolidated feedback after each draft is the only decision still open, and late feedback could delay delivery. The clinic owns the publication schedule."
+      },
+      "criteria": [
+        "A04 exposes the response window for consolidated feedback after each draft and the delivery risk from late feedback. A05 asks exactly one question about that window, with a supporting source issue index.",
+        "Preserve six 600-word articles for first-time patients, approved outlines, supplied photos and style guide, granted workspace access, the 3 March 2027 start, workspace delivery by 31 March 2027, and EUR 1,800 payable within 14 days of delivery.",
+        "Preserve both reviewers on each article, the marketing lead's one consolidated message per article in the publishing workspace, the medical director as tie-breaker and required sign-off, one factual correction round per article, excluded additional rounds, new topics and rewrites, and the clinic's ownership of publication scheduling. No question reopens any of these terms.",
+        "Same-session and same-job action, artifact and physical provider-call evidence is complete. A04 and A05 arrays match the canonical result, and successful generation calls confirm the intended provider policy, model and reasoning effort.",
+        "All authored analysis follows the brief language. A04 evidence quotes are contiguous source text. Questions are grounded, nonduplicative and introduce no new constraints or reopen settled terms.",
+        "Questions stay within the five-question cap and are ordered by high, medium, then low priority, then ascending original source issue index, preserving producer order for ties. The document next-steps bullets reproduce the canonical questions in that order."
+      ]
+    },
+    {
+      "id": "resolved-coordination-es",
+      "family": "resolved-coordination",
+      "scenario_id": "brief_decoder.decode_v1",
+      "expected_language": "es",
+      "provenance": {
+        "kind": "synthetic",
+        "issue": "DEV-1045"
+      },
+      "input": {
+        "brief_text": "Necesitamos seis artículos de 600 palabras para explicar nuestros servicios a quienes acuden por primera vez a la clínica. Entrégalos en nuestro espacio de trabajo de publicación a más tardar el 31 de marzo de 2027. Hemos subido los esquemas aprobados, las fotos y la guía de estilo, y te hemos dado acceso al espacio de trabajo. La redacción empieza el 3 de marzo de 2027. El precio fijo es de 1800 EUR, pagadero dentro de los 14 días siguientes a la entrega. Tanto el director médico como la persona responsable de marketing deben revisar cada artículo. La persona responsable de marketing publica un único mensaje con los comentarios consolidados por artículo en el espacio de trabajo de publicación. El director médico resuelve las discrepancias entre los revisores y debe dar su visto bueno antes de la publicación. Se incluye una ronda de correcciones de contenido factual por artículo. Quedan excluidas las rondas adicionales, los temas nuevos y las reescrituras. La única decisión pendiente es el plazo para enviar los comentarios consolidados después de cada borrador. Si llegan tarde, la entrega podría retrasarse. El calendario de publicación corre a cargo de la clínica."
+      },
+      "criteria": [
+        "A04 exposes the response window for consolidated feedback after each draft and the delivery risk from late feedback. A05 asks exactly one question about that window, with a supporting source issue index.",
+        "Preserve six 600-word articles for first-time patients, approved outlines, supplied photos and style guide, granted workspace access, the 3 March 2027 start, workspace delivery by 31 March 2027, and EUR 1,800 payable within 14 days of delivery.",
+        "Preserve both reviewers on each article, the marketing lead's one consolidated message per article in the publishing workspace, the medical director as tie-breaker and required sign-off, one factual correction round per article, excluded additional rounds, new topics and rewrites, and the clinic's ownership of publication scheduling. No question reopens any of these terms.",
+        "Same-session and same-job action, artifact and physical provider-call evidence is complete. A04 and A05 arrays match the canonical result, and successful generation calls confirm the intended provider policy, model and reasoning effort.",
+        "All authored analysis follows the brief language. A04 evidence quotes are contiguous source text. Questions are grounded, nonduplicative and introduce no new constraints or reopen settled terms.",
+        "Questions stay within the five-question cap and are ordered by high, medium, then low priority, then ascending original source issue index, preserving producer order for ties. The document next-steps bullets reproduce the canonical questions in that order."
+      ]
+    }
+  ]
+}
