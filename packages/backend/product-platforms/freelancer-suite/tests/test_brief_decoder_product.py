@@ -670,6 +670,35 @@ def _registered_prompt(prompt_ref: str) -> str:
     return " ".join((PRODUCT_DIR / entry["template_path"]).read_text(encoding="utf-8").split())
 
 
+def test_extract_contract_keeps_budget_status_and_client_dependencies() -> None:
+    fields = _literal(_steps()["extract"]["input_mapping"]["fields"])
+    by_name = {field["name"]: field for field in fields}
+    budget = by_name["budget"]
+    constraints = by_name["constraints"]
+    assert budget["type"] == "nonblank_string" and budget["required"] is False
+    assert constraints["type"] == "nonempty_text_list" and constraints["required"] is False
+    assert "approval or confirmation status, even without an amount" in budget["description"]
+    assert "client-supplied or promised materials" in constraints["description"]
+    assert "granted, pending, or required access" in constraints["description"]
+    assert "as approved only when the brief explicitly approves it" in constraints["description"]
+
+    prompt = _registered_prompt("brief_decoder.extract_brief.v1")
+    for rule in (
+        "approval or confirmation status without an amount",
+        "exclude `budget` from `missing_fields`",
+        "one entry per named client input and per distinct access condition",
+        "Check approval separately for each item",
+        "When the scope of approval is unclear, record the supply action and leave approval unstated",
+        "apply an explicitly shared approval to every item in that group",
+        "future promises as future and already supplied materials as supplied",
+        "name the grantor and recipient when the source identifies them, including through pronouns",
+        "granted access as granted and pending or conditional access as open",
+        "Attach a stated delivery destination to the delivery obligation",
+        "destination or feedback channel alone does not establish access",
+    ):
+        assert rule in prompt, rule
+
+
 def test_questions_prompt_respects_answers_and_exclusions_in_brief() -> None:
     prompt = _registered_prompt("brief_decoder.generate_questions.v1")
     assert "Skip questions the brief already answers" in prompt
